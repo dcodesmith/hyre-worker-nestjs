@@ -174,7 +174,79 @@ describe("DashboardService", () => {
       amountToPay: 45000,
       amountPaid: 0,
       status: PayoutTransactionStatus.PROCESSING,
+      bookingId: "b1",
     });
+  });
+
+  it("filters payouts by search query and falls back to extension bookingId", async () => {
+    databaseServiceMock.payoutTransaction.findMany.mockResolvedValueOnce([
+      {
+        id: "p2",
+        amountToPay: asDecimal(25000),
+        amountPaid: asDecimal(25000),
+        currency: "NGN",
+        status: PayoutTransactionStatus.PAID_OUT,
+        payoutProviderReference: "HYR-TXN-2026-009",
+        initiatedAt: new Date("2026-01-02T00:00:00.000Z"),
+        processedAt: new Date("2026-01-02T00:05:00.000Z"),
+        completedAt: new Date("2026-01-02T00:10:00.000Z"),
+        notes: null,
+        bookingId: null,
+        extensionId: "ext-1",
+        extension: { bookingLeg: { bookingId: "booking-from-ext" } },
+      },
+    ]);
+    databaseServiceMock.payoutTransaction.count.mockResolvedValueOnce(1);
+
+    const result = await service.getPayouts("owner-1", {
+      page: 1,
+      limit: 20,
+      q: "HYR-TXN",
+    });
+
+    expect(databaseServiceMock.payoutTransaction.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          fleetOwnerId: "owner-1",
+          OR: [
+            { payoutProviderReference: { contains: "HYR-TXN", mode: "insensitive" } },
+            { notes: { contains: "HYR-TXN", mode: "insensitive" } },
+          ],
+        }),
+      }),
+    );
+    expect(result.items[0]).toMatchObject({
+      id: "p2",
+      bookingId: "booking-from-ext",
+      extensionId: "ext-1",
+    });
+    expect("extension" in (result.items[0] ?? {})).toBe(false);
+  });
+
+  it("includes exact UUID predicates when search query is a UUID", async () => {
+    const uuid = "11111111-1111-4111-8111-111111111111";
+    databaseServiceMock.payoutTransaction.findMany.mockResolvedValueOnce([]);
+    databaseServiceMock.payoutTransaction.count.mockResolvedValueOnce(0);
+
+    await service.getPayouts("owner-1", {
+      page: 1,
+      limit: 20,
+      q: uuid,
+    });
+
+    expect(databaseServiceMock.payoutTransaction.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [
+            { payoutProviderReference: { contains: uuid, mode: "insensitive" } },
+            { notes: { contains: uuid, mode: "insensitive" } },
+            { id: uuid },
+            { bookingId: uuid },
+            { extensionId: uuid },
+          ],
+        }),
+      }),
+    );
   });
 
   it("returns payout summary grouped by status", async () => {
