@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
-import { BookingStatus, PaymentStatus, PayoutTransactionStatus } from "@prisma/client";
+import { BookingStatus, PaymentStatus, PayoutTransactionStatus, type Prisma } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
+import { z } from "zod";
 import { DatabaseService } from "../database/database.service";
 import { DASHBOARD_RANGE_DAYS } from "./dashboard.const";
 import {
@@ -14,6 +15,8 @@ import type {
   PayoutStatusBreakdown,
 } from "./dashboard.interface";
 import type { DashboardEarningsQueryDto, DashboardPayoutsQueryDto } from "./dto/dashboard.dto";
+
+const payoutSearchUuidSchema = z.uuid();
 
 @Injectable()
 export class DashboardService {
@@ -242,9 +245,26 @@ export class DashboardService {
   async getPayouts(ownerId: string, query: DashboardPayoutsQueryDto) {
     try {
       const { from, to } = this.getRangeWindow(query);
-      const where = {
+      const searchQuery = query.q?.trim();
+      // ponytail: ILIKE scan is scoped by (fleetOwnerId, initiatedAt); add pg_trgm index if per-owner volume grows
+      const searchFilters: Prisma.PayoutTransactionWhereInput[] = searchQuery
+        ? [
+            { payoutProviderReference: { contains: searchQuery, mode: "insensitive" } },
+            { notes: { contains: searchQuery, mode: "insensitive" } },
+            ...(payoutSearchUuidSchema.safeParse(searchQuery).success
+              ? [
+                  { id: searchQuery },
+                  { bookingId: searchQuery },
+                  { extensionId: searchQuery },
+                  { extension: { bookingLeg: { bookingId: searchQuery } } },
+                ]
+              : []),
+          ]
+        : [];
+      const where: Prisma.PayoutTransactionWhereInput = {
         fleetOwnerId: ownerId,
         ...(query.status && { status: query.status }),
+        ...(searchFilters.length > 0 && { OR: searchFilters }),
         initiatedAt: {
           gte: from,
           lte: to,
@@ -270,6 +290,15 @@ export class DashboardService {
             notes: true,
             bookingId: true,
             extensionId: true,
+            extension: {
+              select: {
+                bookingLeg: {
+                  select: {
+                    bookingId: true,
+                  },
+                },
+              },
+            },
           },
         }),
         this.databaseService.payoutTransaction.count({ where }),
@@ -279,8 +308,9 @@ export class DashboardService {
         page: query.page,
         limit: query.limit,
         total,
-        items: items.map((item) => ({
+        items: items.map(({ extension, ...item }) => ({
           ...item,
+          bookingId: item.bookingId ?? extension?.bookingLeg.bookingId ?? null,
           amountToPay: this.toNumber(item.amountToPay),
           amountPaid: this.toNumber(item.amountPaid),
         })),
