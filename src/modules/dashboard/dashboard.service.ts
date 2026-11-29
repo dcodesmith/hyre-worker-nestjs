@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { BookingStatus, PaymentStatus, PayoutTransactionStatus, type Prisma } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
+import { z } from "zod";
 import { DatabaseService } from "../database/database.service";
 import { DASHBOARD_RANGE_DAYS } from "./dashboard.const";
 import {
@@ -15,7 +16,7 @@ import type {
 } from "./dashboard.interface";
 import type { DashboardEarningsQueryDto, DashboardPayoutsQueryDto } from "./dto/dashboard.dto";
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const payoutSearchUuidSchema = z.uuid();
 
 @Injectable()
 export class DashboardService {
@@ -245,12 +246,18 @@ export class DashboardService {
     try {
       const { from, to } = this.getRangeWindow(query);
       const searchQuery = query.q?.trim();
+      // ponytail: ILIKE scan is scoped by (fleetOwnerId, initiatedAt); add pg_trgm index if per-owner volume grows
       const searchFilters: Prisma.PayoutTransactionWhereInput[] = searchQuery
         ? [
             { payoutProviderReference: { contains: searchQuery, mode: "insensitive" } },
             { notes: { contains: searchQuery, mode: "insensitive" } },
-            ...(UUID_PATTERN.test(searchQuery)
-              ? [{ id: searchQuery }, { bookingId: searchQuery }, { extensionId: searchQuery }]
+            ...(payoutSearchUuidSchema.safeParse(searchQuery).success
+              ? [
+                  { id: searchQuery },
+                  { bookingId: searchQuery },
+                  { extensionId: searchQuery },
+                  { extension: { bookingLeg: { bookingId: searchQuery } } },
+                ]
               : []),
           ]
         : [];

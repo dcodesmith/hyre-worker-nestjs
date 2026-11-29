@@ -243,6 +243,7 @@ describe("DashboardService", () => {
             { id: uuid },
             { bookingId: uuid },
             { extensionId: uuid },
+            { extension: { bookingLeg: { bookingId: uuid } } },
           ],
         }),
       }),

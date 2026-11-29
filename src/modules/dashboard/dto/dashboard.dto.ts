@@ -7,6 +7,7 @@ import {
   DASHBOARD_DEFAULT_RANGE,
   DASHBOARD_GROUP_BY_VALUES,
   DASHBOARD_MAX_PAYOUT_LIMIT,
+  DASHBOARD_MAX_PAYOUT_SEARCH_LENGTH,
   DASHBOARD_RANGE_VALUES,
 } from "../dashboard.const";
 
@@ -30,7 +31,7 @@ export const dashboardPayoutsQuerySchema = z.object({
   q: z
     .string()
     .trim()
-    .max(100)
+    .max(DASHBOARD_MAX_PAYOUT_SEARCH_LENGTH)
     .optional()
     .transform((value) => (value && value.length > 0 ? value : undefined)),
   status: z.enum(PayoutTransactionStatus).optional(),
