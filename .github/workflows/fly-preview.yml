@@ -457,6 +457,8 @@ jobs:
         with:
           name: ${{ needs.setup.outputs.preview_app }}
           config: fly.preview.toml
+          region: lhr
+          memory: 512
           ha: false
           secrets: >-
             NODE_ENV=${{ env.NODE_ENV }}
