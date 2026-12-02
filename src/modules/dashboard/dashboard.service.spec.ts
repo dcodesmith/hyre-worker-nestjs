@@ -23,6 +23,7 @@ describe("DashboardService", () => {
     },
     payoutTransaction: {
       aggregate: vi.fn(),
+      findFirst: vi.fn(),
       findMany: vi.fn(),
       count: vi.fn(),
       groupBy: vi.fn(),
@@ -268,15 +269,54 @@ describe("DashboardService", () => {
         _sum: { amountToPay: asDecimal(20000), amountPaid: null },
       },
     ]);
-    databaseServiceMock.payoutTransaction.aggregate.mockResolvedValueOnce({
-      _max: { completedAt: new Date("2026-02-01T00:00:00.000Z") },
+    const completedAt = new Date("2026-02-01T00:00:00.000Z");
+    databaseServiceMock.payoutTransaction.findFirst.mockResolvedValueOnce({
+      completedAt,
+      amountPaid: asDecimal(38000),
+      amountToPay: asDecimal(40000),
     });
 
     const result = await service.getPayoutSummary("owner-1");
 
+    expect(databaseServiceMock.payoutTransaction.findFirst).toHaveBeenCalledWith({
+      where: {
+        fleetOwnerId: "owner-1",
+        status: PayoutTransactionStatus.PAID_OUT,
+        completedAt: { not: null },
+      },
+      orderBy: [{ completedAt: "desc" }, { id: "desc" }],
+      select: {
+        completedAt: true,
+        amountPaid: true,
+        amountToPay: true,
+      },
+    });
     expect(result.totalPaidOut).toBe(78000);
     expect(result.pendingPayouts).toBe(45000);
     expect(result.failedPayouts).toBe(20000);
+    expect(result.lastPayoutAt).toEqual(completedAt);
+    expect(result.lastPayoutAmount).toBe(38000);
     expect(result.statusBreakdown[PayoutTransactionStatus.PAID_OUT].count).toBe(2);
+  });
+
+  it("falls back to amountToPay when latest paid payout has no amountPaid and returns null when empty", async () => {
+    const completedAt = new Date("2026-02-05T10:00:00.000Z");
+    databaseServiceMock.payoutTransaction.groupBy.mockResolvedValueOnce([]);
+    databaseServiceMock.payoutTransaction.findFirst.mockResolvedValueOnce({
+      completedAt,
+      amountPaid: null,
+      amountToPay: asDecimal(52000),
+    });
+
+    const fallbackResult = await service.getPayoutSummary("owner-1");
+    expect(fallbackResult.lastPayoutAt).toEqual(completedAt);
+    expect(fallbackResult.lastPayoutAmount).toBe(52000);
+
+    databaseServiceMock.payoutTransaction.groupBy.mockResolvedValueOnce([]);
+    databaseServiceMock.payoutTransaction.findFirst.mockResolvedValueOnce(null);
+
+    const emptyResult = await service.getPayoutSummary("owner-1");
+    expect(emptyResult.lastPayoutAt).toBeNull();
+    expect(emptyResult.lastPayoutAmount).toBeNull();
   });
 });

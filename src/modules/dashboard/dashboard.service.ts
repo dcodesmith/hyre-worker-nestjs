@@ -332,16 +332,25 @@ export class DashboardService {
 
   async getPayoutSummary(ownerId: string) {
     try {
-      const [statusGroups, totals] = await Promise.all([
+      const [statusGroups, latestPaidOut] = await Promise.all([
         this.databaseService.payoutTransaction.groupBy({
           by: ["status"],
           where: { fleetOwnerId: ownerId },
           _count: { _all: true },
           _sum: { amountToPay: true, amountPaid: true },
         }),
-        this.databaseService.payoutTransaction.aggregate({
-          where: { fleetOwnerId: ownerId },
-          _max: { completedAt: true },
+        this.databaseService.payoutTransaction.findFirst({
+          where: {
+            fleetOwnerId: ownerId,
+            status: PayoutTransactionStatus.PAID_OUT,
+            completedAt: { not: null },
+          },
+          orderBy: [{ completedAt: "desc" }, { id: "desc" }],
+          select: {
+            completedAt: true,
+            amountPaid: true,
+            amountToPay: true,
+          },
         }),
       ]);
 
@@ -355,6 +364,13 @@ export class DashboardService {
         return acc;
       }, {} as PayoutStatusBreakdown);
 
+      const latestPaidAmount = latestPaidOut ? this.toNumber(latestPaidOut.amountPaid) : 0;
+      const lastPayoutAmount = latestPaidOut
+        ? latestPaidAmount > 0
+          ? latestPaidAmount
+          : this.toNumber(latestPaidOut.amountToPay)
+        : null;
+
       return {
         totalPaidOut: byStatus[PayoutTransactionStatus.PAID_OUT].amountPaid,
         pendingPayouts:
@@ -362,7 +378,8 @@ export class DashboardService {
           byStatus[PayoutTransactionStatus.PENDING_DISBURSEMENT].amountToPay +
           byStatus[PayoutTransactionStatus.PROCESSING].amountToPay,
         failedPayouts: byStatus[PayoutTransactionStatus.FAILED].amountToPay,
-        lastPayoutAt: totals._max.completedAt,
+        lastPayoutAt: latestPaidOut?.completedAt ?? null,
+        lastPayoutAmount,
         statusBreakdown: byStatus,
       };
     } catch (error) {
