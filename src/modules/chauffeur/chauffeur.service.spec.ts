@@ -552,6 +552,98 @@ describe("ChauffeurService", () => {
       expect(result.items[0]?.canReinvite).toBe(true);
     });
 
+    it("filters by search query, status, and invitation date range", async () => {
+      const from = new Date("2026-11-01T00:00:00.000Z");
+      const to = new Date("2026-11-30T23:59:59.999Z");
+      databaseService.chauffeurVerification.findMany.mockResolvedValueOnce([]);
+      databaseService.chauffeurVerification.count.mockResolvedValueOnce(0);
+
+      await service.list(OWNER_ID, {
+        page: 1,
+        limit: 20,
+        q: "ada",
+        status: "ACTIVE",
+        from,
+        to,
+      });
+
+      const expectedWhere = {
+        fleetOwnerId: OWNER_ID,
+        AND: [
+          {
+            OR: [
+              { name: { contains: "ada", mode: "insensitive" } },
+              { firstName: { contains: "ada", mode: "insensitive" } },
+              { lastName: { contains: "ada", mode: "insensitive" } },
+              { email: { contains: "ada", mode: "insensitive" } },
+              { phoneNumber: { contains: "ada", mode: "insensitive" } },
+            ],
+          },
+          {
+            status: ChauffeurVerificationStatus.APPROVED,
+            chauffeur: { is: { chauffeurDisabledAt: null } },
+          },
+          {
+            createdAt: { gte: from, lte: to },
+          },
+        ],
+      };
+
+      expect(databaseService.chauffeurVerification.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expectedWhere }),
+      );
+      expect(databaseService.chauffeurVerification.count).toHaveBeenCalledWith({
+        where: expectedWhere,
+      });
+    });
+
+    it.each([
+      [
+        "INACTIVE",
+        {
+          status: ChauffeurVerificationStatus.APPROVED,
+          NOT: { chauffeur: { is: { chauffeurDisabledAt: null } } },
+        },
+      ],
+      [
+        "INVITED",
+        {
+          status: { not: ChauffeurVerificationStatus.APPROVED },
+          OR: [
+            { inviteAcceptedAt: null, inviteExpiresAt: { gt: expect.any(Date) } },
+            { inviteAcceptedAt: { not: null }, sessionExpiresAt: { gt: expect.any(Date) } },
+          ],
+        },
+      ],
+      [
+        "EXPIRED",
+        {
+          status: { not: ChauffeurVerificationStatus.APPROVED },
+          OR: [
+            { inviteAcceptedAt: null, inviteExpiresAt: { lte: expect.any(Date) } },
+            {
+              inviteAcceptedAt: { not: null },
+              OR: [{ sessionExpiresAt: null }, { sessionExpiresAt: { lte: expect.any(Date) } }],
+            },
+          ],
+        },
+      ],
+    ] as const)("applies the %s status filter", async (status, expectedStatusFilter) => {
+      databaseService.chauffeurVerification.findMany.mockResolvedValueOnce([]);
+      databaseService.chauffeurVerification.count.mockResolvedValueOnce(0);
+
+      await service.list(OWNER_ID, { page: 1, limit: 20, status });
+
+      expect(databaseService.chauffeurVerification.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            fleetOwnerId: OWNER_ID,
+            AND: [expectedStatusFilter],
+          },
+        }),
+      );
+    });
+
     it("deactivates an approved chauffeur", async () => {
       databaseService.user.updateMany.mockResolvedValueOnce({ count: 1 });
       databaseService.chauffeurVerification.findFirstOrThrow.mockResolvedValueOnce(
