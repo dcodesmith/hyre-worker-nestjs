@@ -185,7 +185,7 @@ describe("FleetOwnerBookingReadService", () => {
       });
     });
 
-    it("applies search, status, and date range filters", async () => {
+    it("applies search across all terms (including guest customer names), status, and date range filters", async () => {
       const from = new Date("2026-11-01T00:00:00.000Z");
       const to = new Date("2026-11-30T23:59:59.999Z");
       databaseServiceMock.booking.findMany.mockResolvedValueOnce([]);
@@ -194,35 +194,33 @@ describe("FleetOwnerBookingReadService", () => {
       await service.list("owner-1", {
         page: 1,
         limit: 20,
-        q: "Toyota Highlander",
+        q: "Toyota Land Cruiser Zara Nwosu XYZ999",
         status: BookingStatus.CONFIRMED,
         from,
         to,
       });
 
+      const termFilter = (term: string) => ({
+        OR: [
+          { bookingReference: { contains: term, mode: "insensitive" } },
+          { car: { make: { contains: term, mode: "insensitive" } } },
+          { car: { model: { contains: term, mode: "insensitive" } } },
+          { car: { registrationNumber: { contains: term, mode: "insensitive" } } },
+          { chauffeur: { is: { name: { contains: term, mode: "insensitive" } } } },
+          { user: { is: { name: { contains: term, mode: "insensitive" } } } },
+          { guestUser: { path: ["name"], string_contains: term, mode: "insensitive" } },
+        ],
+      });
+
       const expectedWhere = {
         ...ownerScope,
         AND: [
-          {
-            OR: [
-              { bookingReference: { contains: "Toyota", mode: "insensitive" } },
-              { car: { make: { contains: "Toyota", mode: "insensitive" } } },
-              { car: { model: { contains: "Toyota", mode: "insensitive" } } },
-              { car: { registrationNumber: { contains: "Toyota", mode: "insensitive" } } },
-              { chauffeur: { is: { name: { contains: "Toyota", mode: "insensitive" } } } },
-              { user: { is: { name: { contains: "Toyota", mode: "insensitive" } } } },
-            ],
-          },
-          {
-            OR: [
-              { bookingReference: { contains: "Highlander", mode: "insensitive" } },
-              { car: { make: { contains: "Highlander", mode: "insensitive" } } },
-              { car: { model: { contains: "Highlander", mode: "insensitive" } } },
-              { car: { registrationNumber: { contains: "Highlander", mode: "insensitive" } } },
-              { chauffeur: { is: { name: { contains: "Highlander", mode: "insensitive" } } } },
-              { user: { is: { name: { contains: "Highlander", mode: "insensitive" } } } },
-            ],
-          },
+          termFilter("Toyota"),
+          termFilter("Land"),
+          termFilter("Cruiser"),
+          termFilter("Zara"),
+          termFilter("Nwosu"),
+          termFilter("XYZ999"),
           { status: BookingStatus.CONFIRMED },
           { startDate: { gte: from, lte: to } },
         ],

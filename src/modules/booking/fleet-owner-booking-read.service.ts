@@ -51,8 +51,6 @@ const fleetBookingSelect = Prisma.validator<Prisma.BookingSelect>()({
   },
 });
 
-const MAX_SEARCH_TERMS = 5;
-
 type FleetBooking = Prisma.BookingGetPayload<{ select: typeof fleetBookingSelect }>;
 
 @Injectable()
@@ -153,7 +151,7 @@ export class FleetOwnerBookingReadService {
     const searchQuery = query.q?.trim();
 
     if (searchQuery) {
-      const terms = searchQuery.split(/\s+/).filter(Boolean).slice(0, MAX_SEARCH_TERMS);
+      const terms = [...new Set(searchQuery.split(/\s+/).filter(Boolean))];
       for (const term of terms) {
         filters.push({
           OR: [
@@ -163,6 +161,7 @@ export class FleetOwnerBookingReadService {
             { car: { registrationNumber: { contains: term, mode: "insensitive" } } },
             { chauffeur: { is: { name: { contains: term, mode: "insensitive" } } } },
             { user: { is: { name: { contains: term, mode: "insensitive" } } } },
+            { guestUser: { path: ["name"], string_contains: term, mode: "insensitive" } },
           ],
         });
       }
