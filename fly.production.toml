@@ -30,6 +30,11 @@ primary_region = "lhr"
   min_machines_running = 1
   processes = ["app"]
 
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 100
+    hard_limit = 150
+
 [[vm]]
   memory = "1gb"
   cpu_kind = "shared"

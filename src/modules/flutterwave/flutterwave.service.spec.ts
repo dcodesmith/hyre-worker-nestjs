@@ -46,6 +46,32 @@ describe("FlutterwaveService", () => {
 
     service = module.get<FlutterwaveService>(FlutterwaveService);
   });
+
+  describe("getWebhookUrl", () => {
+    it.each([
+      "https://api.tripdly.com",
+      "https://api.tripdly.com/",
+      "https://api.tripdly.com/api/webhook/flutterwave",
+    ])("resolves the path against the origin of %s", (webhookUrl) => {
+      const config = { ...mockConfig, FLUTTERWAVE_WEBHOOK_URL: webhookUrl };
+      const configuredService = new FlutterwaveService(
+        { get: (key: string) => config[key as keyof typeof config] } as never,
+        createMockHttpClientService(createMockAxiosInstance()) as never,
+        { setContext: vi.fn(), info: vi.fn() } as never,
+      );
+
+      expect(configuredService.getWebhookUrl("/api/payments/webhook/flutterwave")).toBe(
+        "https://api.tripdly.com/api/payments/webhook/flutterwave",
+      );
+      expect(configuredService.getWebhookUrl("api/payments/webhook/flutterwave")).toBe(
+        "https://api.tripdly.com/api/payments/webhook/flutterwave",
+      );
+      expect(configuredService.getWebhookUrl("//evil.example/hijack")).toBe(
+        "https://api.tripdly.com/evil.example/hijack",
+      );
+    });
+  });
+
   describe("createPaymentIntent", () => {
     const validOptions: PaymentIntentOptions = {
       amount: 10000,
