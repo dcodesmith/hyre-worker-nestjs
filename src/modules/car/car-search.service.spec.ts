@@ -16,7 +16,7 @@ import { CarPromotionEnrichmentService } from "./car-promotion.enrichment";
 import { CarRatingsEnrichmentService } from "./car-ratings.enrichment";
 import { CarSearchService } from "./car-search.service";
 import type { SearchCarDto } from "./dto/car-search.dto";
-import { mapQueryToFilters } from "./dto/car-search.dto";
+import { carSearchQuerySchema, mapQueryToFilters } from "./dto/car-search.dto";
 
 describe("CarSearchService", () => {
   let service: CarSearchService;
@@ -1121,6 +1121,88 @@ describe("CarSearchService", () => {
             approvalStatus: "APPROVED",
           }),
           select: expect.objectContaining({ publicRef: true }),
+        }),
+      );
+    });
+  });
+
+  describe("sorting", () => {
+    it("accepts valid sort values and rejects unknown sort values in carSearchQuerySchema", () => {
+      for (const sort of ["RECOMMENDED", "PRICE_ASC", "PRICE_DESC", "NEWEST"] as const) {
+        const parsed = carSearchQuerySchema.safeParse({ sort });
+        expect(parsed.success).toBe(true);
+        if (parsed.success) {
+          expect(parsed.data.sort).toBe(sort);
+        }
+      }
+
+      const invalid = carSearchQuerySchema.safeParse({ sort: "FASTEST" });
+      expect(invalid.success).toBe(false);
+    });
+
+    it("uses default recommended ordering with deterministic id tie-breaker when sort is omitted", async () => {
+      databaseServiceMock.car.count.mockResolvedValueOnce(1);
+      databaseServiceMock.car.findMany.mockResolvedValueOnce([createMockCar()]);
+
+      await service.searchCars({ page: 1, limit: 12 });
+
+      expect(databaseServiceMock.car.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: [{ updatedAt: "desc" }, { dayRate: "asc" }, { id: "asc" }],
+        }),
+      );
+    });
+
+    it("sorts by active booking-type rate ascending with nulls last for PRICE_ASC", async () => {
+      databaseServiceMock.car.count.mockResolvedValueOnce(1);
+      databaseServiceMock.car.findMany.mockResolvedValueOnce([createMockCar()]);
+
+      await service.searchCars({
+        page: 1,
+        limit: 12,
+        bookingType: BookingType.NIGHT,
+        sort: "PRICE_ASC",
+      });
+
+      expect(databaseServiceMock.car.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: [{ nightRate: { sort: "asc", nulls: "last" } }, { id: "asc" }],
+        }),
+      );
+    });
+
+    it("sorts by active booking-type rate descending with nulls last for PRICE_DESC", async () => {
+      databaseServiceMock.car.count.mockResolvedValueOnce(1);
+      databaseServiceMock.car.findMany.mockResolvedValueOnce([createMockCar()]);
+
+      await service.searchCars({
+        page: 1,
+        limit: 12,
+        bookingType: BookingType.AIRPORT_PICKUP,
+        sort: "PRICE_DESC",
+      });
+
+      expect(databaseServiceMock.car.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: [{ airportPickupRate: { sort: "desc", nulls: "last" } }, { id: "asc" }],
+        }),
+      );
+    });
+
+    it("sorts by model year descending with createdAt and id tie-breakers for NEWEST", async () => {
+      databaseServiceMock.car.count.mockResolvedValueOnce(1);
+      databaseServiceMock.car.findMany.mockResolvedValueOnce([createMockCar()]);
+
+      await service.searchCars({
+        page: 1,
+        limit: 12,
+        bookingType: BookingType.FULL_DAY,
+        sort: "NEWEST",
+      });
+
+      expect(databaseServiceMock.car.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: [{ year: "desc" }, { createdAt: "desc" }, { id: "asc" }],
         }),
       );
     });
