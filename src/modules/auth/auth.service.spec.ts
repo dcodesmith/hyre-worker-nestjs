@@ -1352,12 +1352,39 @@ describe("AuthService", () => {
     it("should return empty array if user has no roles", async () => {
       mockDatabaseService.user.findUnique.mockResolvedValue({
         id: "user-1",
+        staffRevokedAt: null,
         roles: [],
       });
 
       const roles = await service.getUserRoles("user-1");
 
       expect(roles).toEqual([]);
+    });
+
+    it("should return null when session was created at or before staff revocation", async () => {
+      const revokedAt = new Date("2026-06-01T12:00:00.000Z");
+      mockDatabaseService.user.findUnique.mockResolvedValue({
+        id: "staff-1",
+        staffRevokedAt: revokedAt,
+        roles: [{ name: USER }],
+      });
+
+      expect(
+        await service.getUserRoles("staff-1", new Date("2026-06-01T11:59:00.000Z")),
+      ).toBeNull();
+      expect(await service.getUserRoles("staff-1", revokedAt.toISOString())).toBeNull();
+    });
+
+    it("should return roles when session was created after staff revocation", async () => {
+      mockDatabaseService.user.findUnique.mockResolvedValue({
+        id: "staff-1",
+        staffRevokedAt: new Date("2026-06-01T12:00:00.000Z"),
+        roles: [{ name: USER }],
+      });
+
+      const roles = await service.getUserRoles("staff-1", new Date("2026-06-01T12:05:00.000Z"));
+
+      expect(roles).toEqual([USER]);
     });
   });
 });

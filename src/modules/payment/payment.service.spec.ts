@@ -381,6 +381,80 @@ describe("PaymentService", () => {
     expect(databaseService.booking.update).not.toHaveBeenCalled();
   });
 
+  it("refreshes beneficiary snapshot under the reclaimed lease before initiating a new transfer", async () => {
+    const booking = createBooking({
+      id: "booking-123",
+      fleetOwnerPayoutAmountNet: new Decimal(15000),
+      car: createCar({ owner: createOwner({ id: "owner-1" }) }),
+    });
+    const payout = createPayoutTransaction({
+      id: "payout-123",
+      bookingId: booking.id,
+      amountToPay: new Decimal(15000),
+      status: PayoutTransactionStatus.PROCESSING,
+      payoutProviderReference: "payout_payout-123",
+      payoutBankCode: "044",
+      payoutAccountLast4: "1111",
+      payoutMethodDetails: "Bank: Old Bank, Account: ****1111",
+      processingLeaseId: "expired-lease",
+      processingLeaseExpiresAt: new Date(Date.now() - 1000),
+    });
+    vi.mocked(databaseService.payoutTransaction.create).mockRejectedValueOnce({ code: "P2002" });
+    vi.mocked(databaseService.payoutTransaction.findFirst).mockResolvedValueOnce(payout);
+    vi.mocked(flutterwaveService.findTransferByReference).mockResolvedValueOnce(null);
+    vi.mocked(flutterwaveService.initiatePayout).mockResolvedValueOnce({
+      success: true,
+      data: createTransfer("payout_payout-123"),
+    });
+
+    await service.initiatePayout(booking);
+
+    expect(databaseService.payoutTransaction.update).not.toHaveBeenCalled();
+    expect(databaseService.payoutTransaction.updateMany).toHaveBeenNthCalledWith(2, {
+      where: {
+        id: payout.id,
+        status: PayoutTransactionStatus.PROCESSING,
+        processingLeaseId: expect.any(String),
+      },
+      data: {
+        amountToPay: 15000,
+        currency: "NGN",
+        payoutMethodDetails: "Bank: Access Bank, Account: ****7890",
+        payoutBankCode: "044",
+        payoutAccountLast4: "7890",
+      },
+    });
+    expect(flutterwaveService.initiatePayout).toHaveBeenCalledOnce();
+  });
+
+  it("throws without calling Flutterwave if the reclaimed lease is lost before refreshing beneficiary snapshot", async () => {
+    const booking = createBooking({
+      id: "booking-123",
+      fleetOwnerPayoutAmountNet: new Decimal(15000),
+      car: createCar({ owner: createOwner({ id: "owner-1" }) }),
+    });
+    const payout = createPayoutTransaction({
+      id: "payout-123",
+      bookingId: booking.id,
+      amountToPay: new Decimal(15000),
+      status: PayoutTransactionStatus.PROCESSING,
+      payoutProviderReference: "payout_payout-123",
+      processingLeaseId: "expired-lease",
+      processingLeaseExpiresAt: new Date(Date.now() - 1000),
+    });
+    vi.mocked(databaseService.payoutTransaction.create).mockRejectedValueOnce({ code: "P2002" });
+    vi.mocked(databaseService.payoutTransaction.findFirst).mockResolvedValueOnce(payout);
+    vi.mocked(flutterwaveService.findTransferByReference).mockResolvedValueOnce(null);
+    vi.mocked(databaseService.payoutTransaction.updateMany)
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.initiatePayout(booking)).rejects.toBeInstanceOf(
+      PayoutProcessingClaimLostException,
+    );
+    expect(flutterwaveService.initiatePayout).not.toHaveBeenCalled();
+  });
+
   it("throws when the payout lease is lost after provider acceptance", async () => {
     const booking = createBooking({
       id: "booking-123",

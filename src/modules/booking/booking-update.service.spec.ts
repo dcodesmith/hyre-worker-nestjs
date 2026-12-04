@@ -331,7 +331,12 @@ describe("BookingUpdateService", () => {
       transactionMock,
     );
     if (deltaMs !== 0) {
-      expect(databaseServiceMock.$executeRaw).toHaveBeenCalledOnce();
+      expect(databaseServiceMock.$executeRaw).toHaveBeenCalledTimes(2);
+      const [legUpdateCall, extensionUpdateCall] = databaseServiceMock.$executeRaw.mock.calls;
+      expect(legUpdateCall?.[0]?.join(" ")).toContain('UPDATE "BookingLeg"');
+      expect(extensionUpdateCall?.[0]?.join(" ")).toContain('UPDATE "Extension"');
+      expect(extensionUpdateCall?.[0]?.join(" ")).toContain("extensionStartTime");
+      expect(extensionUpdateCall?.[0]?.join(" ")).toContain("extensionEndTime");
     }
   });
 

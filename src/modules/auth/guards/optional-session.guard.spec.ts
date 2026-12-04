@@ -128,7 +128,7 @@ describe("OptionalSessionGuard", () => {
 
         expect(result).toBe(true);
         expect(mockGetSession).toHaveBeenCalled();
-        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123");
+        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123", mockSession.session.createdAt);
         expect(context.getRequest()[AUTH_SESSION_KEY]).toEqual({
           user: { ...mockSession.user, roles: mockRoles },
           session: mockSession.session,
@@ -145,7 +145,7 @@ describe("OptionalSessionGuard", () => {
 
         expect(result).toBe(true);
         expect(mockGetSession).toHaveBeenCalled();
-        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123");
+        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123", mockSession.session.createdAt);
         expect(context.getRequest()[AUTH_SESSION_KEY]).toEqual({
           user: { ...mockSession.user, roles: mockRoles },
           session: mockSession.session,
@@ -162,7 +162,7 @@ describe("OptionalSessionGuard", () => {
 
         expect(result).toBe(true);
         expect(mockGetSession).toHaveBeenCalled();
-        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123");
+        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123", mockSession.session.createdAt);
         expect(context.getRequest()[AUTH_SESSION_KEY]).toEqual({
           user: { ...mockSession.user, roles: mockRoles },
           session: mockSession.session,
@@ -213,7 +213,7 @@ describe("OptionalSessionGuard", () => {
         await expect(guard.canActivate(context)).rejects.toThrow("Database connection failed");
 
         expect(mockGetSession).toHaveBeenCalled();
-        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123");
+        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123", mockSession.session.createdAt);
         expect(context.getRequest()[AUTH_SESSION_KEY]).toBeUndefined();
       });
 

@@ -62,7 +62,7 @@ const dropOffSchema = z.object({
  * Guest booking fields (when user is not authenticated)
  */
 const guestInfoSchema = z.object({
-  guestEmail: z.email("Invalid email address"),
+  guestEmail: z.string().trim().pipe(z.email("Invalid email address")),
   guestName: z.string().min(2, "Name must be at least 2 characters"),
   guestPhone: e164PhoneNumberSchema,
   guestPhoneVerificationToken: z.string().min(1).max(128).optional(),

@@ -671,16 +671,35 @@ export class PaymentService {
         return;
       }
 
-      if (
-        payoutTransaction.status === PayoutTransactionStatus.PROCESSING &&
-        (await this.reconcileExistingPayout(
-          booking.id,
-          payoutTransaction,
-          reference,
-          processingLeaseId,
-        ))
-      ) {
-        return;
+      if (payoutTransaction.status === PayoutTransactionStatus.PROCESSING) {
+        if (
+          await this.reconcileExistingPayout(
+            booking.id,
+            payoutTransaction,
+            reference,
+            processingLeaseId,
+          )
+        ) {
+          return;
+        }
+
+        const refreshed = await this.databaseService.payoutTransaction.updateMany({
+          where: {
+            id: payoutTransaction.id,
+            status: PayoutTransactionStatus.PROCESSING,
+            processingLeaseId,
+          },
+          data: {
+            amountToPay: payoutAmount,
+            currency: "NGN",
+            payoutMethodDetails: this.getMaskedAccountDetails(bankDetails),
+            payoutBankCode: bankDetails.bankCode,
+            payoutAccountLast4: bankDetails.accountNumber.slice(-4),
+          },
+        });
+        if (refreshed.count === 0) {
+          throw new PayoutProcessingClaimLostException(booking.id);
+        }
       }
 
       let payoutResult: PayoutResponse;

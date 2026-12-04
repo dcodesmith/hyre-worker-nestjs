@@ -414,6 +414,15 @@ describe("CreateGuestBookingSchema", () => {
     expect(result.guestPhoneVerificationToken).toBe("verification-proof");
   });
 
+  it("trims surrounding whitespace from guestEmail before validating", () => {
+    const result = createGuestBookingSchema.parse({
+      ...validGuestBooking,
+      guestEmail: "  guest@example.com  ",
+    });
+
+    expect(result.guestEmail).toBe("guest@example.com");
+  });
+
   describe("AIRPORT_PICKUP validation", () => {
     it("should reject AIRPORT_PICKUP with sameLocation=true for guest users", () => {
       const booking = {

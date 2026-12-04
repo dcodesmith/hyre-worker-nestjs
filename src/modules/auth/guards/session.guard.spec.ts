@@ -84,7 +84,7 @@ describe("SessionGuard", () => {
       const result = await guard.canActivate(context);
 
       expect(result).toBe(true);
-      expect(mockGetUserRoles).toHaveBeenCalledWith("user-123");
+      expect(mockGetUserRoles).toHaveBeenCalledWith("user-123", mockSession.session.createdAt);
       expect(context.getRequest()[AUTH_SESSION_KEY]).toEqual({
         user: { ...mockSession.user, roles: mockRoles },
         session: mockSession.session,

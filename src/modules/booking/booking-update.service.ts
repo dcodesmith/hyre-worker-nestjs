@@ -366,6 +366,17 @@ export class BookingUpdateService {
                   "updatedAt" = timezone('UTC', clock_timestamp())
               WHERE "bookingId" = ${bookingId}
             `;
+            await tx.$executeRaw`
+              UPDATE "Extension"
+              SET "extensionStartTime" = "extensionStartTime" + (${deltaMs} * INTERVAL '1 millisecond'),
+                  "extensionEndTime" = "extensionEndTime" + (${deltaMs} * INTERVAL '1 millisecond'),
+                  "updatedAt" = timezone('UTC', clock_timestamp())
+              WHERE "bookingLegId" IN (
+                SELECT "id" FROM "BookingLeg" WHERE "bookingId" = ${bookingId}
+              )
+                AND "status" = 'ACTIVE'
+                AND "paymentStatus" = ${PaymentStatus.PAID}::"PaymentStatus"
+            `;
           }
         }
 
