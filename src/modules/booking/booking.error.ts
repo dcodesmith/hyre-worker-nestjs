@@ -29,6 +29,7 @@ export const BookingErrorCode = {
   BOOKING_PRICE_CHANGED: "BOOKING_PRICE_CHANGED",
   BOOKING_FLIGHT_WINDOW_CHANGED: "BOOKING_FLIGHT_WINDOW_CHANGED",
   BOOKING_PHONE_VERIFICATION_REQUIRED: "BOOKING_PHONE_VERIFICATION_REQUIRED",
+  TOO_MANY_PENDING_BOOKINGS: "TOO_MANY_PENDING_BOOKINGS",
   IDEMPOTENCY_KEY_REUSED: "IDEMPOTENCY_KEY_REUSED",
   BOOKING_REQUEST_IN_PROGRESS: "BOOKING_REQUEST_IN_PROGRESS",
   EXTENSION_IDEMPOTENCY_KEY_REUSED: "EXTENSION_IDEMPOTENCY_KEY_REUSED",
@@ -116,6 +117,17 @@ export class BookingPhoneVerificationRequiredException extends BookingException 
       "Verify your phone number before creating a booking",
       HttpStatus.UNPROCESSABLE_ENTITY,
       { title: "Phone Verification Required" },
+    );
+  }
+}
+
+export class TooManyPendingBookingsException extends BookingException {
+  constructor(maxPendingBookings: number) {
+    super(
+      BookingErrorCode.TOO_MANY_PENDING_BOOKINGS,
+      `You already have ${maxPendingBookings} active unpaid bookings. Complete or wait for an existing checkout to expire before creating another.`,
+      HttpStatus.TOO_MANY_REQUESTS,
+      { title: "Too Many Pending Bookings" },
     );
   }
 }

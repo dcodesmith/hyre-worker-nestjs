@@ -411,7 +411,18 @@ export class BookingEligibilityService {
     });
 
     for (const { id } of stale) {
-      await this.releaseReferralReservation(tx, id);
+      const { released } = await this.releaseReferralReservation(tx, id);
+      if (released) {
+        await tx.booking.updateMany({
+          where: { id, status: BookingStatus.PENDING, paymentStatus: PaymentStatus.UNPAID },
+          data: {
+            status: BookingStatus.EXPIRED,
+            chauffeurId: null,
+            referralCreditsReserved: 0,
+            referralCreditsUsed: 0,
+          },
+        });
+      }
     }
   }
 

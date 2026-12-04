@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { CarApprovalStatus, Prisma, Status } from "@prisma/client";
+import { CarApprovalStatus, FleetOwnerStatus, Prisma, Status } from "@prisma/client";
 import { isSameDay } from "date-fns";
 import Decimal from "decimal.js";
 import { PinoLogger } from "nestjs-pino";
@@ -208,21 +208,38 @@ export class BookingValidationService {
     // Verify car exists and is bookable
     const car = await reader.car.findUnique({
       where: { id: carId },
-      select: { id: true, status: true, approvalStatus: true },
+      select: {
+        id: true,
+        status: true,
+        approvalStatus: true,
+        owner: {
+          select: {
+            fleetOwnerStatus: true,
+            hasOnboarded: true,
+          },
+        },
+      },
     });
 
     if (!car) {
       throw new CarNotFoundException(carId);
     }
 
-    // Check car approval status - only approved cars can be booked
-    if (car.approvalStatus !== CarApprovalStatus.APPROVED) {
+    // Check car approval status and fleet owner eligibility - only approved cars owned by
+    // onboarded, approved fleet owners can be booked
+    if (
+      car.approvalStatus !== CarApprovalStatus.APPROVED ||
+      car.owner.fleetOwnerStatus !== FleetOwnerStatus.APPROVED ||
+      !car.owner.hasOnboarded
+    ) {
       this.logger.info(
         {
           carId,
           approvalStatus: car.approvalStatus,
+          fleetOwnerStatus: car.owner.fleetOwnerStatus,
+          hasOnboarded: car.owner.hasOnboarded,
         },
-        "Attempt to book unapproved car",
+        "Attempt to book unapproved car or unapproved fleet owner vehicle",
       );
       throw new CarNotAvailableException(carId, "This vehicle is not available for booking");
     }
@@ -311,8 +328,13 @@ export class BookingValidationService {
       return;
     }
 
-    const existingUser = await this.databaseService.user.findUnique({
-      where: { email: input.guestEmail },
+    const existingUser = await this.databaseService.user.findFirst({
+      where: {
+        email: {
+          equals: input.guestEmail.trim(),
+          mode: "insensitive",
+        },
+      },
       select: { id: true },
     });
 

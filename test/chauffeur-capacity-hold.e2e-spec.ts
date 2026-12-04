@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { HttpStatus, type INestApplication } from "@nestjs/common";
 import { Test, type TestingModule } from "@nestjs/testing";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module";
 import { AuthEmailService } from "../src/modules/auth/auth-email.service";
 import { BookingConfirmationService } from "../src/modules/booking/booking-confirmation.service";
@@ -55,6 +55,8 @@ describe("Chauffeur capacity and manual assignment", () => {
     const owner = await factory.createFleetOwner({
       isOwnerDriver: true,
       chauffeurApprovalStatus: "APPROVED",
+      fleetOwnerStatus: "APPROVED",
+      hasOnboarded: true,
     });
     ownerId = owner.id;
     const user = await factory.authenticateAndGetUser(uniqueEmail("capacity-hold"), "user");
@@ -71,6 +73,14 @@ describe("Chauffeur capacity and manual assignment", () => {
     vi.spyOn(app.get(FlutterwaveService), "createPaymentIntent").mockResolvedValue({
       paymentIntentId: "flw_pi_capacity",
       checkoutUrl: "https://checkout.flutterwave.com/pay/capacity",
+    });
+  });
+
+  beforeEach(async () => {
+    await factory.clearRateLimits();
+    await databaseService.booking.updateMany({
+      where: { userId: customerId, status: "PENDING", paymentStatus: "UNPAID" },
+      data: { status: "EXPIRED" },
     });
   });
 

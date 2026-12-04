@@ -423,6 +423,17 @@ describe("BookingController", () => {
     });
   });
 
+  describe("createBooking throttling", () => {
+    it("protects createBooking with ClientIpThrottlerGuard before OptionalSessionGuard", () => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        BookingController.prototype.createBooking,
+      );
+
+      expect(guards).toEqual([ClientIpThrottlerGuard, OptionalSessionGuard]);
+    });
+  });
+
   describe("cancelBooking", () => {
     it("uses default reason when none provided", async () => {
       await controller.cancelBooking("booking-123", {}, mockSessionUser);

@@ -1330,12 +1330,12 @@ describe("AuthService", () => {
       };
     });
 
-    it("should return empty array if user not found", async () => {
+    it("should return null if user not found", async () => {
       mockDatabaseService.user.findUnique.mockResolvedValue(null);
 
       const roles = await service.getUserRoles("nonexistent");
 
-      expect(roles).toEqual([]);
+      expect(roles).toBeNull();
     });
 
     it("should return user roles", async () => {
@@ -1352,12 +1352,48 @@ describe("AuthService", () => {
     it("should return empty array if user has no roles", async () => {
       mockDatabaseService.user.findUnique.mockResolvedValue({
         id: "user-1",
+        staffRevokedAt: null,
         roles: [],
       });
 
       const roles = await service.getUserRoles("user-1");
 
       expect(roles).toEqual([]);
+    });
+
+    it("should return null when backing session row no longer exists", async () => {
+      mockDatabaseService.user.findUnique.mockResolvedValue({
+        id: "staff-1",
+        roles: [{ name: USER }],
+        sessions: [],
+      });
+
+      const roles = await service.getUserRoles("staff-1", "deleted-session-id");
+
+      expect(roles).toBeNull();
+      expect(mockDatabaseService.user.findUnique).toHaveBeenCalledWith({
+        where: { id: "staff-1" },
+        include: {
+          roles: { select: { name: true } },
+          sessions: {
+            where: { id: "deleted-session-id" },
+            select: { id: true },
+            take: 1,
+          },
+        },
+      });
+    });
+
+    it("should return roles when backing session row exists", async () => {
+      mockDatabaseService.user.findUnique.mockResolvedValue({
+        id: "staff-1",
+        roles: [{ name: USER }],
+        sessions: [{ id: "active-session-id" }],
+      });
+
+      const roles = await service.getUserRoles("staff-1", "active-session-id");
+
+      expect(roles).toEqual([USER]);
     });
   });
 });
