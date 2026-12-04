@@ -1189,7 +1189,7 @@ describe("CarSearchService", () => {
       );
     });
 
-    it("sorts by model year descending with active rate and id tie-breakers for NEWEST", async () => {
+    it("sorts by model year descending with createdAt and id tie-breakers for NEWEST", async () => {
       databaseServiceMock.car.count.mockResolvedValueOnce(1);
       databaseServiceMock.car.findMany.mockResolvedValueOnce([createMockCar()]);
 
@@ -1202,11 +1202,7 @@ describe("CarSearchService", () => {
 
       expect(databaseServiceMock.car.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          orderBy: [
-            { year: "desc" },
-            { fullDayRate: { sort: "asc", nulls: "last" } },
-            { id: "asc" },
-          ],
+          orderBy: [{ year: "desc" }, { createdAt: "desc" }, { id: "asc" }],
         }),
       );
     });

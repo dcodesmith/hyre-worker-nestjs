@@ -102,7 +102,7 @@ export class CarSearchService {
       case "PRICE_DESC":
         return [{ [rateField]: { sort: "desc", nulls: "last" } }, { id: "asc" }];
       case "NEWEST":
-        return [{ year: "desc" }, { [rateField]: { sort: "asc", nulls: "last" } }, { id: "asc" }];
+        return [{ year: "desc" }, { createdAt: "desc" }, { id: "asc" }];
       default:
         return [{ updatedAt: "desc" }, { dayRate: "asc" }, { id: "asc" }];
     }
