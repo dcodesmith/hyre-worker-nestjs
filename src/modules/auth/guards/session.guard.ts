@@ -103,7 +103,7 @@ export class SessionGuard implements CanActivate {
     }
 
     // Fetch user roles from database
-    const roles = await this.authService.getUserRoles(session.user.id, session.session.createdAt);
+    const roles = await this.authService.getUserRoles(session.user.id, session.session.id);
 
     if (roles === null) {
       throw new AuthUnauthorizedException(

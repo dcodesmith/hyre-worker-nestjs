@@ -1361,28 +1361,37 @@ describe("AuthService", () => {
       expect(roles).toEqual([]);
     });
 
-    it("should return null when session was created at or before staff revocation", async () => {
-      const revokedAt = new Date("2026-06-01T12:00:00.000Z");
+    it("should return null when backing session row no longer exists", async () => {
       mockDatabaseService.user.findUnique.mockResolvedValue({
         id: "staff-1",
-        staffRevokedAt: revokedAt,
         roles: [{ name: USER }],
+        sessions: [],
       });
 
-      expect(
-        await service.getUserRoles("staff-1", new Date("2026-06-01T11:59:00.000Z")),
-      ).toBeNull();
-      expect(await service.getUserRoles("staff-1", revokedAt.toISOString())).toBeNull();
+      const roles = await service.getUserRoles("staff-1", "deleted-session-id");
+
+      expect(roles).toBeNull();
+      expect(mockDatabaseService.user.findUnique).toHaveBeenCalledWith({
+        where: { id: "staff-1" },
+        include: {
+          roles: { select: { name: true } },
+          sessions: {
+            where: { id: "deleted-session-id" },
+            select: { id: true },
+            take: 1,
+          },
+        },
+      });
     });
 
-    it("should return roles when session was created after staff revocation", async () => {
+    it("should return roles when backing session row exists", async () => {
       mockDatabaseService.user.findUnique.mockResolvedValue({
         id: "staff-1",
-        staffRevokedAt: new Date("2026-06-01T12:00:00.000Z"),
         roles: [{ name: USER }],
+        sessions: [{ id: "active-session-id" }],
       });
 
-      const roles = await service.getUserRoles("staff-1", new Date("2026-06-01T12:05:00.000Z"));
+      const roles = await service.getUserRoles("staff-1", "active-session-id");
 
       expect(roles).toEqual([USER]);
     });

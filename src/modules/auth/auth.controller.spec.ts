@@ -70,7 +70,7 @@ describe("AuthController", () => {
           }),
         );
         expect(result.session).toBe(mockSession.session);
-        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123", mockSession.session.createdAt);
+        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123", mockSession.session.id);
       });
 
       it("should throw AuthUnauthorizedException when no session exists", async () => {

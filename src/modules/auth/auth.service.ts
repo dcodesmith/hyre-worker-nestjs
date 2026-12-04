@@ -680,25 +680,32 @@ export class AuthService implements OnModuleInit {
    * Gets all roles for a user.
    *
    * @param userId - User's ID
-   * @param sessionCreatedAt - Optional session creation timestamp to reject sessions issued before staff revocation
+   * @param sessionId - Optional session ID to verify the backing session row still exists (guards against stale cookieCache after revocation/reinstatement)
    * @returns Array of role names, or null if user not found or session was revoked
    */
-  async getUserRoles(userId: string, sessionCreatedAt?: Date | string): Promise<RoleName[] | null> {
+  async getUserRoles(userId: string, sessionId?: string): Promise<RoleName[] | null> {
     const user = await this.databaseService.user.findUnique({
       where: { id: userId },
-      include: { roles: { select: { name: true } } },
+      include: {
+        roles: { select: { name: true } },
+        ...(sessionId
+          ? {
+              sessions: {
+                where: { id: sessionId },
+                select: { id: true },
+                take: 1,
+              },
+            }
+          : {}),
+      },
     });
 
     if (!user) {
       return null;
     }
 
-    if (user.staffRevokedAt && sessionCreatedAt) {
-      const createdAt =
-        sessionCreatedAt instanceof Date ? sessionCreatedAt : new Date(sessionCreatedAt);
-      if (!Number.isNaN(createdAt.getTime()) && createdAt <= user.staffRevokedAt) {
-        return null;
-      }
+    if (sessionId && (!user.sessions || user.sessions.length === 0)) {
+      return null;
     }
 
     return user.roles.map((r) => r.name as RoleName);

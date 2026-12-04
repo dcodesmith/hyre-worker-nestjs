@@ -291,6 +291,7 @@ export class BookingUpdateService {
           bookingId,
           userId,
           currentBooking.startDate,
+          currentBooking.endDate,
         );
         if (!bookingLocked) {
           throw new BookingStatusNotModifiableException(
@@ -338,6 +339,7 @@ export class BookingUpdateService {
           bookingId,
           userId,
           currentStartDate: currentBooking.startDate,
+          currentEndDate: currentBooking.endDate,
           modificationCutoffAt,
           newStartDate,
           newEndDate,
@@ -434,6 +436,7 @@ export class BookingUpdateService {
         AND "deletedAt" IS NULL
         AND "status" = ${BookingStatus.CONFIRMED}::"BookingStatus"
         AND "startDate" = ${input.currentStartDate}
+        AND "endDate" = ${input.currentEndDate}
         AND clock_timestamp() < ${input.modificationCutoffAt}
       RETURNING "id"
     `);
@@ -446,6 +449,7 @@ export class BookingUpdateService {
     bookingId: string,
     userId: string,
     currentStartDate: Date,
+    currentEndDate: Date,
   ): Promise<boolean> {
     const rows = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT booking."id"
@@ -455,6 +459,7 @@ export class BookingUpdateService {
         AND booking."deletedAt" IS NULL
         AND booking."status" = ${BookingStatus.CONFIRMED}::"BookingStatus"
         AND booking."startDate" = ${currentStartDate}
+        AND booking."endDate" = ${currentEndDate}
       FOR UPDATE OF booking
     `;
 

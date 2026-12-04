@@ -338,6 +338,20 @@ describe("BookingUpdateService", () => {
       expect(extensionUpdateCall?.[0]?.join(" ")).toContain("extensionStartTime");
       expect(extensionUpdateCall?.[0]?.join(" ")).toContain("extensionEndTime");
     }
+
+    const lockQuery = databaseServiceMock.$queryRaw.mock.calls.find(([query]) =>
+      getQueryText(query).includes("FOR UPDATE OF booking"),
+    )?.[0];
+    const updateQuery = databaseServiceMock.$queryRaw.mock.calls.find(([query]) =>
+      getQueryText(query).includes('UPDATE "Booking"'),
+    )?.[0];
+    expect(getQueryText(lockQuery)).toContain('booking."endDate" =');
+    expect(getQueryText(updateQuery)).toContain('"endDate" =');
+    expect(updateQuery).toEqual(
+      expect.objectContaining({
+        values: expect.arrayContaining([startDate, endDate]),
+      }),
+    );
   });
 
   it("rejects a reschedule when the assigned chauffeur already has a conflicting booking", async () => {
