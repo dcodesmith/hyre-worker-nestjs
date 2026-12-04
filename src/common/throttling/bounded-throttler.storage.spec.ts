@@ -122,4 +122,20 @@ describe("BoundedThrottlerStorage", () => {
       isBlocked: true,
     });
   });
+
+  it("clears all tracked entries on reset", async () => {
+    const storage = new BoundedThrottlerStorage();
+
+    await storage.increment("ip-1", 60_000, 1, 60_000, "default");
+    await expect(storage.increment("ip-1", 60_000, 1, 60_000, "default")).resolves.toMatchObject({
+      isBlocked: true,
+    });
+
+    storage.reset();
+
+    await expect(storage.increment("ip-1", 60_000, 1, 60_000, "default")).resolves.toMatchObject({
+      totalHits: 1,
+      isBlocked: false,
+    });
+  });
 });

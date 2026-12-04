@@ -15,6 +15,11 @@ export class BoundedThrottlerStorage implements ThrottlerStorage {
 
   constructor(private readonly maxEntries = 20_000) {}
 
+  reset(): void {
+    this.entries.clear();
+    this.earliestExpiry = Number.POSITIVE_INFINITY;
+  }
+
   async increment(
     key: string,
     ttl: number,

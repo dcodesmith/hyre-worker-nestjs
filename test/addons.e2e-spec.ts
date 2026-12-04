@@ -29,6 +29,7 @@ describe("Add-ons E2E", () => {
   let adminUserId: string;
   let staffCookie: string;
   let userCookie: string;
+  let userId: string;
   let fleetOwnerId: string;
   let carId: string;
   const phoneVerificationService = {
@@ -62,6 +63,7 @@ describe("Add-ons E2E", () => {
     staffCookie = (await factory.createAuthenticatedStaff(uniqueEmail("addons-staff"))).cookie;
     const user = await factory.authenticateAndGetUser(uniqueEmail("addons-user"), "user");
     userCookie = user.cookie;
+    userId = user.user.id;
     await databaseService.user.update({
       where: { id: user.user.id },
       data: {
@@ -73,6 +75,8 @@ describe("Add-ons E2E", () => {
       await factory.createFleetOwner({
         isOwnerDriver: true,
         chauffeurApprovalStatus: "APPROVED",
+        fleetOwnerStatus: "APPROVED",
+        hasOnboarded: true,
       })
     ).id;
     await factory.createPlatformRates();
@@ -80,6 +84,10 @@ describe("Add-ons E2E", () => {
 
   beforeEach(async () => {
     await factory.clearRateLimits();
+    await databaseService.booking.updateMany({
+      where: { userId, status: "PENDING", paymentStatus: "UNPAID" },
+      data: { status: "EXPIRED" },
+    });
     carId = (await factory.createCar(fleetOwnerId)).id;
     vi.spyOn(flutterwaveService, "createPaymentIntent").mockResolvedValue({
       paymentIntentId: "flw_pi_addons",

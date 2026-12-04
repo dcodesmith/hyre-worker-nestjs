@@ -83,12 +83,18 @@ describe("Bookings E2E Tests", () => {
     const fleetOwner = await factory.createFleetOwner({
       isOwnerDriver: true,
       chauffeurApprovalStatus: "APPROVED",
+      fleetOwnerStatus: "APPROVED",
+      hasOnboarded: true,
     });
     fleetOwnerId = fleetOwner.id;
   });
 
   beforeEach(async () => {
     await factory.clearRateLimits();
+    await databaseService.booking.updateMany({
+      where: { userId: testUserId, status: "PENDING", paymentStatus: "UNPAID" },
+      data: { status: "EXPIRED" },
+    });
     vi.restoreAllMocks();
     phoneVerificationService.sendCode.mockResolvedValue({
       status: "PENDING",
