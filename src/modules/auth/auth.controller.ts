@@ -60,6 +60,14 @@ export class AuthController {
     // Fetch user roles from database
     const roles = await this.authService.getUserRoles(session.user.id);
 
+    if (roles === null) {
+      throw new AuthUnauthorizedException(
+        AuthErrorCode.AUTH_NOT_AUTHENTICATED,
+        "Not authenticated",
+        "Not Authenticated",
+      );
+    }
+
     return withoutSessionClientContext({
       user: { ...session.user, roles },
       session: session.session,

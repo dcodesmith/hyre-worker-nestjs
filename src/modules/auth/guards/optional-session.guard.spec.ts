@@ -216,6 +216,17 @@ describe("OptionalSessionGuard", () => {
         expect(mockGetUserRoles).toHaveBeenCalledWith("user-123");
         expect(context.getRequest()[AUTH_SESSION_KEY]).toBeUndefined();
       });
+
+      it("should throw AuthUnauthorizedException when cached session user no longer exists", async () => {
+        mockGetSession.mockResolvedValueOnce(mockSession);
+        mockGetUserRoles.mockResolvedValueOnce(null);
+        const context = createMockExecutionContext({
+          cookie: "session_token=token-123",
+        });
+
+        await expect(guard.canActivate(context)).rejects.toThrow(AuthUnauthorizedException);
+        expect(context.getRequest()[AUTH_SESSION_KEY]).toBeUndefined();
+      });
     });
   });
 

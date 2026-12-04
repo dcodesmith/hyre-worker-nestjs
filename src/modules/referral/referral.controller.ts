@@ -7,8 +7,6 @@ import {
   type ReferralEligibilityQueryDto,
   referralCodeParamSchema,
   referralEligibilityQuerySchema,
-  type ValidateReferralQueryDto,
-  validateReferralQuerySchema,
 } from "./dto/referral.dto";
 import { ReferralService } from "./referral.service";
 import { ReferralThrottlerGuard } from "./referral-throttler.guard";
@@ -20,12 +18,12 @@ export class ReferralController {
   @Get("validate/:code")
   @UseGuards(SessionGuard, ReferralThrottlerGuard)
   async validateReferralCode(
+    @CurrentUser() user: AuthSession["user"],
     @ZodParam("code", referralCodeParamSchema) code: string,
-    @ZodQuery(validateReferralQuerySchema) query: ValidateReferralQueryDto,
     @Res({ passthrough: true }) response: Response,
   ) {
     response.setHeader("Cache-Control", "no-store");
-    return this.referralService.validateReferralCode(code, query);
+    return this.referralService.validateReferralCode(code, user.email);
   }
 
   @Get("eligibility")

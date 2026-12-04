@@ -46,6 +46,7 @@ import {
   CarNotFoundException,
   PaymentIntentFailedException,
   ReferralDiscountNoLongerAvailableException,
+  TooManyPendingBookingsException,
 } from "./booking.error";
 import type { CreateBookingRequest } from "./booking.interface";
 import { BookingCalculationService } from "./booking-calculation.service";
@@ -200,6 +201,7 @@ describe("BookingCreationService", () => {
             car: { findUnique: vi.fn() },
             user: { findUnique: vi.fn(), update: vi.fn() },
             booking: {
+              count: vi.fn().mockResolvedValue(0),
               create: vi.fn(),
               findFirst: vi.fn(),
               findUnique: vi.fn(),
@@ -347,6 +349,7 @@ describe("BookingCreationService", () => {
             updateMany: vi.fn(),
           },
           booking: {
+            count: vi.fn().mockResolvedValue(0),
             create: vi.fn().mockResolvedValue({
               id: "booking-123",
               bookingReference: "BK-123456-ABC",
@@ -449,6 +452,7 @@ describe("BookingCreationService", () => {
             updateMany: vi.fn(),
           },
           booking: {
+            count: vi.fn().mockResolvedValue(0),
             create: vi.fn().mockResolvedValue({
               id: "booking-123",
               bookingReference: "BK-123456-ABC",
@@ -913,7 +917,7 @@ describe("BookingCreationService", () => {
             upsert: vi.fn().mockResolvedValue({ id: "flight-123" }),
             updateMany: vi.fn(),
           },
-          booking: { create: createBooking, update: vi.fn() },
+          booking: { count: vi.fn().mockResolvedValue(0), create: createBooking, update: vi.fn() },
           referralProgram: { findMany: vi.fn().mockResolvedValue([]) },
           referralReward: {
             create: vi.fn(),
@@ -967,7 +971,7 @@ describe("BookingCreationService", () => {
             upsert: vi.fn().mockResolvedValue({ id: "flight-123" }),
             updateMany: vi.fn(),
           },
-          booking: { create: createBooking, update: vi.fn() },
+          booking: { count: vi.fn().mockResolvedValue(0), create: createBooking, update: vi.fn() },
           referralProgram: { findMany: vi.fn().mockResolvedValue([]) },
           referralReward: {
             create: vi.fn(),
@@ -1019,7 +1023,7 @@ describe("BookingCreationService", () => {
             return [{ id: "car-123" }];
           }),
           flight: { upsert: vi.fn(), updateMany: vi.fn() },
-          booking: { create: createBooking, update: vi.fn() },
+          booking: { count: vi.fn().mockResolvedValue(0), create: createBooking, update: vi.fn() },
           referralProgram: { findMany: vi.fn().mockResolvedValue([]) },
           referralReward: { create: vi.fn() },
           userReferralStats: { upsert: vi.fn() },
@@ -1049,7 +1053,7 @@ describe("BookingCreationService", () => {
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
           $queryRaw: mockQueryRaw(),
           flight: { upsert: vi.fn(), updateMany: vi.fn() },
-          booking: { create: createBooking, update: vi.fn() },
+          booking: { count: vi.fn().mockResolvedValue(0), create: createBooking, update: vi.fn() },
           referralProgram: { findMany: vi.fn().mockResolvedValue([]) },
           referralReward: { create: vi.fn() },
           userReferralStats: { upsert: vi.fn() },
@@ -1251,6 +1255,7 @@ describe("BookingCreationService", () => {
             updateMany: vi.fn(),
           },
           booking: {
+            count: vi.fn().mockResolvedValue(0),
             create: vi.fn().mockResolvedValue({
               id: "booking-123",
               bookingReference: "BK-123456-ABC",
@@ -1453,6 +1458,7 @@ describe("BookingCreationService", () => {
             updateMany: vi.fn(),
           },
           booking: {
+            count: vi.fn().mockResolvedValue(0),
             create: bookingCreate,
             update: vi.fn(),
           },
@@ -1661,6 +1667,7 @@ describe("BookingCreationService", () => {
             updateMany: vi.fn(),
           },
           booking: {
+            count: vi.fn().mockResolvedValue(0),
             findFirst: vi.fn().mockResolvedValue(null),
             findMany: vi.fn().mockResolvedValue([]),
             findUnique: vi.fn(),
@@ -1757,6 +1764,7 @@ describe("BookingCreationService", () => {
             updateMany: vi.fn(),
           },
           booking: {
+            count: vi.fn().mockResolvedValue(0),
             findFirst: vi.fn().mockResolvedValue(null),
             findMany: vi.fn().mockResolvedValue([]),
             findUnique: vi.fn(),
@@ -1841,6 +1849,7 @@ describe("BookingCreationService", () => {
             updateMany: vi.fn(),
           },
           booking: {
+            count: vi.fn().mockResolvedValue(0),
             findFirst: vi.fn().mockResolvedValue(null),
             findMany: vi.fn().mockResolvedValue([]),
             findUnique: vi.fn(),
@@ -1917,7 +1926,13 @@ describe("BookingCreationService", () => {
             { id: "user-123", referredByUserId: "referrer-123", referralDiscountUsed: true },
           ]),
           flight: { upsert: vi.fn(), updateMany: vi.fn() },
-          booking: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
+          booking: {
+            count: vi.fn().mockResolvedValue(0),
+            create: vi.fn(),
+            update: vi.fn(),
+            findFirst: vi.fn(),
+            findMany: vi.fn(),
+          },
           referralReward: { create: vi.fn() },
           userReferralStats: { upsert: vi.fn() },
           user: mockTransactionUser(),
@@ -1970,6 +1985,7 @@ describe("BookingCreationService", () => {
             updateMany: vi.fn(),
           },
           booking: {
+            count: vi.fn().mockResolvedValue(0),
             create: vi.fn().mockResolvedValue({
               id: "booking-123",
               bookingReference: "BK-123456-ABC",
@@ -2047,6 +2063,7 @@ describe("BookingCreationService", () => {
             updateMany: vi.fn(),
           },
           booking: {
+            count: vi.fn().mockResolvedValue(0),
             create: vi.fn().mockResolvedValue({
               id: "booking-123",
               bookingReference: "BK-123456-ABC",
@@ -2083,6 +2100,102 @@ describe("BookingCreationService", () => {
       );
 
       expect(referralProgramService.getActiveProgram).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("pending hold cap and guest email normalization", () => {
+    it("throws TooManyPendingBookingsException when an authenticated user reaches the active pending hold cap", async () => {
+      vi.mocked(databaseService.car.findUnique).mockResolvedValue(createCar());
+      vi.mocked(databaseService.user.findUnique).mockResolvedValue(verifiedBookingUser());
+      vi.mocked(legService.generateLegs).mockReturnValue([
+        {
+          legDate: new Date("2025-02-01"),
+          legStartTime: new Date("2025-02-01T09:00:00Z"),
+          legEndTime: new Date("2025-02-01T21:00:00Z"),
+        },
+      ]);
+      vi.mocked(databaseService.referralProgram.findMany).mockResolvedValue([]);
+      vi.mocked(calculationService.calculateBookingCost).mockResolvedValue(
+        createBookingFinancials(),
+      );
+
+      const bookingCount = vi.fn().mockResolvedValue(3);
+      const bookingCreate = vi.fn();
+      mockTransaction.mockImplementation(async (callback) =>
+        callback({
+          car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
+          $queryRaw: mockQueryRaw(),
+          booking: { count: bookingCount, create: bookingCreate, update: vi.fn() },
+          referralProgram: { findMany: vi.fn().mockResolvedValue([]) },
+          referralReward: { create: vi.fn() },
+          userReferralStats: { upsert: vi.fn() },
+          user: mockTransactionUser(),
+        }),
+      );
+
+      await expect(
+        service.createBooking({ input: createBookingInput(), sessionUser: createSessionUser() }),
+      ).rejects.toThrow(TooManyPendingBookingsException);
+
+      expect(bookingCount).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          userId: "user-123",
+          status: BookingStatus.PENDING,
+          paymentStatus: PaymentStatus.UNPAID,
+          deletedAt: null,
+        }),
+      });
+      expect(bookingCreate).not.toHaveBeenCalled();
+    });
+
+    it("throws TooManyPendingBookingsException when a guest phone reaches the active pending hold cap", async () => {
+      vi.mocked(databaseService.car.findUnique).mockResolvedValue(createCar());
+      vi.mocked(legService.generateLegs).mockReturnValue([
+        {
+          legDate: new Date("2025-02-01"),
+          legStartTime: new Date("2025-02-01T09:00:00Z"),
+          legEndTime: new Date("2025-02-01T21:00:00Z"),
+        },
+      ]);
+      vi.mocked(databaseService.referralProgram.findMany).mockResolvedValue([]);
+      vi.mocked(calculationService.calculateBookingCost).mockResolvedValue(
+        createBookingFinancials(),
+      );
+
+      const bookingCount = vi.fn().mockResolvedValue(3);
+      const bookingCreate = vi.fn();
+      mockTransaction.mockImplementation(async (callback) =>
+        callback({
+          car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
+          $queryRaw: mockQueryRaw(),
+          booking: { count: bookingCount, create: bookingCreate, update: vi.fn() },
+          referralProgram: { findMany: vi.fn().mockResolvedValue([]) },
+          referralReward: { create: vi.fn() },
+          userReferralStats: { upsert: vi.fn() },
+          user: mockTransactionUser(),
+        }),
+      );
+
+      await expect(
+        service.createBooking({
+          input: createGuestBookingInput({ guestEmail: "  MixedCase@Example.COM " }),
+          sessionUser: null,
+        }),
+      ).rejects.toThrow(TooManyPendingBookingsException);
+
+      expect(validationService.validateGuestEmail).toHaveBeenCalledWith(
+        expect.objectContaining({ guestEmail: "mixedcase@example.com" }),
+      );
+      expect(bookingCount).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          userId: null,
+          guestUser: { path: ["phoneNumber"], equals: "+2348012345678" },
+          status: BookingStatus.PENDING,
+          paymentStatus: PaymentStatus.UNPAID,
+          deletedAt: null,
+        }),
+      });
+      expect(bookingCreate).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,6 +1,12 @@
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { type Booking, ChauffeurApprovalStatus, Prisma } from "@prisma/client";
+import {
+  type Booking,
+  BookingStatus,
+  ChauffeurApprovalStatus,
+  PaymentStatus,
+  Prisma,
+} from "@prisma/client";
 import { subMinutes } from "date-fns";
 import { formatInTimeZone } from "date-fns-tz";
 import Decimal from "decimal.js";
@@ -24,6 +30,7 @@ import {
   AIRPORT_PICKUP_BUFFER_MINUTES,
   BOOKING_IDEMPOTENCY_RETRY_AFTER_SECONDS,
   BOOKING_PAYMENT_SESSION_DURATION_MS,
+  MAX_ACTIVE_PENDING_BOOKING_HOLDS,
 } from "./booking.const";
 import {
   BookingCreationFailedException,
@@ -35,6 +42,7 @@ import {
   BookingValidationException,
   CarNotAvailableException,
   PaymentIntentFailedException,
+  TooManyPendingBookingsException,
 } from "./booking.error";
 import type {
   BookingCreationContext,
@@ -295,6 +303,7 @@ export class BookingCreationService {
 
     return {
       ...booking,
+      ...(isGuestBooking(booking) ? { guestEmail: booking.guestEmail.trim().toLowerCase() } : {}),
       startDate: normalizedWindow.startDate,
       endDate: normalizedWindow.endDate,
       addonIds: [...booking.addonIds].sort(),
@@ -483,6 +492,46 @@ export class BookingCreationService {
       name: guestBooking.guestName,
       phoneNumber: guestBooking.guestPhone,
     };
+  }
+
+  private async assertWithinActivePendingHoldLimit(
+    tx: Prisma.TransactionClient,
+    userId: string | null,
+    guestUser: { email: string; phoneNumber: string | null } | null,
+  ): Promise<void> {
+    let ownerFilter: Prisma.BookingWhereInput | null = null;
+    if (userId) {
+      ownerFilter = { userId };
+    } else if (guestUser?.phoneNumber) {
+      ownerFilter = {
+        userId: null,
+        guestUser: { path: ["phoneNumber"], equals: guestUser.phoneNumber },
+      };
+    } else if (guestUser?.email) {
+      ownerFilter = {
+        userId: null,
+        guestUser: { path: ["email"], equals: guestUser.email },
+      };
+    }
+
+    if (!ownerFilter) {
+      return;
+    }
+
+    const now = new Date();
+    const activePendingCount = await tx.booking.count({
+      where: {
+        status: BookingStatus.PENDING,
+        paymentStatus: PaymentStatus.UNPAID,
+        deletedAt: null,
+        OR: [{ paymentSessionExpiresAt: null }, { paymentSessionExpiresAt: { gt: now } }],
+        ...ownerFilter,
+      },
+    });
+
+    if (activePendingCount >= MAX_ACTIVE_PENDING_BOOKING_HOLDS) {
+      throw new TooManyPendingBookingsException(MAX_ACTIVE_PENDING_BOOKING_HOLDS);
+    }
   }
 
   /**
@@ -699,6 +748,8 @@ export class BookingCreationService {
           recalculatedFinancials,
         );
         finalizedFinancials = recalculatedFinancials;
+
+        await this.assertWithinActivePendingHoldLimit(tx, sessionUser?.id ?? null, guestUser);
 
         const flightRecordId = await this.persistenceService.createFlightRecordIfNeeded(
           tx,

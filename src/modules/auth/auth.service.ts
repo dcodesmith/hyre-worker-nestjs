@@ -680,16 +680,16 @@ export class AuthService implements OnModuleInit {
    * Gets all roles for a user.
    *
    * @param userId - User's ID
-   * @returns Array of role names, empty array if user not found
+   * @returns Array of role names, or null if user not found
    */
-  async getUserRoles(userId: string): Promise<RoleName[]> {
+  async getUserRoles(userId: string): Promise<RoleName[] | null> {
     const user = await this.databaseService.user.findUnique({
       where: { id: userId },
       include: { roles: { select: { name: true } } },
     });
 
     if (!user) {
-      return [];
+      return null;
     }
 
     return user.roles.map((r) => r.name as RoleName);

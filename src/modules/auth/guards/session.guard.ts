@@ -105,6 +105,14 @@ export class SessionGuard implements CanActivate {
     // Fetch user roles from database
     const roles = await this.authService.getUserRoles(session.user.id);
 
+    if (roles === null) {
+      throw new AuthUnauthorizedException(
+        AuthErrorCode.AUTH_INVALID_OR_EXPIRED_SESSION,
+        "Invalid or expired session",
+        "Invalid Or Expired Session",
+      );
+    }
+
     // Attach session with roles to request for use by @CurrentUser decorator
     const authSession: AuthSession = {
       user: { ...session.user, roles },

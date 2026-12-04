@@ -106,6 +106,15 @@ describe("SessionGuard", () => {
       });
     });
 
+    it("should throw AuthUnauthorizedException when cached session user no longer exists", async () => {
+      mockGetSession.mockResolvedValueOnce(mockSession);
+      mockGetUserRoles.mockResolvedValueOnce(null);
+      const context = createMockExecutionContext({ cookie: "session=token-123" });
+
+      await expect(guard.canActivate(context)).rejects.toThrow(AuthUnauthorizedException);
+      expect(context.getRequest()[AUTH_SESSION_KEY]).toBeUndefined();
+    });
+
     it("should rethrow unexpected infrastructure errors from getSession", async () => {
       mockGetSession.mockRejectedValueOnce(new Error("Database unavailable"));
       const context = createMockExecutionContext({ cookie: "session=token-123" });

@@ -171,6 +171,14 @@ describe("BookingReadService", () => {
         },
       ],
     });
+    expect(databaseServiceMock.booking.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          userId: "user-1",
+          deletedAt: null,
+        }),
+      }),
+    );
     expect(bookingModificationPolicyServiceMock.getEligibility).toHaveBeenCalledWith(
       expect.objectContaining({ id: "booking-1" }),
       true,
@@ -231,6 +239,14 @@ describe("BookingReadService", () => {
     expect(result).not.toHaveProperty("canExtend");
     expect(result).not.toHaveProperty("maxExtendableHours");
     expect(result).not.toHaveProperty("extensionBookingLegId");
+    expect(databaseServiceMock.booking.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: "booking-123",
+          deletedAt: null,
+        }),
+      }),
+    );
     expect(bookingModificationPolicyServiceMock.getEligibility).toHaveBeenCalledWith(
       expect.objectContaining({ id: "booking-123" }),
       true,
@@ -330,6 +346,7 @@ describe("BookingReadService", () => {
       expect.objectContaining({
         where: {
           id: "booking-123",
+          deletedAt: null,
           OR: [{ car: { ownerId: "owner-1" } }],
         },
       }),

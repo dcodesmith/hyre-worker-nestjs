@@ -218,7 +218,11 @@ describe("BookingConfirmationService", () => {
 
       expect(result).toBe(true);
       expect(databaseService.booking.updateMany).toHaveBeenCalledWith({
-        where: { id: "booking-123", status: BookingStatus.PENDING },
+        where: {
+          id: "booking-123",
+          status: BookingStatus.PENDING,
+          referralStatus: { not: BookingReferralStatus.REVERSED },
+        },
         data: {
           status: BookingStatus.CONFIRMED,
           paymentStatus: PaymentStatus.PAID,
@@ -270,7 +274,11 @@ describe("BookingConfirmationService", () => {
 
       await expect(service.confirmFromPayment(mockPayment)).resolves.toBe(true);
       expect(databaseService.booking.updateMany).toHaveBeenCalledWith({
-        where: { id: "booking-123", status: BookingStatus.PENDING },
+        where: {
+          id: "booking-123",
+          status: BookingStatus.PENDING,
+          referralStatus: { not: BookingReferralStatus.REVERSED },
+        },
         data: {
           status: BookingStatus.CONFIRMED,
           paymentStatus: PaymentStatus.PAID,
@@ -307,6 +315,28 @@ describe("BookingConfirmationService", () => {
       ).resolves.toBe(false);
 
       expect(databaseService.booking.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("skips confirmation when the referral reservation was released by a newer attempt", async () => {
+      vi.mocked(databaseService.$queryRaw)
+        .mockResolvedValueOnce([{ carId: "car-123" }])
+        .mockResolvedValueOnce([{ id: "car-123" }])
+        .mockResolvedValueOnce([
+          {
+            id: "booking-123",
+            carId: "car-123",
+            chauffeurId: null,
+            status: BookingStatus.PENDING,
+            referralStatus: BookingReferralStatus.REVERSED,
+          },
+        ]);
+
+      await expect(
+        service.confirmFromPayment(createMockPayment({ bookingId: "booking-123" })),
+      ).resolves.toBe(false);
+
+      expect(databaseService.booking.updateMany).not.toHaveBeenCalled();
+      expect(databaseService.user.update).not.toHaveBeenCalled();
     });
 
     it("should write booking confirmation notifications to the outbox transaction", async () => {

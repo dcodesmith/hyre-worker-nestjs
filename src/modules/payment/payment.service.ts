@@ -129,9 +129,21 @@ export class PaymentService {
         throw new PayoutTransactionRecoveryFailedException(booking.id);
       }
 
+      const retryableStatuses: PayoutTransactionStatus[] = [
+        PayoutTransactionStatus.PENDING_DISBURSEMENT,
+        PayoutTransactionStatus.FAILED,
+      ];
+
+      if (!retryableStatuses.includes(existingTransaction.status)) {
+        return existingTransaction;
+      }
+
       try {
-        const updatedTransaction = await this.databaseService.payoutTransaction.update({
-          where: { id: existingTransaction.id },
+        const updateResult = await this.databaseService.payoutTransaction.updateMany({
+          where: {
+            id: existingTransaction.id,
+            status: { in: retryableStatuses },
+          },
           data: {
             amountToPay: payoutAmount,
             currency: "NGN",
@@ -140,14 +152,22 @@ export class PaymentService {
             payoutAccountLast4: bankDetails.accountNumber.slice(-4),
           },
         });
-        this.logger.info(
-          {
-            bookingId: booking.id,
-            transactionId: updatedTransaction.id,
-          },
-          "Updated existing payout transaction with latest values",
-        );
-        return updatedTransaction;
+        const latestTransaction = await this.databaseService.payoutTransaction.findFirst({
+          where: { id: existingTransaction.id },
+        });
+        if (!latestTransaction) {
+          throw new PayoutTransactionRecoveryFailedException(booking.id);
+        }
+        if (updateResult.count > 0) {
+          this.logger.info(
+            {
+              bookingId: booking.id,
+              transactionId: latestTransaction.id,
+            },
+            "Updated existing payout transaction with latest values",
+          );
+        }
+        return latestTransaction;
       } catch (updateError) {
         this.logger.error(
           {

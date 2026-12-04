@@ -79,6 +79,14 @@ describe("AuthController", () => {
 
         await expect(controller.getSession(req)).rejects.toThrow(AuthUnauthorizedException);
       });
+
+      it("should throw AuthUnauthorizedException when cached session user no longer exists", async () => {
+        mockGetSession.mockResolvedValueOnce(mockSession);
+        mockGetUserRoles.mockResolvedValueOnce(null);
+        const req = createMockRequest({ cookie: "session=stale" });
+
+        await expect(controller.getSession(req)).rejects.toThrow(AuthUnauthorizedException);
+      });
     });
 
     describe("when auth is not initialized", () => {

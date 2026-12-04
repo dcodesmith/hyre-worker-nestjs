@@ -71,12 +71,14 @@ describe("BookingUpdateService", () => {
     extension: {
       findFirst: vi.fn(),
     },
+    $executeRaw: vi.fn(),
     $queryRaw: vi.fn(),
     $transaction: vi.fn(),
   };
   const transactionMock = {
     booking: databaseServiceMock.booking,
     extension: databaseServiceMock.extension,
+    $executeRaw: databaseServiceMock.$executeRaw,
     $queryRaw: databaseServiceMock.$queryRaw,
   };
 
@@ -161,10 +163,12 @@ describe("BookingUpdateService", () => {
         callback: (tx: {
           booking: typeof databaseServiceMock.booking;
           extension: typeof databaseServiceMock.extension;
+          $executeRaw: typeof databaseServiceMock.$executeRaw;
           $queryRaw: typeof databaseServiceMock.$queryRaw;
         }) => Promise<unknown>,
       ) => callback(transactionMock),
     );
+    databaseServiceMock.$executeRaw.mockResolvedValue(1);
     databaseServiceMock.$queryRaw.mockImplementation((query: unknown) => {
       const queryText = getQueryText(query);
       if (queryText.includes('UPDATE "Booking"')) {
@@ -280,6 +284,55 @@ describe("BookingUpdateService", () => {
     );
     expect(bookingModificationPolicyServiceMock.assertCanEdit).toHaveBeenCalledOnce();
     expect(bookingModificationPolicyServiceMock.assertWithinWindow).toHaveBeenCalledOnce();
+    expect(databaseServiceMock.booking.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "booking-1", userId: "user-1", deletedAt: null },
+      }),
+    );
+  });
+
+  it("preserves multi-day duration and shifts legs when updating pickupTime", async () => {
+    const startDate = new Date("2030-06-10T09:00:00.000Z");
+    const endDate = new Date("2030-06-12T21:00:00.000Z");
+    const expectedStart = new Date(startDate);
+    expectedStart.setHours(10, 30, 0, 0);
+    const deltaMs = expectedStart.getTime() - startDate.getTime();
+    const expectedEnd = new Date(endDate.getTime() + deltaMs);
+
+    databaseServiceMock.booking.findFirst.mockResolvedValueOnce({
+      id: "booking-multi",
+      userId: "user-1",
+      carId: "car-1",
+      type: "DAY",
+      status: BookingStatus.CONFIRMED,
+      startDate,
+      endDate,
+      pickupLocation: "Old pickup",
+      returnLocation: "Old return",
+    });
+    databaseServiceMock.booking.findUniqueOrThrow.mockResolvedValueOnce({ id: "booking-multi" });
+
+    await service.updateBooking("booking-multi", "user-1", {
+      pickupTime: "10:30 AM",
+    });
+
+    expect(bookingValidationServiceMock.validateDates).toHaveBeenCalledWith({
+      startDate: expectedStart,
+      endDate: expectedEnd,
+      bookingType: "DAY",
+    });
+    expect(bookingValidationServiceMock.checkCarAvailability).toHaveBeenCalledWith(
+      expect.objectContaining({
+        carId: "car-1",
+        startDate: expectedStart,
+        endDate: expectedEnd,
+        excludeBookingId: "booking-multi",
+      }),
+      transactionMock,
+    );
+    if (deltaMs !== 0) {
+      expect(databaseServiceMock.$executeRaw).toHaveBeenCalledOnce();
+    }
   });
 
   it("rejects a reschedule when the assigned chauffeur already has a conflicting booking", async () => {

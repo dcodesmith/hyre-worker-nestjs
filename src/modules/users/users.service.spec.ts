@@ -56,6 +56,9 @@ describe("UsersService", () => {
   let databaseService: {
     $transaction: ReturnType<typeof vi.fn>;
     $queryRaw: ReturnType<typeof vi.fn>;
+    session: {
+      deleteMany: ReturnType<typeof vi.fn>;
+    };
     user: {
       findUnique: ReturnType<typeof vi.fn>;
       findFirst: ReturnType<typeof vi.fn>;
@@ -70,6 +73,9 @@ describe("UsersService", () => {
     databaseService = {
       $transaction: vi.fn(async (callback) => callback(databaseService)),
       $queryRaw: vi.fn().mockResolvedValue([{ id: "staff-1" }]),
+      session: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
       user: {
         findUnique: vi.fn(),
         findFirst: vi.fn(),
@@ -408,6 +414,9 @@ describe("UsersService", () => {
         },
         select: staffListSelect,
       });
+      expect(databaseService.session.deleteMany).toHaveBeenCalledWith({
+        where: { userId: staffMember.id },
+      });
 
       mockLockedUser({ ...staffMember, staffRevokedAt: revokedAt, roles: [] });
       databaseService.user.update.mockResolvedValue({
@@ -425,6 +434,7 @@ describe("UsersService", () => {
         },
         select: staffListSelect,
       });
+      expect(databaseService.session.deleteMany).toHaveBeenCalledTimes(2);
     });
 
     it("reinstates revoked staff and keeps a later reinstate idempotent", async () => {
@@ -440,6 +450,7 @@ describe("UsersService", () => {
         status: "active",
         revokedAt: null,
       });
+      expect(databaseService.session.deleteMany).not.toHaveBeenCalled();
       expect(databaseService.user.update).toHaveBeenCalledWith({
         where: { id: staffMember.id },
         data: {

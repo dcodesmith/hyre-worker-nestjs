@@ -1330,12 +1330,12 @@ describe("AuthService", () => {
       };
     });
 
-    it("should return empty array if user not found", async () => {
+    it("should return null if user not found", async () => {
       mockDatabaseService.user.findUnique.mockResolvedValue(null);
 
       const roles = await service.getUserRoles("nonexistent");
 
-      expect(roles).toEqual([]);
+      expect(roles).toBeNull();
     });
 
     it("should return user roles", async () => {

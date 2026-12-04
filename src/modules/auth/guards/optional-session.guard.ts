@@ -122,6 +122,14 @@ export class OptionalSessionGuard implements CanActivate {
     // of referral discounts and booking history visibility)
     const roles = await this.authService.getUserRoles(session.user.id);
 
+    if (roles === null) {
+      throw new AuthUnauthorizedException(
+        AuthErrorCode.AUTH_INVALID_OR_EXPIRED_SESSION,
+        "Your session has expired or is invalid. Please log in again.",
+        "Session Expired Or Invalid",
+      );
+    }
+
     // Attach session with roles to request for use by @CurrentUser decorator
     const authSession: AuthSession = {
       user: { ...session.user, roles },

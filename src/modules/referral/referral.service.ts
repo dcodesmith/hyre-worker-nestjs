@@ -2,7 +2,7 @@ import { Injectable } from "@nestjs/common";
 import type { Request } from "express";
 import { PinoLogger } from "nestjs-pino";
 import { getRequestOrigin } from "../../common/http/request.helper";
-import type { ReferralEligibilityQueryDto, ValidateReferralQueryDto } from "./dto/referral.dto";
+import type { ReferralEligibilityQueryDto } from "./dto/referral.dto";
 import {
   ReferralEligibilityCheckFailedException,
   ReferralException,
@@ -42,10 +42,10 @@ export class ReferralService {
     }
   }
 
-  async validateReferralCode(code: string, query: ValidateReferralQueryDto) {
+  async validateReferralCode(code: string, userEmail: string) {
     return this.withReferralExceptionBoundary(
       async () => {
-        const referrer = await this.referralApiService.validateReferralCode(code, query.email);
+        const referrer = await this.referralApiService.validateReferralCode(code, userEmail);
         return {
           valid: true,
           referrer: {

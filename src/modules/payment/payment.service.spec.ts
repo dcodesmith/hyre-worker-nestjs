@@ -168,8 +168,12 @@ describe("PaymentService", () => {
       status: PayoutTransactionStatus.FAILED,
     });
     vi.mocked(databaseService.payoutTransaction.create).mockRejectedValueOnce({ code: "P2002" });
-    vi.mocked(databaseService.payoutTransaction.findFirst).mockResolvedValueOnce(existing);
-    vi.mocked(databaseService.payoutTransaction.update).mockResolvedValueOnce(existing);
+    vi.mocked(databaseService.payoutTransaction.findFirst)
+      .mockResolvedValueOnce(existing)
+      .mockResolvedValueOnce(existing);
+    vi.mocked(databaseService.payoutTransaction.updateMany)
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 1 });
     vi.mocked(flutterwaveService.initiatePayout).mockResolvedValueOnce({
       success: true,
       data: createTransfer("payout_existing-payout"),
@@ -177,13 +181,50 @@ describe("PaymentService", () => {
 
     await service.initiatePayout(booking);
 
-    expect(databaseService.payoutTransaction.findFirst).toHaveBeenCalledWith({
+    expect(databaseService.payoutTransaction.findFirst).toHaveBeenNthCalledWith(1, {
       where: { bookingId: booking.id },
+    });
+    expect(databaseService.payoutTransaction.updateMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        id: existing.id,
+        status: {
+          in: [PayoutTransactionStatus.PENDING_DISBURSEMENT, PayoutTransactionStatus.FAILED],
+        },
+      },
+      data: expect.objectContaining({
+        currency: "NGN",
+      }),
     });
     expect(flutterwaveService.initiatePayout).toHaveBeenCalledWith(
       expect.objectContaining({ reference: "payout_existing-payout" }),
     );
   });
+
+  it.each([PayoutTransactionStatus.PROCESSING, PayoutTransactionStatus.PAID_OUT])(
+    "does not overwrite an existing %s payout transaction on P2002 retry",
+    async (existingStatus) => {
+      const booking = createBooking({
+        id: "booking-123",
+        bookingReference: "BR-booking-123",
+        fleetOwnerPayoutAmountNet: new Decimal(15000),
+        car: createCar({ owner: createOwner({ id: "owner-1" }) }),
+      });
+      const existing = createPayoutTransaction({
+        id: "existing-payout",
+        bookingId: booking.id,
+        status: existingStatus,
+        processingLeaseId: null,
+      });
+      vi.mocked(databaseService.payoutTransaction.create).mockRejectedValueOnce({ code: "P2002" });
+      vi.mocked(databaseService.payoutTransaction.findFirst).mockResolvedValueOnce(existing);
+
+      await service.initiatePayout(booking);
+
+      expect(databaseService.payoutTransaction.update).not.toHaveBeenCalled();
+      expect(databaseService.payoutTransaction.updateMany).not.toHaveBeenCalled();
+      expect(flutterwaveService.initiatePayout).not.toHaveBeenCalled();
+    },
+  );
 
   it("throws a typed error when a raced payout transaction cannot be recovered", async () => {
     const booking = createBooking({

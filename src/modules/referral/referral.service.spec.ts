@@ -46,9 +46,7 @@ describe("ReferralService", () => {
     vi.mocked(referralApiService.validateReferralCode).mockRejectedValue(new Error("boom"));
 
     await expect(
-      service.validateReferralCode("ABCDEFGH", {
-        email: "new@example.com",
-      }),
+      service.validateReferralCode("ABCDEFGH", "new@example.com"),
     ).rejects.toBeInstanceOf(ReferralValidationFailedException);
   });
 
