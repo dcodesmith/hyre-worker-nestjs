@@ -517,6 +517,45 @@ describe("Bookings E2E Tests", () => {
 
         expect(response.status).toBe(HttpStatus.NOT_FOUND);
       });
+
+      it("caps concurrent pending unpaid holds across distinct cars for the same user", async () => {
+        const cars = await Promise.all(
+          Array.from({ length: 5 }, async (_, index) => {
+            const owner = await factory.createFleetOwner({
+              email: uniqueEmail(`hold-cap-owner-${index}`),
+              isOwnerDriver: true,
+              chauffeurApprovalStatus: "APPROVED",
+              fleetOwnerStatus: "APPROVED",
+              hasOnboarded: true,
+            });
+            return factory.createCar(owner.id, {
+              registrationNumber: `HCAP-${index}-${randomUUID()}`,
+            });
+          }),
+        );
+        const payloads = await Promise.all(
+          cars.map((car) => createValidBookingPayload(car.id, testUserCookie)),
+        );
+
+        const responses = await Promise.all(
+          payloads.map((payload) =>
+            request(app.getHttpServer())
+              .post("/api/bookings")
+              .set("Cookie", testUserCookie)
+              .set("Idempotency-Key", randomUUID())
+              .send(payload),
+          ),
+        );
+
+        const created = responses.filter((res) => res.status === HttpStatus.CREATED);
+        const capped = responses.filter((res) => res.status === HttpStatus.TOO_MANY_REQUESTS);
+
+        expect(created).toHaveLength(3);
+        expect(capped).toHaveLength(2);
+        for (const rejected of capped) {
+          expect(rejected.body.errorCode).toBe("TOO_MANY_PENDING_BOOKINGS");
+        }
+      });
     });
 
     describe("Guest Bookings", () => {

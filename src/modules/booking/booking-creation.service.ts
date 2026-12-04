@@ -494,27 +494,54 @@ export class BookingCreationService {
     };
   }
 
-  private async assertWithinActivePendingHoldLimit(
-    tx: Prisma.TransactionClient,
+  private resolveActivePendingHoldScope(
     userId: string | null,
     guestUser: { email: string; phoneNumber: string | null } | null,
-  ): Promise<void> {
-    let ownerFilter: Prisma.BookingWhereInput | null = null;
+  ): { lockKey: string; ownerFilter: Prisma.BookingWhereInput } | null {
     if (userId) {
-      ownerFilter = { userId };
-    } else if (guestUser?.phoneNumber) {
-      ownerFilter = {
-        userId: null,
-        guestUser: { path: ["phoneNumber"], equals: guestUser.phoneNumber },
-      };
-    } else if (guestUser?.email) {
-      ownerFilter = {
-        userId: null,
-        guestUser: { path: ["email"], equals: guestUser.email },
+      return {
+        lockKey: `user:${userId}`,
+        ownerFilter: { userId },
       };
     }
+    if (guestUser?.phoneNumber) {
+      return {
+        lockKey: `guest-phone:${guestUser.phoneNumber}`,
+        ownerFilter: {
+          userId: null,
+          guestUser: { path: ["phoneNumber"], equals: guestUser.phoneNumber },
+        },
+      };
+    }
+    if (guestUser?.email) {
+      return {
+        lockKey: `guest-email:${guestUser.email}`,
+        ownerFilter: {
+          userId: null,
+          guestUser: { path: ["email"], equals: guestUser.email },
+        },
+      };
+    }
+    return null;
+  }
 
-    if (!ownerFilter) {
+  private async acquireBookingHoldCapLock(
+    tx: Prisma.TransactionClient,
+    lockKey: string,
+  ): Promise<void> {
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(
+        hashtext('__hyre_booking_hold_cap__'::text),
+        hashtext(${lockKey}::text)
+      )
+    `;
+  }
+
+  private async assertWithinActivePendingHoldLimit(
+    tx: Prisma.TransactionClient,
+    scope: { lockKey: string; ownerFilter: Prisma.BookingWhereInput } | null,
+  ): Promise<void> {
+    if (!scope) {
       return;
     }
 
@@ -525,7 +552,7 @@ export class BookingCreationService {
         paymentStatus: PaymentStatus.UNPAID,
         deletedAt: null,
         OR: [{ paymentSessionExpiresAt: null }, { paymentSessionExpiresAt: { gt: now } }],
-        ...ownerFilter,
+        ...scope.ownerFilter,
       },
     });
 
@@ -647,6 +674,13 @@ export class BookingCreationService {
 
     try {
       createdBooking = await this.databaseService.$transaction(async (tx) => {
+        const pendingHoldScope = this.resolveActivePendingHoldScope(
+          sessionUser?.id ?? null,
+          guestUser,
+        );
+        if (pendingHoldScope) {
+          await this.acquireBookingHoldCapLock(tx, pendingHoldScope.lockKey);
+        }
         const carExists = await lockCarRow(tx, booking.carId);
         if (!carExists) {
           throw new BookingCreationFailedException("Car not found during booking creation.");
@@ -749,7 +783,7 @@ export class BookingCreationService {
         );
         finalizedFinancials = recalculatedFinancials;
 
-        await this.assertWithinActivePendingHoldLimit(tx, sessionUser?.id ?? null, guestUser);
+        await this.assertWithinActivePendingHoldLimit(tx, pendingHoldScope);
 
         const flightRecordId = await this.persistenceService.createFlightRecordIfNeeded(
           tx,

@@ -213,6 +213,7 @@ describe("BookingCreationService", () => {
             referralReward: { create: vi.fn(), aggregate: vi.fn() },
             userReferralStats: { upsert: vi.fn() },
             $transaction: mockTransaction,
+            $executeRaw: vi.fn().mockResolvedValue(0),
             $queryRaw: vi.fn(),
           },
         },
@@ -365,6 +366,7 @@ describe("BookingCreationService", () => {
           },
           userReferralStats: { upsert: vi.fn() },
           user: mockTransactionUser(),
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw(),
         };
 
@@ -469,6 +471,7 @@ describe("BookingCreationService", () => {
           },
           userReferralStats: { upsert: vi.fn() },
           user: mockTransactionUser(),
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw(),
         };
         transactionClient = mockTx;
@@ -912,6 +915,7 @@ describe("BookingCreationService", () => {
       mockTransaction.mockImplementation(async (callback) =>
         callback({
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw(),
           flight: {
             upsert: vi.fn().mockResolvedValue({ id: "flight-123" }),
@@ -966,6 +970,7 @@ describe("BookingCreationService", () => {
       mockTransaction.mockImplementation(async (callback) =>
         callback({
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw(),
           flight: {
             upsert: vi.fn().mockResolvedValue({ id: "flight-123" }),
@@ -1015,6 +1020,7 @@ describe("BookingCreationService", () => {
       mockTransaction.mockImplementation(async (callback) =>
         callback({
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: vi.fn().mockImplementation((query: { strings?: readonly string[] }) => {
             const sql = query?.strings?.join(" ") ?? "";
             if (sql.includes("chauffeurCount")) {
@@ -1051,6 +1057,7 @@ describe("BookingCreationService", () => {
       mockTransaction.mockImplementation(async (callback) =>
         callback({
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw(),
           flight: { upsert: vi.fn(), updateMany: vi.fn() },
           booking: { count: vi.fn().mockResolvedValue(0), create: createBooking, update: vi.fn() },
@@ -1249,6 +1256,7 @@ describe("BookingCreationService", () => {
       mockTransaction.mockImplementation(async (callback) => {
         const mockTx = {
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw(),
           flight: {
             upsert: vi.fn().mockResolvedValue({ id: "flight-123" }),
@@ -1452,6 +1460,7 @@ describe("BookingCreationService", () => {
       mockTransaction.mockImplementation(async (callback) => {
         const mockTx = {
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw(),
           flight: {
             upsert: vi.fn().mockResolvedValue({ id: "BA74-20250201" }),
@@ -1659,6 +1668,7 @@ describe("BookingCreationService", () => {
         const mockTx = {
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
           // Mock for pessimistic locking query - returns fresh user data showing discount not used
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw([
             { id: "user-123", referredByUserId: "referrer-123", referralDiscountUsed: false },
           ]),
@@ -1756,6 +1766,7 @@ describe("BookingCreationService", () => {
         const mockTx = {
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
           // Mock for pessimistic locking query - returns fresh user data showing discount not used
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw([
             { id: "user-123", referredByUserId: "referrer-123", referralDiscountUsed: false },
           ]),
@@ -1841,6 +1852,7 @@ describe("BookingCreationService", () => {
       mockTransaction.mockImplementation(async (callback) => {
         const mockTx = {
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw([
             { id: "user-123", referredByUserId: "referrer-123", referralDiscountUsed: false },
           ]),
@@ -1922,6 +1934,7 @@ describe("BookingCreationService", () => {
         const mockTx = {
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
           // Fresh DB query with FOR UPDATE shows discount was already used by concurrent request
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw([
             { id: "user-123", referredByUserId: "referrer-123", referralDiscountUsed: true },
           ]),
@@ -1979,6 +1992,7 @@ describe("BookingCreationService", () => {
       mockTransaction.mockImplementation(async (callback) => {
         const mockTx = {
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw(),
           flight: {
             upsert: vi.fn().mockResolvedValue({ id: "flight-123" }),
@@ -2057,6 +2071,7 @@ describe("BookingCreationService", () => {
       mockTransaction.mockImplementation(async (callback) => {
         const mockTx = {
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
+          $executeRaw: vi.fn().mockResolvedValue(0),
           $queryRaw: mockQueryRaw(),
           flight: {
             upsert: vi.fn().mockResolvedValue({ id: "flight-123" }),
@@ -2121,10 +2136,13 @@ describe("BookingCreationService", () => {
 
       const bookingCount = vi.fn().mockResolvedValue(3);
       const bookingCreate = vi.fn();
+      const executeRaw = vi.fn().mockResolvedValue(0);
+      const queryRaw = mockQueryRaw();
       mockTransaction.mockImplementation(async (callback) =>
         callback({
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
-          $queryRaw: mockQueryRaw(),
+          $executeRaw: executeRaw,
+          $queryRaw: queryRaw,
           booking: { count: bookingCount, create: bookingCreate, update: vi.fn() },
           referralProgram: { findMany: vi.fn().mockResolvedValue([]) },
           referralReward: { create: vi.fn() },
@@ -2137,6 +2155,15 @@ describe("BookingCreationService", () => {
         service.createBooking({ input: createBookingInput(), sessionUser: createSessionUser() }),
       ).rejects.toThrow(TooManyPendingBookingsException);
 
+      expect(executeRaw).toHaveBeenCalledOnce();
+      expect(executeRaw.mock.calls[0]?.[0]?.join(" ")).toContain("pg_advisory_xact_lock");
+      expect(executeRaw.mock.calls[0]?.[1]).toBe("user:user-123");
+      expect(executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        queryRaw.mock.invocationCallOrder[0],
+      );
+      expect(executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        bookingCount.mock.invocationCallOrder[0],
+      );
       expect(bookingCount).toHaveBeenCalledWith({
         where: expect.objectContaining({
           userId: "user-123",
@@ -2164,10 +2191,13 @@ describe("BookingCreationService", () => {
 
       const bookingCount = vi.fn().mockResolvedValue(3);
       const bookingCreate = vi.fn();
+      const executeRaw = vi.fn().mockResolvedValue(0);
+      const queryRaw = mockQueryRaw();
       mockTransaction.mockImplementation(async (callback) =>
         callback({
           car: { findUnique: vi.fn().mockResolvedValue(createCar()) },
-          $queryRaw: mockQueryRaw(),
+          $executeRaw: executeRaw,
+          $queryRaw: queryRaw,
           booking: { count: bookingCount, create: bookingCreate, update: vi.fn() },
           referralProgram: { findMany: vi.fn().mockResolvedValue([]) },
           referralReward: { create: vi.fn() },
@@ -2183,6 +2213,12 @@ describe("BookingCreationService", () => {
         }),
       ).rejects.toThrow(TooManyPendingBookingsException);
 
+      expect(executeRaw).toHaveBeenCalledOnce();
+      expect(executeRaw.mock.calls[0]?.[0]?.join(" ")).toContain("pg_advisory_xact_lock");
+      expect(executeRaw.mock.calls[0]?.[1]).toBe("guest-phone:+2348012345678");
+      expect(executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        queryRaw.mock.invocationCallOrder[0],
+      );
       expect(validationService.validateGuestEmail).toHaveBeenCalledWith(
         expect.objectContaining({ guestEmail: "mixedcase@example.com" }),
       );
