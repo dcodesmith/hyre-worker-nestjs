@@ -27,6 +27,11 @@ describe("deployment environment configuration", () => {
     expect(productionConfig).toContain('app = "hyre-worker-nestjs-production"');
     expect(productionConfig).toContain('APP_ENV = "production"');
     expect(productionConfig).toContain('WEBSITE_URL = "https://tripdly.com"');
+    expect(productionConfig).toContain('DOMAIN = "https://api.tripdly.com"');
+    expect(productionConfig).toContain('AUTH_BASE_URL = "https://api.tripdly.com"');
+    expect(productionConfig).toContain(
+      'TRUSTED_ORIGINS = "https://tripdly.com,https://www.tripdly.com,https://api.tripdly.com"',
+    );
     expect(productionConfig).toContain(
       'release_command = "/bin/sh scripts/run-prisma-migrations.sh"',
     );
