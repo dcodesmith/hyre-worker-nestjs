@@ -152,6 +152,10 @@ describe("deployment environment configuration", () => {
     expect(workflow).toContain(
       'require_successful_workflow fly-deploy.yml "Development deployment"',
     );
+    expect(workflow.indexOf("pnpm run db:generate")).toBeGreaterThan(-1);
+    expect(workflow.indexOf("pnpm run db:generate")).toBeLessThan(
+      workflow.indexOf("pnpm test --run"),
+    );
     expect(workflow.match(/--connect-timeout 5 --max-time 10/g)).toHaveLength(2);
   });
 
