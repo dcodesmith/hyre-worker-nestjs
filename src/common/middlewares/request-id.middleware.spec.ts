@@ -49,4 +49,17 @@ describe("RequestIdMiddleware", () => {
     expect(setHeader).toHaveBeenCalledWith(REQUEST_ID_HEADER, existingId);
     expect(next).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["bad id with spaces", "<script>", "a".repeat(129)])(
+    "should replace an invalid request ID %#",
+    (invalidId) => {
+      getHeader.mockReturnValue(invalidId);
+
+      middleware.use(req, res, next);
+
+      expect(req.headers[REQUEST_ID_HEADER]).not.toBe(invalidId);
+      expect(req.headers[REQUEST_ID_HEADER]).toHaveLength(36);
+      expect(setHeader).toHaveBeenCalledWith(REQUEST_ID_HEADER, req.headers[REQUEST_ID_HEADER]);
+    },
+  );
 });

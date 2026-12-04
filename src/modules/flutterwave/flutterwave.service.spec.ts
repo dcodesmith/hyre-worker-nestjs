@@ -25,8 +25,10 @@ describe("FlutterwaveService", () => {
     FLUTTERWAVE_WEBHOOK_URL: "https://example.com/webhooks",
   };
 
-  beforeEach(async () => {
-    mockAxiosInstance = createMockAxiosInstance();
+  const createService = async (
+    configOverrides: Partial<typeof mockConfig> = {},
+  ): Promise<FlutterwaveService> => {
+    const config = { ...mockConfig, ...configOverrides };
     const mockHttpClientService = createMockHttpClientService(mockAxiosInstance);
 
     const module: TestingModule = await Test.createTestingModule({
@@ -35,7 +37,7 @@ describe("FlutterwaveService", () => {
         {
           provide: ConfigService,
           useValue: {
-            get: vi.fn((key: string) => mockConfig[key as keyof typeof mockConfig]),
+            get: vi.fn((key: string) => config[key as keyof typeof config]),
           },
         },
         { provide: HttpClientService, useValue: mockHttpClientService },
@@ -44,8 +46,34 @@ describe("FlutterwaveService", () => {
       .useMocker(mockPinoLoggerToken)
       .compile();
 
-    service = module.get<FlutterwaveService>(FlutterwaveService);
+    return module.get<FlutterwaveService>(FlutterwaveService);
+  };
+
+  beforeEach(async () => {
+    mockAxiosInstance = createMockAxiosInstance();
+    service = await createService();
   });
+
+  describe("getWebhookUrl", () => {
+    it.each([
+      "https://api.tripdly.com",
+      "https://api.tripdly.com/",
+      "https://api.tripdly.com/api/webhook/flutterwave",
+    ])("resolves the path against the origin of %s", async (webhookUrl) => {
+      const configuredService = await createService({ FLUTTERWAVE_WEBHOOK_URL: webhookUrl });
+
+      expect(configuredService.getWebhookUrl("/api/payments/webhook/flutterwave")).toBe(
+        "https://api.tripdly.com/api/payments/webhook/flutterwave",
+      );
+      expect(configuredService.getWebhookUrl("api/payments/webhook/flutterwave")).toBe(
+        "https://api.tripdly.com/api/payments/webhook/flutterwave",
+      );
+      expect(configuredService.getWebhookUrl("//evil.example/hijack")).toBe(
+        "https://api.tripdly.com/evil.example/hijack",
+      );
+    });
+  });
+
   describe("createPaymentIntent", () => {
     const validOptions: PaymentIntentOptions = {
       amount: 10000,

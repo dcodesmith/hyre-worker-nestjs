@@ -13,6 +13,7 @@ import type { NextFunction, Request, Response } from "express";
 import helmet from "helmet";
 import { Logger as NestPinoLogger } from "nestjs-pino";
 import { AppModule } from "./app.module";
+import { stampClientHeaders } from "./common/client-request";
 import type { EnvConfig } from "./config/env.config";
 import { AuthService } from "./modules/auth/auth.service";
 import { isOriginAllowed } from "./modules/auth/origin-pattern";
@@ -31,6 +32,9 @@ async function bootstrap() {
     // biome-ignore lint/correctness/useHookAtTopLevel: <nestjs hook, not react>
     app.useLogger(app.get(NestPinoLogger));
 
+    // Client IP comes only from fly-client-ip or edge-authenticated cf-connecting-ip.
+    app.set("trust proxy", false);
+
     // Security headers
     app.use(helmet());
 
@@ -44,6 +48,18 @@ async function bootstrap() {
     });
 
     const configService = app.get(ConfigService<EnvConfig>);
+
+    const edgeSecret = configService.get("EDGE_CLIENT_SECRET", { infer: true });
+    if (configService.get("APP_ENV", { infer: true }) === "production" && !edgeSecret) {
+      logger.warn("EDGE_CLIENT_SECRET is not set; cf-connecting-ip will not be trusted");
+    }
+
+    // Overwrite client-supplied x-hyre-client-ip/x-hyre-country before any route reads them.
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      res.setHeader("X-Robots-Tag", "noindex, nofollow");
+      stampClientHeaders(req.headers, edgeSecret);
+      next();
+    });
 
     // Browser CORS uses deployed web origins only. LOCAL_WEB_ORIGINS is trusted
     // by Better Auth and role checks on the development API, not by CORS.
@@ -81,7 +97,10 @@ async function bootstrap() {
     const host = configService.get("HOST", { infer: true });
     const timezone = configService.get("TZ", { infer: true });
 
-    await app.listen(port, host);
+    const server = await app.listen(port, host);
+    // Stay above the edge proxy's idle timeout so it never reuses a socket Node is closing.
+    server.keepAliveTimeout = 65_000;
+    server.headersTimeout = 66_000;
 
     logger.log(
       `Application started successfully on ${host}:${port} (Timezone: ${timezone}, Current time: ${new Date().toLocaleString("en-US", { timeZone: timezone })})`,

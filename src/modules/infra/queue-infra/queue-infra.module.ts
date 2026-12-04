@@ -23,7 +23,7 @@ import { createBullMqTelemetry } from "./bullmq-telemetry";
             username: url.username || undefined,
             ...(isTls && {
               tls: {
-                rejectUnauthorized: false,
+                servername: url.hostname,
               },
             }),
           },
