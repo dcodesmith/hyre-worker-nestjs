@@ -3,8 +3,6 @@ import type { ThrottleHitRecord } from "./throttling.helper";
 
 type Entry = { totalHits: number; expiresAt: number; blockExpiresAt: number };
 
-const SWEEP_COOLDOWN_MS = 1_000;
-
 /**
  * Fixed-window in-memory throttler storage with a hard entry cap.
  * Expired entries are dropped lazily on access (and swept on capacity before
@@ -13,7 +11,7 @@ const SWEEP_COOLDOWN_MS = 1_000;
  */
 export class BoundedThrottlerStorage implements ThrottlerStorage {
   private readonly entries = new Map<string, Entry>();
-  private nextSweepAt = 0;
+  private earliestExpiry = Number.POSITIVE_INFINITY;
 
   constructor(private readonly maxEntries = 20_000) {}
 
@@ -28,7 +26,7 @@ export class BoundedThrottlerStorage implements ThrottlerStorage {
     const id = `${throttlerName}:${key}`;
     let entry = this.entries.get(id);
 
-    if (entry && this.isExpired(entry, now)) {
+    if (entry && this.expiryOf(entry) <= now) {
       this.entries.delete(id);
       entry = undefined;
     }
@@ -39,12 +37,18 @@ export class BoundedThrottlerStorage implements ThrottlerStorage {
       }
       entry = { totalHits: 0, expiresAt: now + ttl, blockExpiresAt: 0 };
       this.entries.set(id, entry);
+      if (entry.expiresAt < this.earliestExpiry) {
+        this.earliestExpiry = entry.expiresAt;
+      }
     }
 
     if (!entry.blockExpiresAt) {
       entry.totalHits += 1;
       if (entry.totalHits > limit) {
         entry.blockExpiresAt = blockDuration > 0 ? now + blockDuration : entry.expiresAt;
+        if (entry.blockExpiresAt < this.earliestExpiry) {
+          this.earliestExpiry = entry.blockExpiresAt;
+        }
       }
     }
 
@@ -57,16 +61,22 @@ export class BoundedThrottlerStorage implements ThrottlerStorage {
     };
   }
 
-  private isExpired(entry: Entry, now: number): boolean {
-    return (entry.blockExpiresAt || entry.expiresAt) <= now;
+  private expiryOf(entry: Entry): number {
+    return entry.blockExpiresAt || entry.expiresAt;
   }
 
   private evict(now: number): void {
-    if (now >= this.nextSweepAt) {
-      this.nextSweepAt = now + SWEEP_COOLDOWN_MS;
+    if (now >= this.earliestExpiry) {
+      let nextExpiry = Number.POSITIVE_INFINITY;
       for (const [id, entry] of this.entries) {
-        if (this.isExpired(entry, now)) this.entries.delete(id);
+        const expiry = this.expiryOf(entry);
+        if (expiry <= now) {
+          this.entries.delete(id);
+        } else if (expiry < nextExpiry) {
+          nextExpiry = expiry;
+        }
       }
+      this.earliestExpiry = nextExpiry;
       if (this.entries.size < this.maxEntries) return;
     }
     const oldest = this.entries.keys().next().value;

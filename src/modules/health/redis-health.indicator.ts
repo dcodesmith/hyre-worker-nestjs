@@ -47,6 +47,7 @@ export class RedisHealthIndicator implements OnModuleDestroy {
       this.redis = new Redis(redisUrl, {
         connectTimeout: 3000,
         commandTimeout: 3000,
+        socketTimeout: 3000,
         maxRetriesPerRequest: 1,
         lazyConnect: true,
         ...(url.protocol === "rediss:" && { tls: { servername: url.hostname } }),

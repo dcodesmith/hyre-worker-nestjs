@@ -1,28 +1,35 @@
 import { ServiceUnavailableException } from "@nestjs/common";
-import type {
-  HealthCheckResult,
+import {
+  type HealthCheckResult,
   HealthCheckService,
   PrismaHealthIndicator,
 } from "@nestjs/terminus";
+import { Test, type TestingModule } from "@nestjs/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DatabaseService } from "../database/database.service";
+import { DatabaseService } from "../database/database.service";
 import { HealthService } from "./health.service";
-import type { RedisHealthIndicator } from "./redis-health.indicator";
+import { RedisHealthIndicator } from "./redis-health.indicator";
 
 describe("HealthService", () => {
-  const okResult = { status: "ok", details: {} } as HealthCheckResult;
+  const okResult: HealthCheckResult = { status: "ok", details: {} };
   let check: ReturnType<typeof vi.fn>;
   let service: HealthService;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.useFakeTimers();
     check = vi.fn().mockResolvedValue(okResult);
-    service = new HealthService(
-      { check } as unknown as HealthCheckService,
-      {} as PrismaHealthIndicator,
-      {} as DatabaseService,
-      {} as RedisHealthIndicator,
-    );
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        HealthService,
+        { provide: HealthCheckService, useValue: { check } },
+        { provide: PrismaHealthIndicator, useValue: { pingCheck: vi.fn() } },
+        { provide: DatabaseService, useValue: {} },
+        { provide: RedisHealthIndicator, useValue: { check: vi.fn() } },
+      ],
+    }).compile();
+
+    service = module.get<HealthService>(HealthService);
   });
 
   afterEach(() => {

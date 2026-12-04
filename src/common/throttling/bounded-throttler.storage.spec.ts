@@ -100,19 +100,26 @@ describe("BoundedThrottlerStorage", () => {
     });
   });
 
-  it("sweeps expired entries before evicting a live entry", async () => {
+  it("reclaims consecutive short-lived expired entries before evicting a live block", async () => {
     const storage = new BoundedThrottlerStorage(2);
 
-    await storage.increment("long", 3_600_000, 5, 3_600_000, "default");
-    await storage.increment("short", 60_000, 5, 60_000, "default");
+    await storage.increment("blocked", 3_600_000, 1, 3_600_000, "default");
+    await expect(
+      storage.increment("blocked", 3_600_000, 1, 3_600_000, "default"),
+    ).resolves.toMatchObject({ isBlocked: true });
+    await storage.increment("short-1", 100, 5, 100, "default");
 
-    vi.setSystemTime(60_000);
-    await storage.increment("fresh", 60_000, 5, 60_000, "default");
+    vi.setSystemTime(100);
+    await storage.increment("short-2", 100, 5, 100, "default");
+
+    vi.setSystemTime(200);
+    await storage.increment("short-3", 100, 5, 100, "default");
 
     await expect(
-      storage.increment("long", 3_600_000, 5, 3_600_000, "default"),
+      storage.increment("blocked", 3_600_000, 1, 3_600_000, "default"),
     ).resolves.toMatchObject({
       totalHits: 2,
+      isBlocked: true,
     });
   });
 });
