@@ -19,9 +19,11 @@ export class RedisHealthIndicator implements OnModuleDestroy {
 
   async check(key: string): Promise<HealthIndicatorResult> {
     const indicator = this.healthIndicatorService.check(key);
+    let client: Redis | undefined;
 
     try {
-      const pong = await this.getClient().ping();
+      client = this.getClient();
+      const pong = await client.ping();
 
       if (pong !== "PONG") {
         return indicator.down({ message: `Unexpected PING response: ${pong}` });
@@ -29,6 +31,10 @@ export class RedisHealthIndicator implements OnModuleDestroy {
 
       return indicator.up();
     } catch (error) {
+      if (client && this.redis === client) {
+        client.disconnect();
+        this.redis = undefined;
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn({ error: message }, "Redis health check failed");
       return indicator.down({ message });
@@ -47,7 +53,6 @@ export class RedisHealthIndicator implements OnModuleDestroy {
       this.redis = new Redis(redisUrl, {
         connectTimeout: 3000,
         commandTimeout: 3000,
-        socketTimeout: 3000,
         maxRetriesPerRequest: 1,
         lazyConnect: true,
         ...(url.protocol === "rediss:" && { tls: { servername: url.hostname } }),
