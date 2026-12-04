@@ -21,7 +21,7 @@ concurrency:
 
 env:
   PRODUCTION_APP: hyre-worker-nestjs-production
-  PRODUCTION_URL: https://hyre-worker-nestjs-production.fly.dev
+  PRODUCTION_URL: https://api.tripdly.com
 
 jobs:
   verify:
