@@ -321,6 +321,22 @@ describe("BookingCancellationService", () => {
     ).rejects.toBeInstanceOf(BookingNotFoundException);
   });
 
+  it("throws BookingNotFoundException when booking is soft-deleted", async () => {
+    txMock.booking.findUnique.mockResolvedValueOnce({
+      id: "booking-1",
+      userId: "user-1",
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      startDate: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      carId: "car-1",
+      deletedAt: new Date("2026-03-01T00:00:00.000Z"),
+    });
+
+    await expect(
+      service.cancelBooking("booking-1", "user-1", "User requested cancellation"),
+    ).rejects.toBeInstanceOf(BookingNotFoundException);
+  });
+
   it("throws BookingStatusNotModifiableException when booking status is not cancellable", async () => {
     txMock.booking.findUnique.mockResolvedValueOnce({
       id: "booking-1",

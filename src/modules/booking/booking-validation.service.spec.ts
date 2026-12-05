@@ -1,5 +1,11 @@
 import { Test, TestingModule } from "@nestjs/testing";
-import { BookingStatus, CarApprovalStatus, PaymentStatus, Status } from "@prisma/client";
+import {
+  BookingStatus,
+  CarApprovalStatus,
+  FleetOwnerStatus,
+  PaymentStatus,
+  Status,
+} from "@prisma/client";
 import Decimal from "decimal.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
@@ -7,6 +13,7 @@ import {
   createBooking,
   createBookingFinancials,
   createCar,
+  createOwner,
   createUser,
 } from "../../shared/helper.fixtures";
 import { DatabaseService } from "../database/database.service";
@@ -46,6 +53,7 @@ describe("BookingValidationService", () => {
               findMany: vi.fn(),
             },
             user: {
+              findFirst: vi.fn(),
               findUnique: vi.fn(),
             },
           },
@@ -507,6 +515,36 @@ describe("BookingValidationService", () => {
       expect(databaseService.booking.findMany).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [
+        "on-hold fleet owner",
+        createOwner({ fleetOwnerStatus: FleetOwnerStatus.ON_HOLD, hasOnboarded: true }),
+      ],
+      [
+        "unonboarded fleet owner",
+        createOwner({ fleetOwnerStatus: FleetOwnerStatus.APPROVED, hasOnboarded: false }),
+      ],
+    ])("should throw CarNotAvailableException for %s", async (_label, owner) => {
+      vi.mocked(databaseService.car.findUnique).mockResolvedValueOnce(
+        createCar({
+          id: "car-123",
+          status: Status.AVAILABLE,
+          approvalStatus: CarApprovalStatus.APPROVED,
+          owner,
+        }),
+      );
+
+      await expect(
+        service.checkCarAvailability({
+          carId: "car-123",
+          startDate: new Date(),
+          endDate: new Date(),
+        }),
+      ).rejects.toThrow(CarNotAvailableException);
+
+      expect(databaseService.booking.findMany).not.toHaveBeenCalled();
+    });
+
     it("should throw CarNotAvailableException when car status is HOLD", async () => {
       vi.mocked(databaseService.car.findUnique).mockResolvedValueOnce(
         createCar({
@@ -653,11 +691,11 @@ describe("BookingValidationService", () => {
       };
 
       await expect(service.validateGuestEmail(input)).resolves.toBeUndefined();
-      expect(databaseService.user.findUnique).not.toHaveBeenCalled();
+      expect(databaseService.user.findFirst).not.toHaveBeenCalled();
     });
 
     it("should not throw for guest booking with unregistered email", async () => {
-      vi.mocked(databaseService.user.findUnique).mockResolvedValueOnce(null);
+      vi.mocked(databaseService.user.findFirst).mockResolvedValueOnce(null);
 
       const input: CreateGuestBookingDto = {
         carId: "car-123",
@@ -677,14 +715,19 @@ describe("BookingValidationService", () => {
       };
 
       await expect(service.validateGuestEmail(input)).resolves.toBeUndefined();
-      expect(databaseService.user.findUnique).toHaveBeenCalledWith({
-        where: { email: "newuser@example.com" },
+      expect(databaseService.user.findFirst).toHaveBeenCalledWith({
+        where: {
+          email: {
+            equals: "newuser@example.com",
+            mode: "insensitive",
+          },
+        },
         select: { id: true },
       });
     });
 
-    it("should throw BookingValidationException for guest booking with already registered email", async () => {
-      vi.mocked(databaseService.user.findUnique).mockResolvedValueOnce(
+    it("should throw BookingValidationException for guest booking with already registered email (case-insensitive)", async () => {
+      vi.mocked(databaseService.user.findFirst).mockResolvedValueOnce(
         createUser({ id: "existing-user" }),
       );
 
@@ -700,12 +743,21 @@ describe("BookingValidationService", () => {
         requiresFullTank: false,
         useCredits: 0,
         expectedTotalAmount: "10000",
-        guestEmail: "existing@example.com",
+        guestEmail: "  Existing@Example.com  ",
         guestName: "John Doe",
         guestPhone: "1234567890",
       };
 
       await expect(service.validateGuestEmail(input)).rejects.toThrow(BookingValidationException);
+      expect(databaseService.user.findFirst).toHaveBeenCalledWith({
+        where: {
+          email: {
+            equals: "Existing@Example.com",
+            mode: "insensitive",
+          },
+        },
+        select: { id: true },
+      });
     });
   });
 

@@ -6,6 +6,7 @@ import {
   type ChauffeurVerification,
   ChauffeurVerificationStage,
   ChauffeurVerificationStatus,
+  type Prisma,
   ProviderVerificationStatus,
   VerificationDecisionStatus,
 } from "@prisma/client";
@@ -32,6 +33,7 @@ import {
 import { PhoneVerificationService } from "../verification/phone-verification.service";
 import { InvalidSelfieImageError, SelfieImageService } from "../verification/selfie-image.service";
 import type {
+  ChauffeurListStatus,
   CreateChauffeurInvitationDto,
   ListChauffeursQueryDto,
   UpdateChauffeurDto,
@@ -228,7 +230,8 @@ export class ChauffeurService {
   }
 
   async list(fleetOwnerId: string, query: ListChauffeursQueryDto) {
-    const where = { fleetOwnerId };
+    const now = new Date();
+    const where = this.buildListWhere(fleetOwnerId, query, now);
     const [items, total] = await Promise.all([
       this.databaseService.chauffeurVerification.findMany({
         where,
@@ -248,7 +251,7 @@ export class ChauffeurService {
       this.databaseService.chauffeurVerification.count({ where }),
     ]);
     return {
-      items: items.map((item) => this.toOwnerRecord(item)),
+      items: items.map((item) => this.toOwnerRecord(item, now)),
       meta: {
         page: query.page,
         limit: query.limit,
@@ -257,6 +260,80 @@ export class ChauffeurService {
       },
       complianceRequirements: COMPLIANCE_REQUIREMENTS,
     };
+  }
+
+  private buildListWhere(
+    fleetOwnerId: string,
+    query: ListChauffeursQueryDto,
+    now: Date,
+  ): Prisma.ChauffeurVerificationWhereInput {
+    const filters: Prisma.ChauffeurVerificationWhereInput[] = [];
+    const searchQuery = query.q?.trim();
+
+    if (searchQuery) {
+      // ponytail: ILIKE scan is scoped by fleetOwnerId; add pg_trgm index if per-owner volume grows
+      filters.push({
+        OR: [
+          { name: { contains: searchQuery, mode: "insensitive" } },
+          { firstName: { contains: searchQuery, mode: "insensitive" } },
+          { lastName: { contains: searchQuery, mode: "insensitive" } },
+          { email: { contains: searchQuery, mode: "insensitive" } },
+          { phoneNumber: { contains: searchQuery, mode: "insensitive" } },
+        ],
+      });
+    }
+
+    if (query.status) {
+      filters.push(this.buildStatusFilter(query.status, now));
+    }
+
+    if (query.from || query.to) {
+      filters.push({
+        createdAt: {
+          ...(query.from && { gte: query.from }),
+          ...(query.to && { lte: query.to }),
+        },
+      });
+    }
+
+    return filters.length > 0 ? { fleetOwnerId, AND: filters } : { fleetOwnerId };
+  }
+
+  private buildStatusFilter(
+    status: ChauffeurListStatus,
+    now: Date,
+  ): Prisma.ChauffeurVerificationWhereInput {
+    switch (status) {
+      case "ACTIVE":
+        return {
+          status: ChauffeurVerificationStatus.APPROVED,
+          chauffeur: { is: { chauffeurDisabledAt: null } },
+        };
+      case "INACTIVE":
+        return {
+          status: ChauffeurVerificationStatus.APPROVED,
+          NOT: { chauffeur: { is: { chauffeurDisabledAt: null } } },
+        };
+      case "INVITED":
+        return {
+          status: { not: ChauffeurVerificationStatus.APPROVED },
+          OR: [
+            { inviteAcceptedAt: null, inviteExpiresAt: { gt: now } },
+            { inviteAcceptedAt: { not: null }, sessionExpiresAt: { gt: now } },
+          ],
+        };
+      case "EXPIRED":
+        return {
+          status: { not: ChauffeurVerificationStatus.APPROVED },
+          OR: [
+            { inviteAcceptedAt: null, inviteExpiresAt: { lte: now } },
+            {
+              inviteAcceptedAt: { not: null },
+              OR: [{ sessionExpiresAt: null }, { sessionExpiresAt: { lte: now } }],
+            },
+          ],
+        };
+    }
   }
 
   async update(fleetOwnerId: string, chauffeurId: string, input: UpdateChauffeurDto) {
@@ -932,13 +1009,15 @@ export class ChauffeurService {
     };
   }
 
-  private canReinvite(verification: {
-    status: ChauffeurVerificationStatus;
-    inviteAcceptedAt: Date | null;
-    inviteExpiresAt: Date;
-    sessionExpiresAt: Date | null;
-  }): boolean {
-    const now = new Date();
+  private canReinvite(
+    verification: {
+      status: ChauffeurVerificationStatus;
+      inviteAcceptedAt: Date | null;
+      inviteExpiresAt: Date;
+      sessionExpiresAt: Date | null;
+    },
+    now = new Date(),
+  ): boolean {
     return (
       verification.status !== ChauffeurVerificationStatus.APPROVED &&
       ((!verification.inviteAcceptedAt && verification.inviteExpiresAt <= now) ||
@@ -963,7 +1042,7 @@ export class ChauffeurService {
       sessionExpiresAt: Date | null;
       chauffeur?: { image: string | null; chauffeurDisabledAt: Date | null } | null;
     },
-  >(verification: T) {
+  >(verification: T, now = new Date()) {
     return {
       id: verification.id,
       chauffeurId: verification.chauffeurId,
@@ -978,7 +1057,7 @@ export class ChauffeurService {
         verification.chauffeur?.chauffeurDisabledAt === null,
       image: verification.chauffeur?.image ?? null,
       invitedAt: verification.createdAt,
-      canReinvite: this.canReinvite(verification),
+      canReinvite: this.canReinvite(verification, now),
     };
   }
 

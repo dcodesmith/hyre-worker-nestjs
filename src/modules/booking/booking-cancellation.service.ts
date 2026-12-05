@@ -44,10 +44,15 @@ export class BookingCancellationService {
             paymentStatus: true,
             startDate: true,
             carId: true,
+            deletedAt: true,
           },
         });
 
-        if (!existingBooking?.id || existingBooking.userId !== userId) {
+        if (
+          !existingBooking?.id ||
+          existingBooking.deletedAt != null ||
+          existingBooking.userId !== userId
+        ) {
           throw new BookingNotFoundException();
         }
 
@@ -89,6 +94,7 @@ export class BookingCancellationService {
               "updatedAt" = timezone('UTC', clock_timestamp())
           WHERE "id" = ${bookingId}
             AND "userId" = ${userId}
+            AND "deletedAt" IS NULL
             AND "status" = ${BookingStatus.CONFIRMED}::"BookingStatus"
             AND "paymentStatus" = ${PaymentStatus.PAID}::"PaymentStatus"
             AND "startDate" = ${existingBooking.startDate}
@@ -178,6 +184,7 @@ export class BookingCancellationService {
       FROM "Booking" AS booking
       WHERE booking."id" = ${bookingId}
         AND booking."userId" = ${userId}
+        AND booking."deletedAt" IS NULL
         AND booking."status" = ${BookingStatus.CONFIRMED}::"BookingStatus"
         AND booking."paymentStatus" = ${PaymentStatus.PAID}::"PaymentStatus"
         AND booking."startDate" = ${startDate}

@@ -3,6 +3,7 @@ import { AppException } from "../../common/errors/app.exception";
 
 export const AccountErrorCode = {
   ACCOUNT_USER_NOT_FOUND: "ACCOUNT_USER_NOT_FOUND",
+  ACCOUNT_DELETE_FORBIDDEN: "ACCOUNT_DELETE_FORBIDDEN",
   ACCOUNT_DELETE_FAILED: "ACCOUNT_DELETE_FAILED",
 } as const;
 
@@ -14,6 +15,20 @@ export class AccountUserNotFoundException extends AccountException {
       type: AccountErrorCode.ACCOUNT_USER_NOT_FOUND,
       title: "User Not Found",
     });
+  }
+}
+
+export class AccountDeletionForbiddenException extends AccountException {
+  constructor() {
+    super(
+      AccountErrorCode.ACCOUNT_DELETE_FORBIDDEN,
+      "This account cannot be self-deleted",
+      HttpStatus.FORBIDDEN,
+      {
+        type: AccountErrorCode.ACCOUNT_DELETE_FORBIDDEN,
+        title: "Account Deletion Forbidden",
+      },
+    );
   }
 }
 

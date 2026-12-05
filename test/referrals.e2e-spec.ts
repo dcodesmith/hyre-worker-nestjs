@@ -96,14 +96,21 @@ describe("Referrals E2E Tests", () => {
 
       const response = await request(app.getHttpServer())
         .get("/api/referrals/validate/VALIDR01")
-        .set("Cookie", freshAuth.cookie)
-        .set("fly-client-ip", "10.10.10.11")
-        .query({ email: uniqueEmail("referral-validate-new") });
+        .set("Cookie", userCookie)
+        .set("fly-client-ip", "10.10.10.11");
 
       expect(response.status).toBe(HttpStatus.OK);
       expect(response.body.valid).toBe(true);
       expect(response.body.referrer.name).toBeDefined();
       expect(response.body.message).toBe("Valid referral code.");
+
+      const selfResponse = await request(app.getHttpServer())
+        .get("/api/referrals/validate/VALIDR01")
+        .set("Cookie", freshAuth.cookie)
+        .set("fly-client-ip", "10.10.10.12")
+        .query({ email: uniqueEmail("referral-validate-new") });
+
+      expect(selfResponse.status).toBe(HttpStatus.BAD_REQUEST);
     });
   });
 

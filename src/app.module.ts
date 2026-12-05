@@ -4,6 +4,7 @@ import { APP_FILTER } from "@nestjs/core";
 import { EventEmitterModule } from "@nestjs/event-emitter";
 import { ThrottlerModule } from "@nestjs/throttler";
 import { GlobalExceptionFilter } from "./common/filters/global-exception.filter";
+import { BoundedThrottlerStorage } from "./common/throttling/bounded-throttler.storage";
 import { validateEnvironment } from "./config/env.config";
 import { AccountModule } from "./modules/account/account.module";
 import { AddonsModule } from "./modules/addons/addons.module";
@@ -55,43 +56,48 @@ import { RootController } from "./root.controller";
       validate: validateEnvironment,
     }),
     EventEmitterModule.forRoot(),
-    ThrottlerModule.forRoot([
-      {
-        name: "default",
-        ttl: 60_000,
-        limit: 10,
-      },
-      {
-        name: JOB_THROTTLE_CONFIG.name,
-        ttl: JOB_THROTTLE_CONFIG.ttlMs,
-        limit: JOB_THROTTLE_CONFIG.limit,
-      },
-      {
-        name: AI_SEARCH_THROTTLE_CONFIG.name,
-        ttl: AI_SEARCH_THROTTLE_CONFIG.ttlMs,
-        limit: AI_SEARCH_THROTTLE_CONFIG.limit,
-      },
-      {
-        name: PLACES_THROTTLE_CONFIG.name,
-        ttl: PLACES_THROTTLE_CONFIG.ttlMs,
-        limit: PLACES_THROTTLE_CONFIG.limits.autocomplete,
-      },
-      {
-        name: TRIP_DURATION_THROTTLE_CONFIG.name,
-        ttl: TRIP_DURATION_THROTTLE_CONFIG.ttlMs,
-        limit: TRIP_DURATION_THROTTLE_CONFIG.limit,
-      },
-      {
-        name: FLIGHT_SEARCH_THROTTLE_CONFIG.name,
-        ttl: FLIGHT_SEARCH_THROTTLE_CONFIG.ttlMs,
-        limit: FLIGHT_SEARCH_THROTTLE_CONFIG.limit,
-      },
-      {
-        name: REFERRAL_THROTTLE_CONFIG.name,
-        ttl: REFERRAL_THROTTLE_CONFIG.ttlMs,
-        limit: REFERRAL_THROTTLE_CONFIG.userLimit,
-      },
-    ]),
+    ThrottlerModule.forRootAsync({
+      useFactory: () => ({
+        storage: new BoundedThrottlerStorage(),
+        throttlers: [
+          {
+            name: "default",
+            ttl: 60_000,
+            limit: 10,
+          },
+          {
+            name: JOB_THROTTLE_CONFIG.name,
+            ttl: JOB_THROTTLE_CONFIG.ttlMs,
+            limit: JOB_THROTTLE_CONFIG.limit,
+          },
+          {
+            name: AI_SEARCH_THROTTLE_CONFIG.name,
+            ttl: AI_SEARCH_THROTTLE_CONFIG.ttlMs,
+            limit: AI_SEARCH_THROTTLE_CONFIG.limit,
+          },
+          {
+            name: PLACES_THROTTLE_CONFIG.name,
+            ttl: PLACES_THROTTLE_CONFIG.ttlMs,
+            limit: PLACES_THROTTLE_CONFIG.limits.autocomplete,
+          },
+          {
+            name: TRIP_DURATION_THROTTLE_CONFIG.name,
+            ttl: TRIP_DURATION_THROTTLE_CONFIG.ttlMs,
+            limit: TRIP_DURATION_THROTTLE_CONFIG.limit,
+          },
+          {
+            name: FLIGHT_SEARCH_THROTTLE_CONFIG.name,
+            ttl: FLIGHT_SEARCH_THROTTLE_CONFIG.ttlMs,
+            limit: FLIGHT_SEARCH_THROTTLE_CONFIG.limit,
+          },
+          {
+            name: REFERRAL_THROTTLE_CONFIG.name,
+            ttl: REFERRAL_THROTTLE_CONFIG.ttlMs,
+            limit: REFERRAL_THROTTLE_CONFIG.userLimit,
+          },
+        ],
+      }),
+    }),
     ObservabilityModule,
     QueueInfraModule,
     AdminOpsModule,

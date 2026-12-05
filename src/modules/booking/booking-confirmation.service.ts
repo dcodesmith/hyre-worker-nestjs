@@ -84,10 +84,11 @@ export class BookingConfirmationService {
           carId: string;
           chauffeurId: string | null;
           status: BookingStatus;
+          referralStatus: BookingReferralStatus;
         }>
       >(
         Prisma.sql`
-          SELECT id, "carId", "chauffeurId", status
+          SELECT id, "carId", "chauffeurId", status, "referralStatus"
           FROM "Booking"
           WHERE id = ${bookingId}
           FOR UPDATE
@@ -99,11 +100,18 @@ export class BookingConfirmationService {
       if (pendingBooking.carId !== bookingIdentity.carId) {
         return null;
       }
+      if (pendingBooking.referralStatus === BookingReferralStatus.REVERSED) {
+        return null;
+      }
 
       // Atomic conditional update - only updates if booking exists and is still PENDING.
       // This prevents TOCTOU race conditions where status could change between read and update.
       const updateResult = await tx.booking.updateMany({
-        where: { id: bookingId, status: BookingStatus.PENDING },
+        where: {
+          id: bookingId,
+          status: BookingStatus.PENDING,
+          referralStatus: { not: BookingReferralStatus.REVERSED },
+        },
         data: {
           status: BookingStatus.CONFIRMED,
           paymentStatus: PaymentStatus.PAID,

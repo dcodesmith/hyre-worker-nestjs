@@ -20,6 +20,8 @@ const fleetBookingSelect = Prisma.validator<Prisma.BookingSelect>()({
   type: true,
   startDate: true,
   endDate: true,
+  totalAmount: true,
+  fleetOwnerPayoutAmountNet: true,
   pickupLocation: true,
   returnLocation: true,
   specialRequests: true,
@@ -33,6 +35,11 @@ const fleetBookingSelect = Prisma.validator<Prisma.BookingSelect>()({
       model: true,
       year: true,
       registrationNumber: true,
+      images: {
+        select: { url: true },
+        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+        take: 1,
+      },
     },
   },
   chauffeur: {
@@ -57,11 +64,7 @@ export class FleetOwnerBookingReadService {
 
   async list(ownerId: string, query: FleetOwnerBookingsQueryDto) {
     try {
-      const where = {
-        deletedAt: null,
-        paymentStatus: { not: PaymentStatus.UNPAID },
-        car: { ownerId },
-      } satisfies Prisma.BookingWhereInput;
+      const where = this.buildListWhere(ownerId, query);
       const [items, total] = await Promise.all([
         this.databaseService.booking.findMany({
           where,
@@ -117,6 +120,7 @@ export class FleetOwnerBookingReadService {
             select: {
               id: true,
               name: true,
+              email: true,
               image: true,
               isOwnerDriver: true,
             },
@@ -133,6 +137,52 @@ export class FleetOwnerBookingReadService {
     }
   }
 
+  private buildListWhere(
+    ownerId: string,
+    query: FleetOwnerBookingsQueryDto,
+  ): Prisma.BookingWhereInput {
+    const baseWhere: Prisma.BookingWhereInput = {
+      deletedAt: null,
+      paymentStatus: { not: PaymentStatus.UNPAID },
+      car: { ownerId },
+    };
+
+    const filters: Prisma.BookingWhereInput[] = [];
+    const searchQuery = query.q?.trim();
+
+    if (searchQuery) {
+      const terms = [...new Set(searchQuery.split(/\s+/).filter(Boolean))];
+      for (const term of terms) {
+        filters.push({
+          OR: [
+            { bookingReference: { contains: term, mode: "insensitive" } },
+            { car: { make: { contains: term, mode: "insensitive" } } },
+            { car: { model: { contains: term, mode: "insensitive" } } },
+            { car: { registrationNumber: { contains: term, mode: "insensitive" } } },
+            { chauffeur: { is: { name: { contains: term, mode: "insensitive" } } } },
+            { user: { is: { name: { contains: term, mode: "insensitive" } } } },
+            { guestUser: { path: ["name"], string_contains: term, mode: "insensitive" } },
+          ],
+        });
+      }
+    }
+
+    if (query.status) {
+      filters.push({ status: query.status });
+    }
+
+    if (query.from || query.to) {
+      filters.push({
+        startDate: {
+          ...(query.from && { gte: query.from }),
+          ...(query.to && { lte: query.to }),
+        },
+      });
+    }
+
+    return filters.length > 0 ? { ...baseWhere, AND: filters } : baseWhere;
+  }
+
   private toBooking(booking: FleetBooking) {
     return {
       id: booking.id,
@@ -141,15 +191,31 @@ export class FleetOwnerBookingReadService {
       type: booking.type,
       startDate: booking.startDate,
       endDate: booking.endDate,
+      amount: this.toAmount(booking.fleetOwnerPayoutAmountNet ?? booking.totalAmount),
+      currency: "NGN" as const,
       pickupLocation: booking.pickupLocation,
       returnLocation: booking.returnLocation,
       specialRequests: booking.specialRequests,
       flightNumber: booking.flightNumber,
       customerName: booking.user?.name?.trim() || this.guestName(booking.guestUser) || "Customer",
-      car: booking.car,
+      car: {
+        id: booking.car.id,
+        make: booking.car.make,
+        model: booking.car.model,
+        year: booking.car.year,
+        registrationNumber: booking.car.registrationNumber,
+        image: booking.car.images?.[0]?.url ?? null,
+      },
       chauffeur: booking.chauffeur,
       canAssignChauffeur: this.canAssignChauffeur(booking),
     };
+  }
+
+  private toAmount(value: { toNumber(): number } | number | null | undefined): number {
+    if (typeof value === "number") {
+      return value;
+    }
+    return value ? value.toNumber() : 0;
   }
 
   private canAssignChauffeur(booking: FleetBooking): boolean {

@@ -70,12 +70,20 @@ describe("AuthController", () => {
           }),
         );
         expect(result.session).toBe(mockSession.session);
-        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123");
+        expect(mockGetUserRoles).toHaveBeenCalledWith("user-123", mockSession.session.id);
       });
 
       it("should throw AuthUnauthorizedException when no session exists", async () => {
         mockGetSession.mockResolvedValueOnce(null);
         const req = createMockRequest({ cookie: "session=invalid" });
+
+        await expect(controller.getSession(req)).rejects.toThrow(AuthUnauthorizedException);
+      });
+
+      it("should throw AuthUnauthorizedException when cached session user no longer exists", async () => {
+        mockGetSession.mockResolvedValueOnce(mockSession);
+        mockGetUserRoles.mockResolvedValueOnce(null);
+        const req = createMockRequest({ cookie: "session=stale" });
 
         await expect(controller.getSession(req)).rejects.toThrow(AuthUnauthorizedException);
       });

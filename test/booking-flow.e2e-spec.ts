@@ -72,6 +72,8 @@ describe("Booking Flow E2E", () => {
     const owner = await factory.createFleetOwner({
       isOwnerDriver: true,
       chauffeurApprovalStatus: "APPROVED",
+      fleetOwnerStatus: "APPROVED",
+      hasOnboarded: true,
     });
     const car = await factory.createCar(owner.id);
     return { carId: car.id, ownerId: owner.id };

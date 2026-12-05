@@ -31,6 +31,7 @@ import {
 } from "../verification/account-verification.dto";
 import { PhoneVerificationService } from "../verification/phone-verification.service";
 import { VerificationThrottlerGuard } from "../verification/verification-throttler.guard";
+import { BOOKING_CREATION_THROTTLE_LIMIT, BOOKING_CREATION_THROTTLE_TTL_MS } from "./booking.const";
 import {
   BookingRequestInProgressException,
   ExtensionRequestInProgressException,
@@ -152,7 +153,13 @@ export class BookingController {
    */
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  @UseGuards(OptionalSessionGuard)
+  @UseGuards(ClientIpThrottlerGuard, OptionalSessionGuard)
+  @Throttle({
+    default: {
+      limit: BOOKING_CREATION_THROTTLE_LIMIT,
+      ttl: BOOKING_CREATION_THROTTLE_TTL_MS,
+    },
+  })
   async createBooking(
     @ValidatedBookingBody() booking: CreateBookingInput,
     @CurrentUser() sessionUser: AuthSession["user"] | null,

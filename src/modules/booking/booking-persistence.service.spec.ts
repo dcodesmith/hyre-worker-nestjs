@@ -1,11 +1,21 @@
 import { ConfigService } from "@nestjs/config";
 import { Test, type TestingModule } from "@nestjs/testing";
-import { BookingStatus, PaymentStatus, type Prisma } from "@prisma/client";
+import {
+  BookingStatus,
+  CarApprovalStatus,
+  FleetOwnerStatus,
+  PaymentStatus,
+  type Prisma,
+} from "@prisma/client";
 import Decimal from "decimal.js";
 import { describe, expect, it, vi } from "vitest";
 import { createBookingFinancials, createCar } from "../../shared/helper.fixtures";
 import { DatabaseService } from "../database/database.service";
-import { BookingCreationFailedException, CarNotFoundException } from "./booking.error";
+import {
+  BookingCreationFailedException,
+  CarNotAvailableException,
+  CarNotFoundException,
+} from "./booking.error";
 import { BookingPersistenceService } from "./booking-persistence.service";
 import type { CreateBookingDto } from "./dto/create-booking.dto";
 
@@ -34,7 +44,7 @@ describe("BookingPersistenceService", () => {
     });
   });
 
-  it("returns car with pricing fields when car exists", async () => {
+  it("returns car with pricing fields when car and fleet owner are approved", async () => {
     const car = {
       id: "car-1",
       ownerId: "owner-123",
@@ -48,7 +58,16 @@ describe("BookingPersistenceService", () => {
       pricingIncludesFuel: false,
     };
     const databaseService = {
-      car: { findUnique: vi.fn().mockResolvedValue(car) },
+      car: {
+        findUnique: vi.fn().mockResolvedValue({
+          ...car,
+          approvalStatus: CarApprovalStatus.APPROVED,
+          owner: {
+            fleetOwnerStatus: FleetOwnerStatus.APPROVED,
+            hasOnboarded: true,
+          },
+        }),
+      },
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -66,6 +85,13 @@ describe("BookingPersistenceService", () => {
       select: {
         id: true,
         ownerId: true,
+        approvalStatus: true,
+        owner: {
+          select: {
+            fleetOwnerStatus: true,
+            hasOnboarded: true,
+          },
+        },
         serviceTier: true,
         vehicleType: true,
         dayRate: true,
@@ -76,6 +102,59 @@ describe("BookingPersistenceService", () => {
         pricingIncludesFuel: true,
       },
     });
+  });
+
+  it.each([
+    [
+      "unapproved car",
+      {
+        approvalStatus: CarApprovalStatus.PENDING,
+        owner: { fleetOwnerStatus: FleetOwnerStatus.APPROVED, hasOnboarded: true },
+      },
+    ],
+    [
+      "on-hold fleet owner",
+      {
+        approvalStatus: CarApprovalStatus.APPROVED,
+        owner: { fleetOwnerStatus: FleetOwnerStatus.ON_HOLD, hasOnboarded: true },
+      },
+    ],
+    [
+      "unonboarded fleet owner",
+      {
+        approvalStatus: CarApprovalStatus.APPROVED,
+        owner: { fleetOwnerStatus: FleetOwnerStatus.APPROVED, hasOnboarded: false },
+      },
+    ],
+  ])("throws CarNotAvailableException for %s", async (_label, overrides) => {
+    const databaseService = {
+      car: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: "car-1",
+          ownerId: "owner-123",
+          serviceTier: "STANDARD",
+          vehicleType: "SEDAN",
+          dayRate: 15000,
+          nightRate: 20000,
+          fullDayRate: 25000,
+          airportPickupRate: 30000,
+          fuelUpgradeRate: 5000,
+          pricingIncludesFuel: false,
+          ...overrides,
+        }),
+      },
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        BookingPersistenceService,
+        { provide: DatabaseService, useValue: databaseService },
+        { provide: ConfigService, useValue: { get: vi.fn().mockReturnValue("DNMM") } },
+      ],
+    }).compile();
+
+    const service = module.get<BookingPersistenceService>(BookingPersistenceService);
+    await expect(service.fetchCarWithPricing("car-1")).rejects.toThrow(CarNotAvailableException);
   });
 
   it("throws CarNotFoundException when car is missing", async () => {

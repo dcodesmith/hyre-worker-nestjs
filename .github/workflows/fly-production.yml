@@ -21,7 +21,7 @@ concurrency:
 
 env:
   PRODUCTION_APP: hyre-worker-nestjs-production
-  PRODUCTION_URL: https://hyre-worker-nestjs-production.fly.dev
+  PRODUCTION_URL: https://api.tripdly.com
 
 jobs:
   verify:
@@ -142,13 +142,22 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Generate Prisma client
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
+        run: pnpm run db:generate
+
       - name: Run unit tests
         run: pnpm test --run
 
       - name: Run type check
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
         run: pnpm type-check
 
       - name: Build application
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
         run: pnpm build
 
   deploy:

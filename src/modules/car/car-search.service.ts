@@ -35,6 +35,7 @@ import { CarRatingsEnrichmentService } from "./car-ratings.enrichment";
 import type {
   CarSearchQueryDto,
   CarSearchResponseDto,
+  CarSearchSort,
   MappedQueryFilters,
   PublicCarDetailDto,
   SearchFacetsDto,
@@ -90,6 +91,22 @@ export class CarSearchService {
     [BookingType.FULL_DAY]: "fullDayRate",
     [BookingType.AIRPORT_PICKUP]: "airportPickupRate",
   };
+
+  private buildOrderBy(
+    sort: CarSearchSort | undefined,
+    rateField: CarRateField,
+  ): Prisma.CarOrderByWithRelationInput[] {
+    switch (sort) {
+      case "PRICE_ASC":
+        return [{ [rateField]: { sort: "asc", nulls: "last" } }, { id: "asc" }];
+      case "PRICE_DESC":
+        return [{ [rateField]: { sort: "desc", nulls: "last" } }, { id: "asc" }];
+      case "NEWEST":
+        return [{ year: "desc" }, { createdAt: "desc" }, { id: "asc" }];
+      default:
+        return [{ updatedAt: "desc" }, { dayRate: "asc" }, { id: "asc" }];
+    }
+  }
 
   /** Base visibility: cars that are publicly listable regardless of user filters. */
   private buildBaseVisibilityWhere(fleetOwnersToExclude: string[]): Prisma.CarWhereInput {
@@ -527,7 +544,7 @@ export class CarSearchService {
             },
             owner: { select: { username: true, name: true } },
           },
-          orderBy: [{ updatedAt: "desc" }, { dayRate: "asc" }],
+          orderBy: this.buildOrderBy(query.sort, rateField),
           skip,
           take,
         }),

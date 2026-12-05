@@ -93,7 +93,7 @@ export class FlutterwaveService {
       narration: `Payout for booking ${bookingReference} - ${bookingId}`,
       currency: "NGN",
       reference: reference,
-      callback_url: `${this.config.webhookUrl}/api/payments/webhook/flutterwave`,
+      callback_url: this.getWebhookUrl("/api/payments/webhook/flutterwave"),
       debit_currency: "NGN",
     };
 
@@ -464,15 +464,12 @@ export class FlutterwaveService {
   }
 
   /**
-   * Get the webhook URL for callbacks
+   * Resolve an API path against the FLUTTERWAVE_WEBHOOK_URL origin.
+   * Any path already in the env value is ignored, so both a bare origin and a full
+   * webhook URL resolve to the same callback.
    */
-  getWebhookUrl(path: string = ""): string {
-    // Ensure path starts with '/' if not empty
-    let sanitizedPath = "";
-    if (path) {
-      sanitizedPath = path.startsWith("/") ? path : `/${path}`;
-    }
-    return `${this.config.webhookUrl}${sanitizedPath}`;
+  getWebhookUrl(path: string): string {
+    return new URL(`/${path.replace(/^\/+/, "")}`, this.config.webhookUrl).toString();
   }
 
   /**

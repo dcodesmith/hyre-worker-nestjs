@@ -38,9 +38,23 @@ export const verifyChauffeurDrivingSchema = z.object({
   driversLicenseNumber: driversLicenseNumberSchema,
 });
 
+export const CHAUFFEUR_LIST_STATUSES = ["ACTIVE", "INACTIVE", "INVITED", "EXPIRED"] as const;
+export type ChauffeurListStatus = (typeof CHAUFFEUR_LIST_STATUSES)[number];
+
+export const MAX_CHAUFFEUR_SEARCH_LENGTH = 100;
+
 export const listChauffeursQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
+  q: z
+    .string()
+    .trim()
+    .max(MAX_CHAUFFEUR_SEARCH_LENGTH)
+    .optional()
+    .transform((value) => (value && value.length > 0 ? value : undefined)),
+  status: z.enum(CHAUFFEUR_LIST_STATUSES).optional(),
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
 });
 
 export const updateChauffeurSchema = z.object({

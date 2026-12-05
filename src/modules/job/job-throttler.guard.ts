@@ -22,18 +22,7 @@ import { JOB_THROTTLE_CONFIG } from "./job-throttling.config";
  */
 @Injectable()
 export class JobThrottlerGuard extends ClientIpThrottlerGuard {
-  async onModuleInit(): Promise<void> {
-    await super.onModuleInit();
-
-    const manualTriggersThrottler = this.throttlers.find(
-      ({ name }) => name === JOB_THROTTLE_CONFIG.name,
-    );
-    if (!manualTriggersThrottler) {
-      throw new Error(`Missing throttler configuration: ${JOB_THROTTLE_CONFIG.name}`);
-    }
-
-    this.throttlers = [manualTriggersThrottler];
-  }
+  protected readonly throttlerName = JOB_THROTTLE_CONFIG.name;
 
   private toTtlSeconds(ttl: number | undefined): number {
     if (typeof ttl !== "number" || ttl <= 0) {

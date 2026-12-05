@@ -120,7 +120,15 @@ export class OptionalSessionGuard implements CanActivate {
     // NOTE: If this fails, we let the error propagate rather than silently
     // downgrading an authenticated user to guest mode (which would cause loss
     // of referral discounts and booking history visibility)
-    const roles = await this.authService.getUserRoles(session.user.id);
+    const roles = await this.authService.getUserRoles(session.user.id, session.session.id);
+
+    if (roles === null) {
+      throw new AuthUnauthorizedException(
+        AuthErrorCode.AUTH_INVALID_OR_EXPIRED_SESSION,
+        "Your session has expired or is invalid. Please log in again.",
+        "Session Expired Or Invalid",
+      );
+    }
 
     // Attach session with roles to request for use by @CurrentUser decorator
     const authSession: AuthSession = {

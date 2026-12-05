@@ -349,6 +349,7 @@ export interface BookingWindowedUpdateInput {
   bookingId: string;
   userId: string;
   currentStartDate: Date;
+  currentEndDate: Date;
   modificationCutoffAt: Date;
   newStartDate?: Date;
   newEndDate?: Date;
