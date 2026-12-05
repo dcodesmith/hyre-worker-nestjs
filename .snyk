@@ -5,14 +5,6 @@ ignore:
     - "*":
         reason: "Transitive via @nestjs/config with no upstream fix currently available; direct lodash usage is blocked by security:check-lodash guard."
         expires: 2026-07-01T00:00:00.000Z
-  SNYK-JS-NANOID-18506894:
-    - "better-auth > next > postcss > nanoid":
-        reason: "Transitive via better-auth > next > postcss; Snyk only lists a nanoid 5.x fix, which is ESM-only and unsafe to force onto postcss's nanoid@3 range. Exploit requires attacker-controlled negative size into nanoid/non-secure, which postcss does not do."
-        expires: 2026-11-02T00:00:00.000Z
-  SNYK-JS-NANOID-18506897:
-    - "better-auth > next > postcss > nanoid":
-        reason: "Transitive via better-auth > next > postcss; Snyk only lists a nanoid 5.x fix, which is ESM-only and unsafe to force onto postcss's nanoid@3 range. Exploit requires attacker-controlled negative size into nanoid/non-secure, which postcss does not do."
-        expires: 2026-11-02T00:00:00.000Z
   SNYK-JS-IOREDIS-19963957:
     - "*":
         reason: "Fix is ioredis 6 / bullmq 6 (RESP3 by default). Exploit needs a malicious Redis endpoint. Track the major upgrade separately."
@@ -29,5 +21,25 @@ ignore:
     - "*":
         reason: "No patched picomatch release. Transitive through vitest globs; application code does not compile attacker-supplied extglobs."
         expires: 2027-01-25T00:00:00.000Z
+  SNYK-JS-FFLATE-23401432:
+    - "*":
+        reason: "No patched fflate release. Only reachable through better-auth's bundled Vitest UI, not a production request path."
+        expires: 2027-03-05T00:00:00.000Z
+  SNYK-JS-TINYPOOL-23049706:
+    - "*":
+        reason: "Fix is tinypool 2.x. Vitest 3, bundled by better-auth, requires tinypool 1.x. The pool is not constructed from request input."
+        expires: 2027-03-05T00:00:00.000Z
+  SNYK-JS-TINYPOOL-23049738:
+    - "*":
+        reason: "Fix is tinypool 2.x. Vitest 3, bundled by better-auth, requires tinypool 1.x. The pool is not constructed from request input."
+        expires: 2027-03-05T00:00:00.000Z
+  SNYK-JS-DOMUTILS-23745867:
+    - "*":
+        reason: "Fix is domutils 4, which htmlparser2 10 (react-email html-to-text) does not accept. Forcing it breaks email HTML parsing."
+        expires: 2027-03-05T00:00:00.000Z
+  SNYK-JS-DOMUTILS-23745872:
+    - "*":
+        reason: "Fix is domutils 4, which htmlparser2 10 (react-email html-to-text) does not accept. Forcing it breaks email HTML parsing."
+        expires: 2027-03-05T00:00:00.000Z
 
 patch: {}
