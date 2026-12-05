@@ -178,14 +178,18 @@ describe("deployment environment configuration", () => {
     expect(workflow).toContain('"repos/$GITHUB_REPOSITORY/releases"');
     expect(workflow).toContain("The first stable production release must be v1.0.0.");
     expect(workflow).not.toContain("git tag --list");
-    expect(workflow).toContain("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7");
-    expect(workflow).toContain(
-      "pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0",
-    );
-    expect(workflow).toContain("actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7");
-    expect(workflow).toContain(
-      "superfly/flyctl-actions/setup-flyctl@dfdfedc86b296f5e5384f755a18bf400409a15d0 # v1.4",
-    );
+    const usesLines = workflow
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => /^(?:-\s+)?uses:\s+/.test(line));
+    expect(usesLines.length).toBeGreaterThanOrEqual(4);
+    for (const line of usesLines) {
+      expect(line).toMatch(/uses:\s+[^@\s]+@[0-9a-f]{40}(?:\s+#.*)?$/);
+    }
+    expect(workflow).toMatch(/uses:\s+actions\/checkout@[0-9a-f]{40}\b/);
+    expect(workflow).toMatch(/uses:\s+pnpm\/action-setup@[0-9a-f]{40}\b/);
+    expect(workflow).toMatch(/uses:\s+actions\/setup-node@[0-9a-f]{40}\b/);
+    expect(workflow).toMatch(/uses:\s+superfly\/flyctl-actions\/setup-flyctl@[0-9a-f]{40}\b/);
     expect(workflow).toContain("needs: [verify, deploy]");
     expect(workflow).toContain('gh release create "$RELEASE_VERSION"');
     expect(workflow.indexOf("Verify production health")).toBeLessThan(
