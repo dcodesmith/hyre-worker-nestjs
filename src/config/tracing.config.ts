@@ -10,6 +10,46 @@ export const TRACE_LOG_KEYS = {
   traceFlags: "trace_flags",
 } as const;
 
+export const REQUEST_ID_HEADER = "x-request-id";
+export const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const K6_REQUEST_ID_PATTERN =
+  /^k6-(api|web)-([A-Za-z0-9._:]{1,64})-(?:setup(?:-\d+)?|\d+-\d+(?:-\d+)?)$/;
+
+export function normalizeRequestId(rawHeader: string | string[] | undefined): string | undefined {
+  const value = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  if (!value) {
+    return undefined;
+  }
+
+  const trimmed = value.trim();
+  return REQUEST_ID_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
+export function extractRequestTraceAttributes(
+  rawHeader: string | string[] | undefined,
+  includeLoadtestAttributes = true,
+): Record<string, string> {
+  const requestId = normalizeRequestId(rawHeader);
+  if (!requestId) {
+    return {};
+  }
+
+  const attributes: Record<string, string> = {
+    "http.request.id": requestId,
+  };
+
+  if (includeLoadtestAttributes) {
+    const k6Match = K6_REQUEST_ID_PATTERN.exec(requestId);
+    if (k6Match) {
+      attributes["loadtest.tool"] = "k6";
+      attributes["loadtest.surface"] = k6Match[1];
+      attributes["loadtest.run_id"] = k6Match[2];
+    }
+  }
+
+  return attributes;
+}
+
 export type OtlpSignal = "logs" | "metrics" | "traces";
 
 export function resolveOtlpHttpEndpoint(

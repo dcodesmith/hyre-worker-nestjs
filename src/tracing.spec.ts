@@ -1,3 +1,6 @@
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
+import { trace } from "@opentelemetry/api";
 import type { InstrumentationConfigMap } from "@opentelemetry/auto-instrumentations-node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -191,6 +194,80 @@ describe("tracing bootstrap", () => {
     expect(statement).not.toContain("user@example.com");
     expect(statement).not.toContain("secret-payload");
     expect(statement).not.toContain("bull:notifications");
+  });
+
+  it("extracts validated request IDs and k6 run tags onto incoming HTTP spans", async () => {
+    vi.stubEnv("APP_ENV", "development");
+    await loadTracing();
+
+    const httpConfig =
+      mockGetNodeAutoInstrumentations.mock.calls[0]?.[0]?.["@opentelemetry/instrumentation-http"];
+    const startIncomingSpanHook = httpConfig?.startIncomingSpanHook;
+    const applyCustomAttributesOnSpan = httpConfig?.applyCustomAttributesOnSpan;
+
+    expect(typeof startIncomingSpanHook).toBe("function");
+    expect(typeof applyCustomAttributesOnSpan).toBe("function");
+    if (
+      typeof startIncomingSpanHook !== "function" ||
+      typeof applyCustomAttributesOnSpan !== "function"
+    ) {
+      throw new Error("expected http span hooks");
+    }
+
+    const incomingWithHeader = (value: string) =>
+      Object.assign(new IncomingMessage(new Socket()), {
+        headers: { "x-request-id": value },
+      });
+
+    expect(
+      startIncomingSpanHook(incomingWithHeader("k6-web-load_20261205T130000Z_ab12-4-2-3")),
+    ).toEqual({
+      "http.request.id": "k6-web-load_20261205T130000Z_ab12-4-2-3",
+      "loadtest.tool": "k6",
+      "loadtest.surface": "web",
+      "loadtest.run_id": "load_20261205T130000Z_ab12",
+    });
+
+    expect(startIncomingSpanHook(incomingWithHeader("k6-api-smoke_run1-setup-1"))).toEqual({
+      "http.request.id": "k6-api-smoke_run1-setup-1",
+      "loadtest.tool": "k6",
+      "loadtest.surface": "api",
+      "loadtest.run_id": "smoke_run1",
+    });
+
+    expect(startIncomingSpanHook(incomingWithHeader("req-regular-123"))).toEqual({
+      "http.request.id": "req-regular-123",
+    });
+
+    expect(startIncomingSpanHook(incomingWithHeader("unsafe header with spaces"))).toEqual({});
+
+    // Middleware-generated request IDs are attached directly to the HTTP server span on finish.
+    const generatedReq = incomingWithHeader("018f47a2-7b3c-7d4e-8f90-1234567890ae");
+    const serverSpan = trace.getTracer("test").startSpan("http.server");
+    const setAttributes = vi.spyOn(serverSpan, "setAttributes");
+    applyCustomAttributesOnSpan(serverSpan, generatedReq, new ServerResponse(generatedReq));
+    expect(setAttributes).toHaveBeenCalledWith({
+      "http.request.id": "018f47a2-7b3c-7d4e-8f90-1234567890ae",
+    });
+  });
+
+  it("does not tag loadtest.* span attributes in production", async () => {
+    vi.stubEnv("APP_ENV", "production");
+    await loadTracing();
+
+    const startIncomingSpanHook =
+      mockGetNodeAutoInstrumentations.mock.calls[0]?.[0]?.["@opentelemetry/instrumentation-http"]
+        ?.startIncomingSpanHook;
+    if (typeof startIncomingSpanHook !== "function") {
+      throw new Error("expected http startIncomingSpanHook");
+    }
+
+    const req = Object.assign(new IncomingMessage(new Socket()), {
+      headers: { "x-request-id": "k6-api-spoofed-1-0-1" },
+    });
+    expect(startIncomingSpanHook(req)).toEqual({
+      "http.request.id": "k6-api-spoofed-1-0-1",
+    });
   });
 
   it("does not start the SDK when only a logs endpoint is set", async () => {

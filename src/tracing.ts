@@ -1,3 +1,4 @@
+import { IncomingMessage } from "node:http";
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
@@ -9,7 +10,13 @@ import {
   ATTR_SERVICE_NAME,
   ATTR_SERVICE_VERSION,
 } from "@opentelemetry/semantic-conventions";
-import { parseOtlpHeaders, resolveOtlpHttpEndpoint, TRACE_LOG_KEYS } from "./config/tracing.config";
+import {
+  extractRequestTraceAttributes,
+  parseOtlpHeaders,
+  REQUEST_ID_HEADER,
+  resolveOtlpHttpEndpoint,
+  TRACE_LOG_KEYS,
+} from "./config/tracing.config";
 
 const otlpBaseEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
 const otlpTracesEndpoint = resolveOtlpHttpEndpoint(
@@ -29,6 +36,7 @@ if (!telemetryEnabled) {
 }
 
 const otlpHeaders = parseOtlpHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS);
+const includeLoadtestTraceAttributes = process.env.APP_ENV !== "production";
 
 const sdk = new NodeSDK({
   resource: resourceFromAttributes({
@@ -69,6 +77,23 @@ const sdk = new NodeSDK({
       },
       "@opentelemetry/instrumentation-openai": {
         enabled: false,
+      },
+      "@opentelemetry/instrumentation-http": {
+        startIncomingSpanHook: (request) =>
+          extractRequestTraceAttributes(
+            request.headers[REQUEST_ID_HEADER],
+            includeLoadtestTraceAttributes,
+          ),
+        applyCustomAttributesOnSpan: (span, request) => {
+          if (request instanceof IncomingMessage) {
+            span.setAttributes(
+              extractRequestTraceAttributes(
+                request.headers[REQUEST_ID_HEADER],
+                includeLoadtestTraceAttributes,
+              ),
+            );
+          }
+        },
       },
       "@opentelemetry/instrumentation-ioredis": {
         dbStatementSerializer: (commandName) => commandName,

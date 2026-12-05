@@ -704,3 +704,38 @@ describe("envSchema DOCUMENT_PROXY_ALLOWED_ORIGINS", () => {
     ]);
   });
 });
+
+describe("envSchema SLOW_QUERY_THRESHOLD_MS", () => {
+  it("treats blank or omitted SLOW_QUERY_THRESHOLD_MS as undefined", () => {
+    const omitted = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+    });
+    expect(omitted.SLOW_QUERY_THRESHOLD_MS).toBeUndefined();
+
+    const blank = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      SLOW_QUERY_THRESHOLD_MS: "",
+    });
+    expect(blank.SLOW_QUERY_THRESHOLD_MS).toBeUndefined();
+  });
+
+  it("coerces valid positive thresholds and rejects invalid values", () => {
+    const valid = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      SLOW_QUERY_THRESHOLD_MS: "250",
+    });
+    expect(valid.SLOW_QUERY_THRESHOLD_MS).toBe(250);
+
+    for (const bad of ["0", "-50", "abc", "70000"]) {
+      const result = envSchema.safeParse({
+        ...productionEnv,
+        OPERATIONS_EMAIL: "ops@example.com",
+        SLOW_QUERY_THRESHOLD_MS: bad,
+      });
+      expect(result.success).toBe(false);
+    }
+  });
+});
