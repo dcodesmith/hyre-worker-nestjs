@@ -13,6 +13,8 @@
     "start:dev:typecheck": "nest start --watch --type-check",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
+    "load:k6": "k6 run scripts/k6-load.js",
+    "smoke:k6": "PROFILE=smoke k6 run scripts/k6-load.js",
     "test": "vitest",
     "test:watch": "vitest --watch",
     "test:coverage": "vitest --coverage",
