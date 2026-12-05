@@ -4,6 +4,8 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
 
+const DEFAULT_SLOW_QUERY_THRESHOLD_MS = 500;
+
 /** Prisma throws P2025 when an update's where clause matches no record. */
 export function isRecordNotFoundError(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025";
@@ -69,7 +71,11 @@ export async function lockExtensionRow(
   return rows.length > 0;
 }
 
-function resolvePrismaLog(isTest: boolean, isDevelopment: boolean): Prisma.LogDefinition[] {
+function resolvePrismaLog(
+  isTest: boolean,
+  isDevelopment: boolean,
+  enableSlowQueryLogging: boolean,
+): Prisma.LogDefinition[] {
   if (isTest) {
     return [];
   }
@@ -77,6 +83,13 @@ function resolvePrismaLog(isTest: boolean, isDevelopment: boolean): Prisma.LogDe
     return [
       { level: "query", emit: "event" },
       { level: "info", emit: "stdout" },
+      { level: "warn", emit: "stdout" },
+      { level: "error", emit: "stdout" },
+    ];
+  }
+  if (enableSlowQueryLogging) {
+    return [
+      { level: "query", emit: "event" },
       { level: "warn", emit: "stdout" },
       { level: "error", emit: "stdout" },
     ];
@@ -89,40 +102,51 @@ function resolvePrismaLog(isTest: boolean, isDevelopment: boolean): Prisma.LogDe
 
 @Injectable()
 export class DatabaseService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
-  private readonly isDevelopment: boolean;
+  private readonly slowQueryThresholdMs: number | undefined;
 
   constructor(
-    private readonly configService: ConfigService,
+    configService: ConfigService,
     private readonly logger: PinoLogger,
   ) {
     const databaseUrl = configService.get<string>("DATABASE_URL");
     const nodeEnv = configService.get<string>("NODE_ENV");
     const isDevelopment = nodeEnv === "development";
     const isTest = nodeEnv === "test";
+    const appEnv =
+      configService.get<string>("APP_ENV") ?? (isDevelopment ? "development" : "production");
+    // ConfigService falls back to process.env when a validated key is undefined,
+    // so a blank SLOW_QUERY_THRESHOLD_MS="" env var arrives here as "".
+    const rawThreshold = configService.get<unknown>("SLOW_QUERY_THRESHOLD_MS");
+    const configuredThreshold =
+      typeof rawThreshold === "number" && Number.isFinite(rawThreshold) ? rawThreshold : undefined;
+    const enableSlowQueryLogging =
+      !isTest && (appEnv !== "production" || configuredThreshold !== undefined);
     const adapter = new PrismaPg({ connectionString: databaseUrl });
 
     super({
       adapter,
       // Expected constraint failures are asserted in e2e tests; Prisma's stdout
       // error logger would otherwise spam the suite before those catches run.
-      log: resolvePrismaLog(isTest, isDevelopment),
+      log: resolvePrismaLog(isTest, isDevelopment, enableSlowQueryLogging),
     });
 
-    this.isDevelopment = isDevelopment;
+    this.slowQueryThresholdMs = enableSlowQueryLogging
+      ? (configuredThreshold ?? DEFAULT_SLOW_QUERY_THRESHOLD_MS)
+      : undefined;
     this.logger.setContext(DatabaseService.name);
     this.setupSlowQueryLogging();
   }
 
   private setupSlowQueryLogging(): void {
-    if (!this.isDevelopment) return;
-
-    const slowQueryThresholdMs = this.configService.get<number>("SLOW_QUERY_THRESHOLD_MS", 1000);
+    const thresholdMs = this.slowQueryThresholdMs;
+    if (thresholdMs === undefined) return;
 
     this.$on("query", (event: Prisma.QueryEvent) => {
-      if (event.duration > slowQueryThresholdMs) {
+      if (event.duration > thresholdMs) {
         this.logger.warn(
           {
             durationMs: event.duration,
+            thresholdMs,
             query: event.query,
             paramsLength: event.params?.length ?? 0,
           },

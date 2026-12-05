@@ -183,6 +183,10 @@ export const envSchema = z
     OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: optionalOtlpHttpUrl,
     OTEL_EXPORTER_OTLP_HEADERS: optionalNonEmptyString,
     OTEL_SERVICE_NAME: optionalNonEmptyString,
+    SLOW_QUERY_THRESHOLD_MS: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.coerce.number().int().positive().max(60_000).optional(),
+    ),
     SENTRY_DSN: optionalSentryDsn,
     GRAFANA_TRACES_BASE_URL: optionalUrl(/^https$/, "GRAFANA_TRACES_BASE_URL must use https://"),
     PORT: z.coerce.number().default(3000),
