@@ -164,6 +164,11 @@ export function setup() {
     {},
     "categories_setup",
   );
+  if (categories.status !== 200 || !Array.isArray(readJson(categories, "allCars"))) {
+    throw new Error(
+      `API categories setup check failed with status ${categories.status} or malformed payload`,
+    );
+  }
   const cars = extractCars(categories);
   if (cars.length === 0) {
     console.warn("SKIP car detail and pricing preview: categories returned no fixture cars");
