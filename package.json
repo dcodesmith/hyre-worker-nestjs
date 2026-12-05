@@ -14,6 +14,7 @@
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
     "load:k6": "k6 run scripts/k6-load.js",
+    "load:k6:otel": "PROFILE=${PROFILE:-load} K6_OTEL_EXPORTER_PROTOCOL=${K6_OTEL_EXPORTER_PROTOCOL:-http/protobuf} K6_OTEL_SERVICE_NAME=${K6_OTEL_SERVICE_NAME:-k6-hyre-api} k6 run --out opentelemetry scripts/k6-load.js",
     "smoke:k6": "PROFILE=smoke k6 run scripts/k6-load.js",
     "test": "vitest",
     "test:watch": "vitest --watch",

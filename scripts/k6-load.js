@@ -1,10 +1,28 @@
+/**
+ * Read-only k6 load suite for the API.
+ *
+ * Push k6 metrics to Grafana Cloud OTLP alongside API/DB metrics:
+ *   K6_OTEL_HTTP_EXPORTER_ENDPOINT=<otlp-gateway-host> \
+ *   K6_OTEL_HTTP_EXPORTER_URL_PATH=/otlp/v1/metrics \
+ *   K6_OTEL_HEADERS="Authorization=Basic <base64-instance-id:token>" \
+ *   pnpm run load:k6:otel
+ *
+ * Optional correlation controls:
+ *   RUN_ID=<id>          Shared run identifier attached to x-request-id and Tempo span tags
+ *   SLOW_TRACE_MS=600    Log slow request trace IDs above this latency (ms)
+ */
+
 import { check, sleep } from "k6";
+import crypto from "k6/crypto";
 import http from "k6/http";
 import { Counter } from "k6/metrics";
 
 const fixtureSkips = new Counter("fixture_skips");
+const slowRequests = new Counter("slow_requests");
 
 const DEFAULT_API_BASE_URL = "https://hyre-worker-nestjs.fly.dev";
+const DEFAULT_SLOW_TRACE_MS = 600;
+const MAX_TRACE_LOGS_PER_VU = 20;
 
 const BLOCKED_HOSTS = new Set([
   "tripdly.com",
@@ -91,13 +109,29 @@ const API_ORIGIN = resolveApiOrigin(__ENV.API_BASE_URL ?? DEFAULT_API_BASE_URL);
 const EXPECTED_API_COMMIT = optionalSha("EXPECTED_API_COMMIT");
 const EXPECTED_API_VERSION = optionalValue("EXPECTED_API_VERSION");
 const EXPECTED_API_ENV = optionalValue("EXPECTED_API_ENV");
+const SLOW_TRACE_MS = resolvePositiveNumber(__ENV.SLOW_TRACE_MS, DEFAULT_SLOW_TRACE_MS);
+
+let vuTraceLogsEmitted = 0;
 
 export const options = PROFILES[PROFILE];
 
 export function setup() {
-  const headers = baseHeaders("k6-api-setup");
+  const runId = resolveRunId(__ENV.RUN_ID);
+  const ctx = createRequestContext(runId, "setup");
 
-  const identity = safeRequest("GET", "/", null, headers, "deployment_identity");
+  console.info(
+    JSON.stringify({
+      event: "k6.run_start",
+      surface: "api",
+      profile: PROFILE,
+      run_id: runId,
+      target: API_ORIGIN,
+      slow_trace_ms: SLOW_TRACE_MS,
+      tempo_query: `{ span.loadtest.run_id = "${runId}" }`,
+    }),
+  );
+
+  const identity = safeRequest(ctx, "GET", "/", null, {}, "deployment_identity");
   if (identity.status !== 200) {
     throw new Error(`API identity failed with status ${identity.status}`);
   }
@@ -117,16 +151,17 @@ export function setup() {
     );
   }
 
-  const health = safeRequest("GET", "/health", null, headers, "health");
+  const health = safeRequest(ctx, "GET", "/health", null, {}, "health");
   if (health.status !== 200 || readJson(health, "status") !== "ok") {
     throw new Error(`API health check failed with status ${health.status}`);
   }
 
   const categories = safeRequest(
+    ctx,
     "GET",
     "/api/cars/categories?limit=20",
     null,
-    headers,
+    {},
     "categories_setup",
   );
   const cars = extractCars(categories);
@@ -134,27 +169,29 @@ export function setup() {
     console.warn("SKIP car detail and pricing preview: categories returned no fixture cars");
   }
 
-  return { cars };
+  return { cars, runId };
 }
 
 export default function (data) {
-  const headers = baseHeaders(`k6-api-${PROFILE}-${Date.now()}-${__VU}-${__ITER}`);
+  const runId = data?.runId ?? resolveRunId(__ENV.RUN_ID);
+  const ctx = createRequestContext(runId, `${__VU}-${__ITER}`);
   const cars = data?.cars ?? [];
 
   if (PROFILE === "smoke") {
-    runSmokeIteration(headers, cars);
+    runSmokeIteration(ctx, cars);
     return;
   }
 
-  runLoadIteration(headers, cars);
+  runLoadIteration(ctx, cars);
 }
 
-function runSmokeIteration(headers, cars) {
+function runSmokeIteration(ctx, cars) {
   const categories = safeRequest(
+    ctx,
     "GET",
     "/api/cars/categories?limit=20",
     null,
-    headers,
+    {},
     "categories",
   );
   check(categories, {
@@ -162,12 +199,12 @@ function runSmokeIteration(headers, cars) {
       response.status === 200 && Array.isArray(readJson(response, "allCars")),
   });
 
-  const search = safeRequest("GET", SEARCH_QUERIES[0], null, headers, "cars_search");
+  const search = safeRequest(ctx, "GET", SEARCH_QUERIES[0], null, {}, "cars_search");
   check(search, {
     "car search succeeds": (response) => response.status === 200,
   });
 
-  const rates = safeRequest("GET", "/api/rates", null, headers, "rates");
+  const rates = safeRequest(ctx, "GET", "/api/rates", null, {}, "rates");
   check(rates, {
     "rates are readable": (response) =>
       response.status === 200 &&
@@ -181,7 +218,7 @@ function runSmokeIteration(headers, cars) {
     return;
   }
 
-  const carById = safeRequest("GET", `/api/cars/${car.id}`, null, headers, "car_detail");
+  const carById = safeRequest(ctx, "GET", `/api/cars/${car.id}`, null, {}, "car_detail");
   check(carById, {
     "car detail succeeds": (response) =>
       response.status === 200 && readJson(response, "id") === car.id,
@@ -189,10 +226,11 @@ function runSmokeIteration(headers, cars) {
 
   if (car.publicRef) {
     const carByRef = safeRequest(
+      ctx,
       "GET",
       `/api/cars/by-ref/${car.publicRef}`,
       null,
-      headers,
+      {},
       "car_detail_by_ref",
     );
     check(carByRef, {
@@ -202,10 +240,11 @@ function runSmokeIteration(headers, cars) {
   }
 
   const pricingPreview = safeRequest(
+    ctx,
     "POST",
     "/api/bookings/pricing-preview",
     JSON.stringify(pricingPreviewBody(car.id)),
-    { ...headers, "Content-Type": "application/json" },
+    { "Content-Type": "application/json" },
     "pricing_preview",
   );
   check(pricingPreview, {
@@ -214,12 +253,13 @@ function runSmokeIteration(headers, cars) {
   });
 }
 
-function runLoadIteration(headers, cars) {
+function runLoadIteration(ctx, cars) {
   const categories = safeRequest(
+    ctx,
     "GET",
     "/api/cars/categories?limit=20",
     null,
-    headers,
+    {},
     "categories",
   );
   check(categories, {
@@ -229,14 +269,14 @@ function runLoadIteration(headers, cars) {
   thinkTime();
 
   const searchPath = pickRandom(SEARCH_QUERIES);
-  const search = safeRequest("GET", searchPath, null, headers, "cars_search");
+  const search = safeRequest(ctx, "GET", searchPath, null, {}, "cars_search");
   check(search, {
     "car search succeeds": (response) => response.status === 200,
   });
   thinkTime();
 
   if (Math.random() < 0.25) {
-    const rates = safeRequest("GET", "/api/rates", null, headers, "rates");
+    const rates = safeRequest(ctx, "GET", "/api/rates", null, {}, "rates");
     check(rates, {
       "rates are readable": (response) =>
         response.status === 200 && Number.isFinite(readJson(response, "vatRatePercent")),
@@ -250,7 +290,7 @@ function runLoadIteration(headers, cars) {
   }
 
   const detailPath = car.publicRef ? `/api/cars/by-ref/${car.publicRef}` : `/api/cars/${car.id}`;
-  const carDetail = safeRequest("GET", detailPath, null, headers, "car_detail");
+  const carDetail = safeRequest(ctx, "GET", detailPath, null, {}, "car_detail");
   check(carDetail, {
     "car detail succeeds": (response) =>
       response.status === 200 && readJson(response, "id") === car.id,
@@ -259,10 +299,11 @@ function runLoadIteration(headers, cars) {
 
   if (Math.random() < 0.5) {
     const pricingPreview = safeRequest(
+      ctx,
       "POST",
       "/api/bookings/pricing-preview",
       JSON.stringify(pricingPreviewBody(car.id)),
-      { ...headers, "Content-Type": "application/json" },
+      { "Content-Type": "application/json" },
       "pricing_preview",
     );
     check(pricingPreview, {
@@ -273,27 +314,80 @@ function runLoadIteration(headers, cars) {
   }
 }
 
-function baseHeaders(requestId) {
+function createRequestContext(runId, scope) {
+  let seq = 0;
+  return {
+    runId,
+    nextTrace() {
+      seq += 1;
+      const traceId = randomNonZeroHex(16);
+      const spanId = randomNonZeroHex(8);
+      return {
+        requestId: `k6-api-${runId}-${scope}-${seq}`,
+        traceId,
+        traceparent: `00-${traceId}-${spanId}-01`,
+      };
+    },
+  };
+}
+
+function baseHeaders(trace, extraHeaders) {
   return {
     Accept: "application/json",
     Origin: API_ORIGIN,
     "X-Client-Type": "mobile",
-    "x-request-id": requestId,
+    "x-request-id": trace.requestId,
+    traceparent: trace.traceparent,
+    ...extraHeaders,
   };
 }
 
-function safeRequest(method, path, body, headers, name) {
+function safeRequest(ctx, method, path, body, extraHeaders, name) {
   assertAllowed(method, path);
+  const trace = ctx.nextTrace();
   const params = {
-    headers,
+    headers: baseHeaders(trace, extraHeaders),
     redirects: 0,
     tags: { endpoint: name, surface: "api" },
     timeout: "15s",
   };
 
-  return method === "POST"
-    ? http.post(`${API_ORIGIN}${path}`, body, params)
-    : http.get(`${API_ORIGIN}${path}`, params);
+  const response =
+    method === "POST"
+      ? http.post(`${API_ORIGIN}${path}`, body, params)
+      : http.get(`${API_ORIGIN}${path}`, params);
+
+  recordTraceSample(ctx.runId, name, trace, response);
+  return response;
+}
+
+function recordTraceSample(runId, endpoint, trace, response) {
+  const durationMs = response.timings?.duration ?? 0;
+  const isError = response.status < 200 || response.status >= 300;
+  const isSlow = durationMs >= SLOW_TRACE_MS;
+
+  if (isSlow) {
+    slowRequests.add(1, { endpoint, surface: "api" });
+  }
+
+  if ((!isError && !isSlow) || vuTraceLogsEmitted >= MAX_TRACE_LOGS_PER_VU) {
+    return;
+  }
+
+  vuTraceLogsEmitted += 1;
+  console.warn(
+    JSON.stringify({
+      event: "k6.trace_sample",
+      surface: "api",
+      reason: isError ? "error" : "slow",
+      run_id: runId,
+      endpoint,
+      status: response.status,
+      duration_ms: Math.round(durationMs),
+      request_id: trace.requestId,
+      trace_id: trace.traceId,
+    }),
+  );
 }
 
 function assertAllowed(method, path) {
@@ -328,6 +422,48 @@ function resolveProfile(rawProfile) {
     );
   }
   return name;
+}
+
+function resolveRunId(rawRunId) {
+  const trimmed = rawRunId?.trim();
+  if (trimmed) {
+    const normalized = trimmed.replaceAll("-", "_");
+    if (!/^[A-Za-z0-9._:]{1,64}$/.test(normalized)) {
+      throw new Error("RUN_ID must use 1-64 alphanumeric, dot, underscore, or colon characters");
+    }
+    return normalized;
+  }
+
+  const compactUtc = new Date()
+    .toISOString()
+    .replaceAll("-", "")
+    .replaceAll(":", "")
+    .replace(/\.\d{3}Z$/, "Z");
+  return `${PROFILE}_${compactUtc}_${randomNonZeroHex(3)}`;
+}
+
+function resolvePositiveNumber(rawValue, fallback) {
+  if (!rawValue || !rawValue.trim()) {
+    return fallback;
+  }
+  const parsed = Number(rawValue);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`Expected a positive number, received "${rawValue}"`);
+  }
+  return parsed;
+}
+
+function randomNonZeroHex(byteLength) {
+  const bytes = new Uint8Array(crypto.randomBytes(byteLength));
+  let allZero = true;
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    if (bytes[i] !== 0) {
+      allZero = false;
+    }
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return allZero ? `${hex.slice(0, -1)}1` : hex;
 }
 
 function resolveApiOrigin(rawValue) {
