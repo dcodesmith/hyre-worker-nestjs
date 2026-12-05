@@ -86,6 +86,7 @@ const PROFILES = {
       { duration: "30s", target: 0 },
     ],
     thresholds: {
+      checks: ["rate>0.95"],
       http_req_failed: ["rate<0.05"],
       http_req_duration: ["p(95)<1500"],
     },
@@ -140,10 +141,12 @@ export function setup() {
       `Expected API environment ${EXPECTED_API_ENV}, received ${readJson(identity, "environment")}`,
     );
   }
-  if (EXPECTED_API_COMMIT && readJson(identity, "deployment.commit") !== EXPECTED_API_COMMIT) {
-    throw new Error(
-      `Expected API commit ${EXPECTED_API_COMMIT}, received ${readJson(identity, "deployment.commit")}`,
-    );
+  const actualCommit = readJson(identity, "deployment.commit");
+  if (
+    EXPECTED_API_COMMIT &&
+    (typeof actualCommit !== "string" || actualCommit.toLowerCase() !== EXPECTED_API_COMMIT)
+  ) {
+    throw new Error(`Expected API commit ${EXPECTED_API_COMMIT}, received ${actualCommit}`);
   }
   if (EXPECTED_API_VERSION && readJson(identity, "deployment.version") !== EXPECTED_API_VERSION) {
     throw new Error(
@@ -511,7 +514,7 @@ function optionalSha(name) {
   if (!/^[0-9a-f]{40}$/i.test(value)) {
     throw new Error(`${name} must be a full 40-char git SHA`);
   }
-  return value;
+  return value.toLowerCase();
 }
 
 function readJson(response, selector) {
