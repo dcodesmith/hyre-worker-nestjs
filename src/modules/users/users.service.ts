@@ -228,6 +228,10 @@ export class UsersService {
         select: staffListSelect,
       });
 
+      if (!active) {
+        await tx.session.deleteMany({ where: { userId } });
+      }
+
       return toStaffListItem(updated);
     });
   }

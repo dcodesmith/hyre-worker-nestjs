@@ -1,6 +1,12 @@
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { type Booking, ChauffeurApprovalStatus, Prisma } from "@prisma/client";
+import {
+  type Booking,
+  BookingStatus,
+  ChauffeurApprovalStatus,
+  PaymentStatus,
+  Prisma,
+} from "@prisma/client";
 import { subMinutes } from "date-fns";
 import { formatInTimeZone } from "date-fns-tz";
 import Decimal from "decimal.js";
@@ -24,6 +30,7 @@ import {
   AIRPORT_PICKUP_BUFFER_MINUTES,
   BOOKING_IDEMPOTENCY_RETRY_AFTER_SECONDS,
   BOOKING_PAYMENT_SESSION_DURATION_MS,
+  MAX_ACTIVE_PENDING_BOOKING_HOLDS,
 } from "./booking.const";
 import {
   BookingCreationFailedException,
@@ -35,6 +42,7 @@ import {
   BookingValidationException,
   CarNotAvailableException,
   PaymentIntentFailedException,
+  TooManyPendingBookingsException,
 } from "./booking.error";
 import type {
   BookingCreationContext,
@@ -295,6 +303,7 @@ export class BookingCreationService {
 
     return {
       ...booking,
+      ...(isGuestBooking(booking) ? { guestEmail: booking.guestEmail.trim().toLowerCase() } : {}),
       startDate: normalizedWindow.startDate,
       endDate: normalizedWindow.endDate,
       addonIds: [...booking.addonIds].sort(),
@@ -485,6 +494,73 @@ export class BookingCreationService {
     };
   }
 
+  private resolveActivePendingHoldScope(
+    userId: string | null,
+    guestUser: { email: string; phoneNumber: string | null } | null,
+  ): { lockKey: string; ownerFilter: Prisma.BookingWhereInput } | null {
+    if (userId) {
+      return {
+        lockKey: `user:${userId}`,
+        ownerFilter: { userId },
+      };
+    }
+    if (guestUser?.phoneNumber) {
+      return {
+        lockKey: `guest-phone:${guestUser.phoneNumber}`,
+        ownerFilter: {
+          userId: null,
+          guestUser: { path: ["phoneNumber"], equals: guestUser.phoneNumber },
+        },
+      };
+    }
+    if (guestUser?.email) {
+      return {
+        lockKey: `guest-email:${guestUser.email}`,
+        ownerFilter: {
+          userId: null,
+          guestUser: { path: ["email"], equals: guestUser.email },
+        },
+      };
+    }
+    return null;
+  }
+
+  private async acquireBookingHoldCapLock(
+    tx: Prisma.TransactionClient,
+    lockKey: string,
+  ): Promise<void> {
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(
+        hashtext('__hyre_booking_hold_cap__'::text),
+        hashtext(${lockKey}::text)
+      )
+    `;
+  }
+
+  private async assertWithinActivePendingHoldLimit(
+    tx: Prisma.TransactionClient,
+    scope: { lockKey: string; ownerFilter: Prisma.BookingWhereInput } | null,
+  ): Promise<void> {
+    if (!scope) {
+      return;
+    }
+
+    const now = new Date();
+    const activePendingCount = await tx.booking.count({
+      where: {
+        status: BookingStatus.PENDING,
+        paymentStatus: PaymentStatus.UNPAID,
+        deletedAt: null,
+        OR: [{ paymentSessionExpiresAt: null }, { paymentSessionExpiresAt: { gt: now } }],
+        ...scope.ownerFilter,
+      },
+    });
+
+    if (activePendingCount >= MAX_ACTIVE_PENDING_BOOKING_HOLDS) {
+      throw new TooManyPendingBookingsException(MAX_ACTIVE_PENDING_BOOKING_HOLDS);
+    }
+  }
+
   /**
    * Owner-drivers are the only driver, so the trip holds them immediately.
    * Every other fleet leaves the chauffeur empty. The owner assigns someone
@@ -598,6 +674,13 @@ export class BookingCreationService {
 
     try {
       createdBooking = await this.databaseService.$transaction(async (tx) => {
+        const pendingHoldScope = this.resolveActivePendingHoldScope(
+          sessionUser?.id ?? null,
+          guestUser,
+        );
+        if (pendingHoldScope) {
+          await this.acquireBookingHoldCapLock(tx, pendingHoldScope.lockKey);
+        }
         const carExists = await lockCarRow(tx, booking.carId);
         if (!carExists) {
           throw new BookingCreationFailedException("Car not found during booking creation.");
@@ -699,6 +782,8 @@ export class BookingCreationService {
           recalculatedFinancials,
         );
         finalizedFinancials = recalculatedFinancials;
+
+        await this.assertWithinActivePendingHoldLimit(tx, pendingHoldScope);
 
         const flightRecordId = await this.persistenceService.createFlightRecordIfNeeded(
           tx,

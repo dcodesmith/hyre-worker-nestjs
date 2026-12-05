@@ -1,7 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { INestApplication } from "@nestjs/common";
+import { ThrottlerStorage } from "@nestjs/throttler";
 import type { Prisma, PrismaClient, ReferralAttributionSource } from "@prisma/client";
 import request from "supertest";
+import { BoundedThrottlerStorage } from "../src/common/throttling/bounded-throttler.storage";
 
 const ONE_DAY_MS = 86400000;
 let bookingSequence = 0;
@@ -289,6 +291,16 @@ export class TestDataFactory {
    */
   async clearRateLimits(): Promise<void> {
     await this.prisma.rateLimit.deleteMany();
+    if (this.app) {
+      try {
+        const storage = this.app.get<ThrottlerStorage>(ThrottlerStorage, { strict: false });
+        if (storage instanceof BoundedThrottlerStorage) {
+          storage.reset();
+        }
+      } catch {
+        // Test module may not import ThrottlerModule
+      }
+    }
   }
 
   /**

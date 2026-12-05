@@ -507,7 +507,11 @@ describe("BookingEligibilityService", () => {
       const bookingFindMany = vi
         .fn()
         .mockResolvedValueOnce([{ id: "stale-booking-1" }, { id: "stale-booking-2" }]);
-      const bookingUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const bookingUpdateMany = vi
+        .fn()
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
       const rewardUpdateManyAndReturn = vi.fn().mockResolvedValue([]);
 
       const result = await service.verifyAndReserveReferralDiscountInTransaction(
@@ -537,7 +541,24 @@ describe("BookingEligibilityService", () => {
       );
 
       expect(result.eligible).toBe(true);
-      expect(bookingUpdateMany).toHaveBeenCalledTimes(2);
+      expect(bookingUpdateMany).toHaveBeenCalledTimes(3);
+      expect(bookingUpdateMany).toHaveBeenNthCalledWith(2, {
+        where: {
+          id: "stale-booking-1",
+          status: BookingStatus.PENDING,
+          paymentStatus: PaymentStatus.UNPAID,
+        },
+        data: {
+          status: BookingStatus.EXPIRED,
+          chauffeurId: null,
+          referralCreditsReserved: 0,
+          referralCreditsUsed: 0,
+        },
+      });
+      expect(bookingUpdateMany).toHaveBeenNthCalledWith(3, {
+        where: expect.objectContaining({ id: "stale-booking-2" }),
+        data: expect.objectContaining({ referralStatus: BookingReferralStatus.REVERSED }),
+      });
     });
 
     it("still throws when an in-flight reservation blocks reuse after stale release", async () => {

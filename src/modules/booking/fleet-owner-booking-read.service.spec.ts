@@ -26,6 +26,8 @@ const responseKeys = [
   "type",
   "startDate",
   "endDate",
+  "amount",
+  "currency",
   "pickupLocation",
   "returnLocation",
   "specialRequests",
@@ -36,13 +38,27 @@ const responseKeys = [
   "canAssignChauffeur",
 ];
 
-const car = {
+const carRow = {
   id: "car-1",
   make: "Mercedes",
   model: "S-Class",
   year: 2024,
   registrationNumber: "ABC123",
+  images: [{ url: "https://cdn.example.com/s-class.jpg" }],
 };
+
+const visibleCar = {
+  id: "car-1",
+  make: "Mercedes",
+  model: "S-Class",
+  year: 2024,
+  registrationNumber: "ABC123",
+  image: "https://cdn.example.com/s-class.jpg",
+};
+
+function decimal(value: number) {
+  return { toNumber: () => value };
+}
 
 function fleetBooking(overrides: Record<string, unknown> = {}) {
   return {
@@ -53,13 +69,15 @@ function fleetBooking(overrides: Record<string, unknown> = {}) {
     type: BookingType.DAY,
     startDate,
     endDate,
+    totalAmount: decimal(150000),
+    fleetOwnerPayoutAmountNet: decimal(129000),
     pickupLocation: "Airport",
     returnLocation: "Hotel",
     specialRequests: null,
     flightNumber: "BA123",
     guestUser: null,
     user: { name: "Ada Lovelace" },
-    car,
+    car: carRow,
     chauffeur: null,
     ...overrides,
   };
@@ -73,12 +91,14 @@ function visibleBooking(overrides: Record<string, unknown> = {}) {
     type: BookingType.DAY,
     startDate,
     endDate,
+    amount: 129000,
+    currency: "NGN",
     pickupLocation: "Airport",
     returnLocation: "Hotel",
     specialRequests: null,
     flightNumber: "BA123",
     customerName: "Ada Lovelace",
-    car,
+    car: visibleCar,
     chauffeur: null,
     canAssignChauffeur: true,
     ...overrides,
@@ -163,6 +183,69 @@ describe("FleetOwnerBookingReadService", () => {
         items: [],
         meta: { page: 1, limit: 20, total: 0, totalPages: 0 },
       });
+    });
+
+    it("applies search across all terms (including guest customer names), status, and date range filters", async () => {
+      const from = new Date("2026-11-01T00:00:00.000Z");
+      const to = new Date("2026-11-30T23:59:59.999Z");
+      databaseServiceMock.booking.findMany.mockResolvedValueOnce([]);
+      databaseServiceMock.booking.count.mockResolvedValueOnce(0);
+
+      await service.list("owner-1", {
+        page: 1,
+        limit: 20,
+        q: "Toyota Land Cruiser Zara Nwosu XYZ999",
+        status: BookingStatus.CONFIRMED,
+        from,
+        to,
+      });
+
+      const termFilter = (term: string) => ({
+        OR: [
+          { bookingReference: { contains: term, mode: "insensitive" } },
+          { car: { make: { contains: term, mode: "insensitive" } } },
+          { car: { model: { contains: term, mode: "insensitive" } } },
+          { car: { registrationNumber: { contains: term, mode: "insensitive" } } },
+          { chauffeur: { is: { name: { contains: term, mode: "insensitive" } } } },
+          { user: { is: { name: { contains: term, mode: "insensitive" } } } },
+          { guestUser: { path: ["name"], string_contains: term, mode: "insensitive" } },
+        ],
+      });
+
+      const expectedWhere = {
+        ...ownerScope,
+        AND: [
+          termFilter("Toyota"),
+          termFilter("Land"),
+          termFilter("Cruiser"),
+          termFilter("Zara"),
+          termFilter("Nwosu"),
+          termFilter("XYZ999"),
+          { status: BookingStatus.CONFIRMED },
+          { startDate: { gte: from, lte: to } },
+        ],
+      };
+
+      expect(databaseServiceMock.booking.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expectedWhere }),
+      );
+      expect(databaseServiceMock.booking.count).toHaveBeenCalledWith({ where: expectedWhere });
+    });
+
+    it("falls back to totalAmount and null car image when net payout or images are absent", async () => {
+      databaseServiceMock.booking.findMany.mockResolvedValueOnce([
+        fleetBooking({
+          fleetOwnerPayoutAmountNet: null,
+          totalAmount: decimal(150000),
+          car: { ...carRow, images: [] },
+        }),
+      ]);
+      databaseServiceMock.booking.count.mockResolvedValueOnce(1);
+
+      const result = await service.list("owner-1", { page: 1, limit: 20 });
+
+      expect(result.items[0]?.amount).toBe(150000);
+      expect(result.items[0]?.car.image).toBeNull();
     });
 
     it.each([
@@ -285,8 +368,20 @@ describe("FleetOwnerBookingReadService", () => {
 
     it("includes an eligible owner-driver and excludes unavailable, unapproved, and disabled chauffeurs", async () => {
       const assignableChauffeurs = [
-        { id: "chauffeur-1", name: "Amina", image: null, isOwnerDriver: false },
-        { id: "owner-1", name: "Owner", image: null, isOwnerDriver: true },
+        {
+          id: "chauffeur-1",
+          name: "Amina",
+          email: "amina@example.com",
+          image: null,
+          isOwnerDriver: false,
+        },
+        {
+          id: "owner-1",
+          name: "Owner",
+          email: "owner@example.com",
+          image: null,
+          isOwnerDriver: true,
+        },
       ];
       databaseServiceMock.booking.findFirst.mockResolvedValueOnce(fleetBooking());
       databaseServiceMock.user.findMany.mockResolvedValueOnce(assignableChauffeurs);
@@ -311,6 +406,7 @@ describe("FleetOwnerBookingReadService", () => {
         select: {
           id: true,
           name: true,
+          email: true,
           image: true,
           isOwnerDriver: true,
         },

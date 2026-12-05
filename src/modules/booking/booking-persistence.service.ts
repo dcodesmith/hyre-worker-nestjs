@@ -5,6 +5,8 @@ import {
   Booking,
   BookingReferralStatus,
   BookingStatus,
+  CarApprovalStatus,
+  FleetOwnerStatus,
   FlightStatus,
   PaymentStatus,
   Prisma,
@@ -18,7 +20,11 @@ import {
   BOOKING_CLIENT_CONTEXT_RETENTION_MS,
   BOOKING_PAYMENT_SESSION_DURATION_MS,
 } from "./booking.const";
-import { BookingCreationFailedException, CarNotFoundException } from "./booking.error";
+import {
+  BookingCreationFailedException,
+  CarNotAvailableException,
+  CarNotFoundException,
+} from "./booking.error";
 import type {
   BookingCar,
   CarWithPricing,
@@ -50,6 +56,13 @@ export class BookingPersistenceService {
       select: {
         id: true,
         ownerId: true,
+        approvalStatus: true,
+        owner: {
+          select: {
+            fleetOwnerStatus: true,
+            hasOnboarded: true,
+          },
+        },
         serviceTier: true,
         vehicleType: true,
         dayRate: true,
@@ -65,7 +78,16 @@ export class BookingPersistenceService {
       throw new CarNotFoundException(carId);
     }
 
-    return car;
+    if (
+      car.approvalStatus !== CarApprovalStatus.APPROVED ||
+      car.owner.fleetOwnerStatus !== FleetOwnerStatus.APPROVED ||
+      !car.owner.hasOnboarded
+    ) {
+      throw new CarNotAvailableException(carId, "This vehicle is not available for booking");
+    }
+
+    const { approvalStatus: _approvalStatus, owner: _owner, ...bookingCar } = car;
+    return bookingCar;
   }
 
   async markBookingUnpaid(bookingId: string): Promise<void> {

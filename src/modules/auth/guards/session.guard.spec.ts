@@ -84,7 +84,7 @@ describe("SessionGuard", () => {
       const result = await guard.canActivate(context);
 
       expect(result).toBe(true);
-      expect(mockGetUserRoles).toHaveBeenCalledWith("user-123");
+      expect(mockGetUserRoles).toHaveBeenCalledWith("user-123", mockSession.session.id);
       expect(context.getRequest()[AUTH_SESSION_KEY]).toEqual({
         user: { ...mockSession.user, roles: mockRoles },
         session: mockSession.session,
@@ -104,6 +104,15 @@ describe("SessionGuard", () => {
           detail: "Invalid or expired session",
         }),
       });
+    });
+
+    it("should throw AuthUnauthorizedException when cached session user no longer exists", async () => {
+      mockGetSession.mockResolvedValueOnce(mockSession);
+      mockGetUserRoles.mockResolvedValueOnce(null);
+      const context = createMockExecutionContext({ cookie: "session=token-123" });
+
+      await expect(guard.canActivate(context)).rejects.toThrow(AuthUnauthorizedException);
+      expect(context.getRequest()[AUTH_SESSION_KEY]).toBeUndefined();
     });
 
     it("should rethrow unexpected infrastructure errors from getSession", async () => {

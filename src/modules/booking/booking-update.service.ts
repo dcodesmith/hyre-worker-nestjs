@@ -15,8 +15,6 @@ import { NotificationOutboxService } from "../notification/notification-outbox.s
 import {
   ASSIGNABLE_BOOKING_PAYMENT_STATUSES,
   BLOCKING_BOOKING_STATUSES,
-  DAY_BOOKING_DURATION_HOURS,
-  FULL_DAY_DURATION_HOURS,
   isAssignableBookingPaymentStatus,
 } from "./booking.const";
 import {
@@ -293,6 +291,7 @@ export class BookingUpdateService {
           bookingId,
           userId,
           currentBooking.startDate,
+          currentBooking.endDate,
         );
         if (!bookingLocked) {
           throw new BookingStatusNotModifiableException(
@@ -340,6 +339,7 @@ export class BookingUpdateService {
           bookingId,
           userId,
           currentStartDate: currentBooking.startDate,
+          currentEndDate: currentBooking.endDate,
           modificationCutoffAt,
           newStartDate,
           newEndDate,
@@ -356,6 +356,30 @@ export class BookingUpdateService {
             "edit",
             "Booking state changed during the update. Please retry",
           );
+        }
+
+        if (newStartDate) {
+          const deltaMs = newStartDate.getTime() - currentBooking.startDate.getTime();
+          if (deltaMs !== 0) {
+            await tx.$executeRaw`
+              UPDATE "BookingLeg"
+              SET "legStartTime" = "legStartTime" + (${deltaMs} * INTERVAL '1 millisecond'),
+                  "legEndTime" = "legEndTime" + (${deltaMs} * INTERVAL '1 millisecond'),
+                  "updatedAt" = timezone('UTC', clock_timestamp())
+              WHERE "bookingId" = ${bookingId}
+            `;
+            await tx.$executeRaw`
+              UPDATE "Extension"
+              SET "extensionStartTime" = "extensionStartTime" + (${deltaMs} * INTERVAL '1 millisecond'),
+                  "extensionEndTime" = "extensionEndTime" + (${deltaMs} * INTERVAL '1 millisecond'),
+                  "updatedAt" = timezone('UTC', clock_timestamp())
+              WHERE "bookingLegId" IN (
+                SELECT "id" FROM "BookingLeg" WHERE "bookingId" = ${bookingId}
+              )
+                AND "status" = 'ACTIVE'
+                AND "paymentStatus" = ${PaymentStatus.PAID}::"PaymentStatus"
+            `;
+          }
         }
 
         const updatedBooking = await tx.booking.findUniqueOrThrow({
@@ -409,8 +433,10 @@ export class BookingUpdateService {
       SET ${Prisma.join(assignments, ", ")}
       WHERE "id" = ${input.bookingId}
         AND "userId" = ${input.userId}
+        AND "deletedAt" IS NULL
         AND "status" = ${BookingStatus.CONFIRMED}::"BookingStatus"
         AND "startDate" = ${input.currentStartDate}
+        AND "endDate" = ${input.currentEndDate}
         AND clock_timestamp() < ${input.modificationCutoffAt}
       RETURNING "id"
     `);
@@ -423,14 +449,17 @@ export class BookingUpdateService {
     bookingId: string,
     userId: string,
     currentStartDate: Date,
+    currentEndDate: Date,
   ): Promise<boolean> {
     const rows = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT booking."id"
       FROM "Booking" AS booking
       WHERE booking."id" = ${bookingId}
         AND booking."userId" = ${userId}
+        AND booking."deletedAt" IS NULL
         AND booking."status" = ${BookingStatus.CONFIRMED}::"BookingStatus"
         AND booking."startDate" = ${currentStartDate}
+        AND booking."endDate" = ${currentEndDate}
       FOR UPDATE OF booking
     `;
 
@@ -472,7 +501,7 @@ export class BookingUpdateService {
     userId: string,
   ): Promise<CurrentBookingRecord> {
     const currentBooking = await this.databaseService.booking.findFirst({
-      where: { id: bookingId, userId },
+      where: { id: bookingId, userId, deletedAt: null },
       select: {
         id: true,
         userId: true,
@@ -557,7 +586,7 @@ export class BookingUpdateService {
   }
 
   private resolveUpdatedDates(
-    currentBooking: { type: BookingType; startDate: Date },
+    currentBooking: { type: BookingType; startDate: Date; endDate: Date },
     pickupTime?: string,
   ): { newStartDate?: Date; newEndDate?: Date } {
     if (!pickupTime) {
@@ -596,10 +625,8 @@ export class BookingUpdateService {
     const newStartDate = new Date(currentBooking.startDate);
     newStartDate.setHours(hour, minute, 0, 0);
 
-    const newEndDate = new Date(newStartDate);
-    const durationHours =
-      currentBooking.type === "FULL_DAY" ? FULL_DAY_DURATION_HOURS : DAY_BOOKING_DURATION_HOURS;
-    newEndDate.setHours(newEndDate.getHours() + durationHours);
+    const deltaMs = newStartDate.getTime() - currentBooking.startDate.getTime();
+    const newEndDate = new Date(currentBooking.endDate.getTime() + deltaMs);
 
     return { newStartDate, newEndDate };
   }

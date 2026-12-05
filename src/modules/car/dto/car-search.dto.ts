@@ -28,6 +28,18 @@ export const SERVICE_TIER_LABELS: Record<ServiceTier, string> = {
  */
 export const BOOKING_TYPES = ["DAY", "NIGHT", "FULL_DAY", "AIRPORT_PICKUP"] as const;
 
+/**
+ * Valid sort options for car search
+ */
+export const CAR_SEARCH_SORT_OPTIONS = [
+  "RECOMMENDED",
+  "PRICE_ASC",
+  "PRICE_DESC",
+  "NEWEST",
+] as const;
+
+export type CarSearchSort = (typeof CAR_SEARCH_SORT_OPTIONS)[number];
+
 /** Splits a comma-separated query value ("SUV,SEDAN") into a trimmed list. */
 const parseCsv = (raw: unknown): unknown =>
   typeof raw === "string"
@@ -89,6 +101,9 @@ export const carSearchQuerySchema = z
 
     // Lightweight count-only mode for the filter panel's live "Show N vehicles"
     countOnly: optionalFlag,
+
+    // Sorting (defaults to RECOMMENDED when omitted)
+    sort: z.enum(CAR_SEARCH_SORT_OPTIONS).optional(),
 
     // Pagination
     page: z.coerce.number().int().min(1).default(1),

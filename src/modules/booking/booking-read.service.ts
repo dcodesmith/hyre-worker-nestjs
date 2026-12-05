@@ -100,6 +100,7 @@ export class BookingReadService {
       const bookings = await this.databaseService.booking.findMany({
         where: {
           userId,
+          deletedAt: null,
           paymentStatus: {
             in: [
               PaymentStatus.PAID,
@@ -165,6 +166,7 @@ export class BookingReadService {
       const booking = await this.databaseService.booking.findFirst({
         where: {
           id: bookingId,
+          deletedAt: null,
           OR: ownershipFilters,
         },
         include: this.bookingDetailsInclude,
@@ -217,6 +219,7 @@ export class BookingReadService {
         where: {
           id: query.bookingId,
           paymentIntent: query.txRef,
+          deletedAt: null,
         },
         select: {
           id: true,

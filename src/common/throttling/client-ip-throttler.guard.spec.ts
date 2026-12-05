@@ -9,9 +9,35 @@ class TestableClientIpThrottlerGuard extends ClientIpThrottlerGuard {
   resolveTracker(req: Record<string, unknown>): Promise<string> {
     return this.getTracker(req);
   }
+
+  getThrottlerNames(): Array<string | undefined> {
+    return this.throttlers.map(({ name }) => name);
+  }
 }
 
 describe("ClientIpThrottlerGuard", () => {
+  it("evaluates only the default profile when other throttlers are registered", async () => {
+    const module = await Test.createTestingModule({
+      providers: [
+        TestableClientIpThrottlerGuard,
+        {
+          provide: "THROTTLER:MODULE_OPTIONS",
+          useValue: [
+            { name: "default", ttl: 60_000, limit: 10 },
+            { name: "manual-triggers", ttl: 3_600_000, limit: 1 },
+          ],
+        },
+        { provide: ThrottlerStorage, useValue: { increment: vi.fn() } },
+        Reflector,
+      ],
+    }).compile();
+    const guard = module.get(TestableClientIpThrottlerGuard);
+
+    await guard.onModuleInit();
+
+    expect(guard.getThrottlerNames()).toEqual(["default"]);
+  });
+
   it("tracks by verified cf-connecting-ip when edge secret matches and ignores spoofed headers", async () => {
     const secret = "edge-secret-12345678";
     const module = await Test.createTestingModule({

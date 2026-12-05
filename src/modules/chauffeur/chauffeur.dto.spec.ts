@@ -126,8 +126,36 @@ describe("listChauffeursQuerySchema", () => {
     }
   });
 
-  it("rejects a limit above 100", () => {
+  it("trims q, drops blank q, and parses status and date range filters", () => {
+    const parsed = listChauffeursQuerySchema.safeParse({
+      q: "  ada  ",
+      status: "ACTIVE",
+      from: "2026-11-01T00:00:00.000Z",
+      to: "2026-11-30T23:59:59.999Z",
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data).toEqual({
+        page: 1,
+        limit: 20,
+        q: "ada",
+        status: "ACTIVE",
+        from: new Date("2026-11-01T00:00:00.000Z"),
+        to: new Date("2026-11-30T23:59:59.999Z"),
+      });
+    }
+
+    const blank = listChauffeursQuerySchema.safeParse({ q: "   " });
+    expect(blank.success).toBe(true);
+    if (blank.success) {
+      expect(blank.data.q).toBeUndefined();
+    }
+  });
+
+  it("rejects a limit above 100, unknown status, or overlong search query", () => {
     expect(listChauffeursQuerySchema.safeParse({ limit: 101 }).success).toBe(false);
+    expect(listChauffeursQuerySchema.safeParse({ status: "UNKNOWN" }).success).toBe(false);
+    expect(listChauffeursQuerySchema.safeParse({ q: "a".repeat(101) }).success).toBe(false);
   });
 });
 

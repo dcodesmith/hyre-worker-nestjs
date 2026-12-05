@@ -7,7 +7,7 @@ manually promoted to production after verification and approval.
 | --- | --- | --- | --- | --- |
 | Preview | While the PR is open | `hyre-worker-nestjs-pr-<n>` | Neon `preview/pr-<n>`, forked from `development` | `https://hyre-worker-nestjs-pr-<n>.fly.dev` |
 | Development | Always on | `hyre-worker-nestjs` | Neon `development` | `https://hyre-worker-nestjs.fly.dev` |
-| Production | Always on after launch | `hyre-worker-nestjs-production` | Neon `main` | `https://hyre-worker-nestjs-production.fly.dev` |
+| Production | Always on after launch | `hyre-worker-nestjs-production` | Neon `main` | `https://api.tripdly.com` |
 
 ## Rules
 
@@ -35,7 +35,8 @@ Before running the production workflow:
 3. Configure `hyre-worker-nestjs-production` with production secrets required by
    `src/config/env.config.ts`. This includes a dedicated `REDIS_URL`, email, Twilio, Flutterwave,
    auth, storage, FlightAware, Google Maps, and AI credentials.
-4. Confirm payment and Twilio webhook destinations use the production Fly URL.
+4. Confirm DNS + Fly TLS certificate for `api.tripdly.com` are active, and point payment and
+   Twilio webhook destinations to `https://api.tripdly.com`.
 5. Keep `ENABLE_MANUAL_TRIGGERS=false`.
 
 Do not reuse the development Redis URL: both environments run queue processors and would consume
