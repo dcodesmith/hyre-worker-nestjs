@@ -1,0 +1,144 @@
+name: Sentry Autofix Verify Dev
+
+on:
+  workflow_run:
+    workflows: ["Fly Hyre Worker Deploy"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: Commit SHA deployed to dev
+        required: true
+      pr_number:
+        description: Optional PR number to inspect
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  verify:
+    name: Verify API fix on dev & auto-revert on failure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_sha || github.event.workflow_run.head_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check if deployed commit belongs to a fix/sentry-* PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_sha || github.event.workflow_run.head_sha }}
+          DISPATCH_PR: ${{ inputs.pr_number }}
+        run: |
+          if [ -n "$DISPATCH_PR" ]; then
+            PR_JSON="$(gh pr view "$DISPATCH_PR" --repo "$GITHUB_REPOSITORY" --json number,headRefName,body,url)"
+          else
+            PR_JSON="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TARGET_SHA/pulls" --jq '[.[] | select(.head.ref | startswith("fix/sentry-"))] | first // empty')"
+          fi
+
+          if [ -z "$PR_JSON" ]; then
+            echo "is_autofix=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          PR_NUMBER="$(printf '%s' "$PR_JSON" | jq -r '.number')"
+          PR_URL="$(printf '%s' "$PR_JSON" | jq -r '.url // .html_url')"
+          PR_BODY="$(printf '%s' "$PR_JSON" | jq -r '.body // ""')"
+          ISSUE_ID="$(printf '%s\n' "$PR_BODY" | sed -n 's/^[[:space:]]*Sentry-Issue-ID:[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' | head -n1)"
+          VERIFY_PATH="$(printf '%s\n' "$PR_BODY" | sed -n 's/^[[:space:]]*Verify-Path:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n1)"
+
+          if ! printf '%s' "$VERIFY_PATH" | grep -Eq '^/[a-zA-Z0-9/_-]{0,120}$'; then
+            VERIFY_PATH=""
+          fi
+
+          echo "is_autofix=true" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
+          echo "issue_id=$ISSUE_ID" >> "$GITHUB_OUTPUT"
+          echo "verify_path=$VERIFY_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Run live dev API verification
+        id: check
+        if: steps.pr.outputs.is_autofix == 'true' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+        continue-on-error: true
+        env:
+          TARGET_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_sha || github.event.workflow_run.head_sha }}
+          VERIFY_PATH: ${{ steps.pr.outputs.verify_path }}
+        run: |
+          EXPECTED_VERSION="dev-${TARGET_SHA:0:7}"
+          ROOT_JSON="$(curl -fsS --max-time 15 https://hyre-worker-nestjs.fly.dev/)"
+          printf '%s' "$ROOT_JSON" | jq -e \
+            --arg version "$EXPECTED_VERSION" \
+            --arg commit "$TARGET_SHA" \
+            '.status == "ok" and .environment == "development" and .deployment.version == $version and .deployment.commit == $commit'
+
+          HEALTH_JSON="$(curl -fsS --max-time 15 https://hyre-worker-nestjs.fly.dev/health)"
+          printf '%s' "$HEALTH_JSON" | jq -e '.status == "ok"'
+
+          if [ -n "$VERIFY_PATH" ]; then
+            STATUS_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "https://hyre-worker-nestjs.fly.dev${VERIFY_PATH}")"
+            echo "Verified GET ${VERIFY_PATH} -> HTTP ${STATUS_CODE}"
+            if [ "$STATUS_CODE" -ge 500 ] || [ "$STATUS_CODE" -eq 0 ]; then
+              exit 1
+            fi
+          fi
+
+      - name: Record verification outcome or auto-open revert PR
+        if: steps.pr.outputs.is_autofix == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SENTRY_API_TOKEN: ${{ secrets.SENTRY_API_TOKEN }}
+          TARGET_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_sha || github.event.workflow_run.head_sha }}
+          DEPLOY_CONCLUSION: ${{ github.event_name == 'workflow_dispatch' && 'success' || github.event.workflow_run.conclusion }}
+          VERIFY_OUTCOME: ${{ steps.check.outcome }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          PR_URL: ${{ steps.pr.outputs.pr_url }}
+          ISSUE_ID: ${{ steps.pr.outputs.issue_id }}
+        run: |
+          SHORT_SHA="${TARGET_SHA:0:7}"
+          if [ "$DEPLOY_CONCLUSION" = "success" ] && [ "$VERIFY_OUTCOME" = "success" ]; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "Immediate dev API verification passed on \`dev-$SHORT_SHA\` (commit \`$TARGET_SHA\`). Delayed Sentry recurrence check will finalize resolution in 15–30 minutes."
+            if [ -n "$SENTRY_API_TOKEN" ] && [ -n "$ISSUE_ID" ]; then
+              NOTE_PAYLOAD="$(jq -nc --arg text "Autofix PR #${PR_NUMBER} merged (${PR_URL}) as commit ${TARGET_SHA} and passed immediate Fly dev verification (release dev-${SHORT_SHA}). Monitoring for 0 recurrences over the next 15–30 minutes before resolving." '{text: $text}')"
+              curl -sS -f -X POST "https://us.sentry.io/api/0/issues/${ISSUE_ID}/comments/" \
+                -H "Authorization: Bearer ${SENTRY_API_TOKEN}" \
+                -H "Content-Type: application/json" \
+                -d "$NOTE_PAYLOAD" >/dev/null || true
+            fi
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          REVERT_BRANCH="revert/sentry-${PR_NUMBER}-${SHORT_SHA}"
+          git fetch origin main
+          git checkout -b "$REVERT_BRANCH" origin/main
+          git revert --no-edit -m 1 "$TARGET_SHA" || git revert --no-edit "$TARGET_SHA"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push origin "$REVERT_BRANCH"
+
+          REVERT_URL="$(gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base main \
+            --head "$REVERT_BRANCH" \
+            --title "revert: roll back Sentry autofix #${PR_NUMBER} (${SHORT_SHA})" \
+            --body "Automated rollback because Fly dev deploy/verification failed for commit \`${TARGET_SHA}\` (PR #${PR_NUMBER}, Sentry issue \`${ISSUE_ID:-unknown}\`).")"
+
+          gh label create "sentry-reverted" --repo "$GITHUB_REPOSITORY" --force --color "B91C1C" --description "Reverted after failed dev verification or recurrence" || true
+          gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "sentry-reverted" || true
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "Fly dev verification failed for commit \`$TARGET_SHA\`. Opened automated revert PR: $REVERT_URL"
+
+          if [ -n "$SENTRY_API_TOKEN" ] && [ -n "$ISSUE_ID" ]; then
+            NOTE_PAYLOAD="$(jq -nc --arg text "Autofix PR #${PR_NUMBER} (${TARGET_SHA}) failed Fly dev verification (deploy: ${DEPLOY_CONCLUSION}, smoke: ${VERIFY_OUTCOME}). Opened revert PR: ${REVERT_URL}. Halting auto-retries." '{text: $text}')"
+            curl -sS -f -X POST "https://us.sentry.io/api/0/issues/${ISSUE_ID}/comments/" \
+              -H "Authorization: Bearer ${SENTRY_API_TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "$NOTE_PAYLOAD" >/dev/null || true
+          fi
+          exit 1
