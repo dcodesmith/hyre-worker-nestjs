@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PrismaPg } from "@prisma/adapter-pg";
 import {
   AccountVerificationStatus,
   ChauffeurApprovalStatus,
@@ -12,6 +11,7 @@ import {
   VerificationDecisionStatus,
 } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createPrismaPgAdapter } from "../src/modules/database/prisma-pg-adapter.helper";
 
 const MIGRATION_SQL = readFileSync(
   join(
@@ -92,7 +92,7 @@ describe("legacy owner-driver chauffeur approval backfill", () => {
     if (!databaseUrl) throw new Error("DATABASE_URL is not set");
 
     prisma = new PrismaClient({
-      adapter: new PrismaPg({ connectionString: databaseUrl }),
+      adapter: createPrismaPgAdapter(databaseUrl),
     });
   });
 

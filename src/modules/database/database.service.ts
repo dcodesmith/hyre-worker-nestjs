@@ -1,8 +1,8 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { PrismaPg } from "@prisma/adapter-pg";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
+import { createPrismaPgAdapter } from "./prisma-pg-adapter.helper";
 
 const DEFAULT_SLOW_QUERY_THRESHOLD_MS = 500;
 
@@ -121,7 +121,7 @@ export class DatabaseService extends PrismaClient implements OnModuleInit, OnMod
       typeof rawThreshold === "number" && Number.isFinite(rawThreshold) ? rawThreshold : undefined;
     const enableSlowQueryLogging =
       !isTest && (appEnv !== "production" || configuredThreshold !== undefined);
-    const adapter = new PrismaPg({ connectionString: databaseUrl });
+    const adapter = createPrismaPgAdapter(databaseUrl);
 
     super({
       adapter,

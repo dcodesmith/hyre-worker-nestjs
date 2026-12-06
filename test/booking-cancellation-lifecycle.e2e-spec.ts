@@ -39,6 +39,7 @@ describe("Booking cancellation & lifecycle resilience E2E", () => {
   let statusChangeService: StatusChangeService;
   let factory: TestDataFactory;
   let webhookSecret: string;
+  const createdBookingIds: string[] = [];
 
   beforeAll(async () => {
     process.env.FLUTTERWAVE_WEBHOOK_SECRET = "test-webhook-secret";
@@ -88,6 +89,11 @@ describe("Booking cancellation & lifecycle resilience E2E", () => {
   });
 
   afterAll(async () => {
+    if (createdBookingIds.length > 0) {
+      await databaseService.domainOutboxEvent.deleteMany({
+        where: { aggregateId: { in: createdBookingIds } },
+      });
+    }
     await app.close();
   });
 
@@ -145,6 +151,7 @@ describe("Booking cancellation & lifecycle resilience E2E", () => {
 
     const bookingId = String(createRes.body.bookingId);
     expect(bookingId).toBeTruthy();
+    createdBookingIds.push(bookingId);
     const pendingBooking = await factory.getBookingById(bookingId);
     if (!pendingBooking?.paymentIntent) {
       throw new Error(`Missing paymentIntent on booking ${bookingId}`);
@@ -304,6 +311,7 @@ describe("Booking cancellation & lifecycle resilience E2E", () => {
       startDate: activeStartTime,
       endDate: targetEndTime,
     });
+    createdBookingIds.push(booking1.id);
     await factory.createBookingLeg(booking1.id, {
       legDate: targetEndTime,
       legStartTime: activeStartTime,
@@ -398,6 +406,7 @@ describe("Booking cancellation & lifecycle resilience E2E", () => {
       },
       select: { id: true },
     });
+    createdBookingIds.push(airportBooking.id);
 
     await statusChangeService.activateAirportBooking(
       airportBooking.id,
