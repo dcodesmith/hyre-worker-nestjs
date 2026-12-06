@@ -64,20 +64,15 @@ jobs:
             STATUS_LINE="Eligible for auto-merge, but AUTOFIX_AUTO_MERGE_ENABLED != true (shadow mode — waiting for human merge)"
           fi
 
-          BODY="$(cat <<EOF
-<!-- sentry-autofix-policy -->
-### Sentry Autofix Policy Gate: $STATUS_LINE
-- **Changed files:** $FILE_COUNT
-- **Changed lines:** $TOTAL_LINES
-- **Auto-merge active:** \`${AUTO_MERGE_ENABLED:-false}\`
-EOF
-)"
+          BODY="$(printf '%s\n' \
+            "<!-- sentry-autofix-policy -->" \
+            "### Sentry Autofix Policy Gate: $STATUS_LINE" \
+            "- **Changed files:** $FILE_COUNT" \
+            "- **Changed lines:** $TOTAL_LINES" \
+            "- **Auto-merge active:** \`${AUTO_MERGE_ENABLED:-false}\`")"
 
           if [ -n "$REASONS" ]; then
-            BODY="$BODY
-
-**Policy checks blocking auto-merge:**
-$REASONS"
+            BODY="$(printf '%s\n\n**Policy checks blocking auto-merge:**\n%s' "$BODY" "$REASONS")"
           fi
 
           EXISTING_COMMENT_ID="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --jq '[.[] | select(.body | contains("<!-- sentry-autofix-policy -->"))] | first | .id // empty')"
