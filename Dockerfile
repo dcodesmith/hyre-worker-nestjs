@@ -34,8 +34,9 @@ RUN pnpm build
 ARG SENTRY_ORG=""
 ARG SENTRY_PROJECT=""
 ARG SENTRY_RELEASE=""
+ARG SENTRY_UPLOAD_ENABLED="0"
 RUN --mount=type=secret,id=sentry_auth_token \
-  if [ -s /run/secrets/sentry_auth_token ] && [ -n "$SENTRY_ORG" ] && [ -n "$SENTRY_PROJECT" ]; then \
+  if [ "$SENTRY_UPLOAD_ENABLED" = "1" ] && [ -s /run/secrets/sentry_auth_token ] && [ -n "$SENTRY_ORG" ] && [ -n "$SENTRY_PROJECT" ]; then \
     SENTRY_AUTH_TOKEN="$(cat /run/secrets/sentry_auth_token)" \
     SENTRY_ORG="$SENTRY_ORG" \
     SENTRY_PROJECT="$SENTRY_PROJECT" \

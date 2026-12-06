@@ -228,7 +228,10 @@ jobs:
             --build-arg "SENTRY_RELEASE=$DEPLOYMENT_VERSION"
           )
           if [ -n "$SENTRY_AUTH_TOKEN" ]; then
-            SENTRY_ARGS+=(--build-secret "sentry_auth_token=$SENTRY_AUTH_TOKEN")
+            SENTRY_ARGS+=(
+              --build-arg "SENTRY_UPLOAD_ENABLED=1"
+              --build-secret "sentry_auth_token=$SENTRY_AUTH_TOKEN"
+            )
           fi
           flyctl deploy \
             --remote-only \
