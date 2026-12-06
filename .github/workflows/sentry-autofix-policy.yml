@@ -1,0 +1,88 @@
+name: Sentry Autofix Policy Gate
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  policy:
+    name: Evaluate autofix auto-merge eligibility
+    if: startsWith(github.head_ref, 'fix/sentry-')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ".nvmrc"
+
+      - name: Run policy unit tests
+        run: node --test .github/scripts/sentry-autofix-policy.test.mjs
+
+      - name: Evaluate PR diff against deterministic policy
+        id: eval
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          RESULT="$(node .github/scripts/sentry-autofix-policy.mjs)"
+          echo "$RESULT"
+          echo "eligible=$(printf '%s' "$RESULT" | jq -r '.eligible')" >> "$GITHUB_OUTPUT"
+          echo "file_count=$(printf '%s' "$RESULT" | jq -r '.stats.fileCount')" >> "$GITHUB_OUTPUT"
+          echo "total_lines=$(printf '%s' "$RESULT" | jq -r '.stats.totalLines')" >> "$GITHUB_OUTPUT"
+          {
+            echo "reasons<<EOF"
+            printf '%s' "$RESULT" | jq -r '.reasons[]? | "- " + .'
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Comment policy verdict & enable scoped auto-merge when active
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ELIGIBLE: ${{ steps.eval.outputs.eligible }}
+          AUTO_MERGE_ENABLED: ${{ vars.AUTOFIX_AUTO_MERGE_ENABLED }}
+          FILE_COUNT: ${{ steps.eval.outputs.file_count }}
+          TOTAL_LINES: ${{ steps.eval.outputs.total_lines }}
+          REASONS: ${{ steps.eval.outputs.reasons }}
+        run: |
+          STATUS_LINE="Human review required"
+          if [ "$ELIGIBLE" = "true" ] && [ "$AUTO_MERGE_ENABLED" = "true" ]; then
+            gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash
+            STATUS_LINE="Auto-merge (squash) enabled — waiting for required CI checks"
+          elif [ "$ELIGIBLE" = "true" ]; then
+            STATUS_LINE="Eligible for auto-merge, but AUTOFIX_AUTO_MERGE_ENABLED != true (shadow mode — waiting for human merge)"
+          fi
+
+          BODY="$(cat <<EOF
+<!-- sentry-autofix-policy -->
+### Sentry Autofix Policy Gate: $STATUS_LINE
+- **Changed files:** $FILE_COUNT
+- **Changed lines:** $TOTAL_LINES
+- **Auto-merge active:** \`${AUTO_MERGE_ENABLED:-false}\`
+EOF
+)"
+
+          if [ -n "$REASONS" ]; then
+            BODY="$BODY
+
+**Policy checks blocking auto-merge:**
+$REASONS"
+          fi
+
+          EXISTING_COMMENT_ID="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --jq '[.[] | select(.body | contains("<!-- sentry-autofix-policy -->"))] | first | .id // empty')"
+          if [ -n "$EXISTING_COMMENT_ID" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$EXISTING_COMMENT_ID" -f body="$BODY" >/dev/null
+          else
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+          fi
