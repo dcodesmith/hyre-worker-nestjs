@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { BookingStatus, PaymentStatus, type Prisma, Status } from "@prisma/client";
+import { BookingStatus, PaymentStatus, type Prisma } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
 import { DatabaseService, lockCarRow } from "../database/database.service";
 import { BookingCancellationHandler } from "../notification/handlers/booking-cancellation.handler";
@@ -15,6 +15,7 @@ import { sanitizeBookingResponse } from "./booking-contact-privacy.helper";
 import { BookingEligibilityService } from "./booking-eligibility.service";
 import { getDatabaseNow } from "./booking-modification-policy.helper";
 import { BookingModificationPolicyService } from "./booking-modification-policy.service";
+import { syncCarBookingStatus } from "./car-booking-status.helper";
 import { findPendingExtensionLegId } from "./extension-reservation.service";
 
 const CANCELLED_BOOKING_REFERRAL_REASON = "BOOKING_CANCELLED";
@@ -129,9 +130,8 @@ export class BookingCancellationService {
           CANCELLED_BOOKING_REFERRAL_REASON,
         );
 
-        await tx.car.update({
-          where: { id: existingBooking.carId },
-          data: { status: Status.AVAILABLE },
+        await syncCarBookingStatus(tx, existingBooking.carId, {
+          excludeBookingId: bookingId,
         });
 
         // Cancellation notifications go through the outbox in the same tx

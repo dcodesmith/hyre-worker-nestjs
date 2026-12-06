@@ -2,6 +2,7 @@ import { execSync } from "node:child_process";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
 import { vi } from "vitest";
+import { createPrismaPgAdapter } from "../src/modules/database/prisma-pg-adapter.helper";
 
 declare global {
   // eslint-disable-next-line no-var
@@ -95,8 +96,7 @@ async function initializeWorkerIsolation(): Promise<void> {
   }
 
   const workerPrisma = new PrismaClient({
-    adapter: new PrismaPg({
-      connectionString: workerDatabaseUrl,
+    adapter: createPrismaPgAdapter(workerDatabaseUrl, {
       connectionTimeoutMillis: 5_000,
       idleTimeoutMillis: 300_000,
     }),
@@ -104,7 +104,7 @@ async function initializeWorkerIsolation(): Promise<void> {
   try {
     await workerPrisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe("SELECT pg_advisory_xact_lock(820260802)");
-      await tx.$executeRawUnsafe("CREATE EXTENSION IF NOT EXISTS btree_gist");
+      await tx.$executeRawUnsafe("CREATE EXTENSION IF NOT EXISTS btree_gist SCHEMA public");
       await tx.$executeRawUnsafe(`
         DO $constraint$
         BEGIN

@@ -91,7 +91,7 @@ type ConfirmationDatabaseMock = {
   };
   user: { update: ReturnType<typeof vi.fn> };
   car: {
-    update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
     findUnique: ReturnType<typeof vi.fn>;
   };
   flight: {
@@ -135,7 +135,7 @@ describe("BookingConfirmationService", () => {
         update: vi.fn(),
       },
       car: {
-        update: vi.fn(),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         findUnique: vi.fn().mockResolvedValue({
           owner: {
             id: "owner-123",
@@ -212,7 +212,6 @@ describe("BookingConfirmationService", () => {
       vi.mocked(databaseService.booking.updateMany).mockResolvedValueOnce({ count: 1 });
       // Fetch updated booking with relations
       vi.mocked(databaseService.booking.findUnique).mockResolvedValueOnce(mockBooking);
-      vi.mocked(databaseService.car.update).mockResolvedValueOnce(mockBooking.car);
 
       const result = await service.confirmFromPayment(mockPayment);
 
@@ -270,7 +269,6 @@ describe("BookingConfirmationService", () => {
         ]);
       vi.mocked(databaseService.booking.updateMany).mockResolvedValueOnce({ count: 1 });
       vi.mocked(databaseService.booking.findUnique).mockResolvedValueOnce(mockBooking);
-      vi.mocked(databaseService.car.update).mockResolvedValueOnce(mockBooking.car);
 
       await expect(service.confirmFromPayment(mockPayment)).resolves.toBe(true);
       expect(databaseService.booking.updateMany).toHaveBeenCalledWith({
@@ -351,7 +349,6 @@ describe("BookingConfirmationService", () => {
 
       vi.mocked(databaseService.booking.updateMany).mockResolvedValueOnce({ count: 1 });
       vi.mocked(databaseService.booking.findUnique).mockResolvedValueOnce(mockBooking);
-      vi.mocked(databaseService.car.update).mockResolvedValueOnce(mockBooking.car);
 
       await service.confirmFromPayment(mockPayment);
 
@@ -385,7 +382,6 @@ describe("BookingConfirmationService", () => {
       vi.mocked(databaseService.user.update).mockResolvedValueOnce(
         createUser({ id: "user-123", referralDiscountUsed: true }),
       );
-      vi.mocked(databaseService.car.update).mockResolvedValueOnce(mockBooking.car);
 
       const result = await service.confirmFromPayment(mockPayment);
 
@@ -481,10 +477,10 @@ describe("BookingConfirmationService", () => {
       );
 
       await expect(service.confirmFromPayment(mockPayment)).rejects.toThrow("Outbox write failed");
-      expect(databaseService.car.update).not.toHaveBeenCalled();
+      expect(databaseService.car.updateMany).not.toHaveBeenCalled();
     });
 
-    it("should update car status to BOOKED after booking confirmation", async () => {
+    it("should update car status from AVAILABLE to BOOKED atomically inside booking confirmation", async () => {
       const mockPayment = createMockPayment({
         id: "payment-123",
         bookingId: "booking-123",
@@ -497,20 +493,16 @@ describe("BookingConfirmationService", () => {
 
       vi.mocked(databaseService.booking.updateMany).mockResolvedValueOnce({ count: 1 });
       vi.mocked(databaseService.booking.findUnique).mockResolvedValueOnce(mockBooking);
-      vi.mocked(databaseService.car.update).mockResolvedValueOnce({
-        ...mockBooking.car,
-        status: Status.BOOKED,
-      });
 
       await service.confirmFromPayment(mockPayment);
 
-      expect(databaseService.car.update).toHaveBeenCalledWith({
-        where: { id: mockBooking.carId },
+      expect(databaseService.car.updateMany).toHaveBeenCalledWith({
+        where: { id: "car-123", status: Status.AVAILABLE },
         data: { status: Status.BOOKED },
       });
     });
 
-    it("should not fail confirmation if car status update fails", async () => {
+    it("should roll back booking confirmation if car status update fails inside transaction", async () => {
       const mockPayment = createMockPayment({
         id: "payment-123",
         bookingId: "booking-123",
@@ -522,12 +514,11 @@ describe("BookingConfirmationService", () => {
 
       vi.mocked(databaseService.booking.updateMany).mockResolvedValueOnce({ count: 1 });
       vi.mocked(databaseService.booking.findUnique).mockResolvedValueOnce(mockBooking);
-      vi.mocked(databaseService.car.update).mockRejectedValueOnce(new Error("Car update failed"));
+      vi.mocked(databaseService.car.updateMany).mockRejectedValueOnce(
+        new Error("Car update failed"),
+      );
 
-      // Should not throw, should still return true
-      const result = await service.confirmFromPayment(mockPayment);
-
-      expect(result).toBe(true);
+      await expect(service.confirmFromPayment(mockPayment)).rejects.toThrow("Car update failed");
       expect(notificationOutboxService.create).toHaveBeenCalled();
     });
 
@@ -582,7 +573,6 @@ describe("BookingConfirmationService", () => {
 
       vi.mocked(databaseService.booking.updateMany).mockResolvedValueOnce({ count: 1 });
       vi.mocked(databaseService.booking.findUnique).mockResolvedValueOnce(mockBooking);
-      vi.mocked(databaseService.car.update).mockResolvedValueOnce(mockBooking.car);
       findFlightForAlert.mockResolvedValueOnce({
         id: "flight-1",
         flightNumber: "BA74",
@@ -649,7 +639,6 @@ describe("BookingConfirmationService", () => {
 
       vi.mocked(databaseService.booking.updateMany).mockResolvedValueOnce({ count: 1 });
       vi.mocked(databaseService.booking.findUnique).mockResolvedValueOnce(mockBooking);
-      vi.mocked(databaseService.car.update).mockResolvedValueOnce(mockBooking.car);
       vi.mocked(eventEmitterReadinessWatcher.waitUntilReady).mockRejectedValueOnce(
         new Error("Event emitter not ready"),
       );
@@ -696,7 +685,6 @@ describe("BookingConfirmationService", () => {
 
       vi.mocked(databaseService.booking.updateMany).mockResolvedValueOnce({ count: 1 });
       vi.mocked(databaseService.booking.findUnique).mockResolvedValueOnce(mockBooking);
-      vi.mocked(databaseService.car.update).mockResolvedValueOnce(mockBooking.car);
 
       await service.confirmFromPayment(mockPayment);
 

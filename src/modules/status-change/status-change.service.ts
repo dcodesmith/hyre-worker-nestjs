@@ -12,7 +12,8 @@ import { PinoLogger } from "nestjs-pino";
 import type { BookingWithRelations } from "../../types";
 import { BookingNotFoundException } from "../booking/booking.error";
 import { createBookingCompletionToken } from "../booking/booking-completion-token.helper";
-import { DatabaseService } from "../database/database.service";
+import { syncCarBookingStatus } from "../booking/car-booking-status.helper";
+import { DatabaseService, lockCarRow } from "../database/database.service";
 import { DomainOutboxService } from "../domain-outbox/domain-outbox.service";
 import { BookingStatusChangedHandler } from "../notification/handlers/booking-status-changed.handler";
 import {
@@ -77,12 +78,10 @@ export class StatusChangeService {
           status: BookingStatus.CONFIRMED,
           paymentStatus: PaymentStatus.PAID,
           type: { not: BookingType.AIRPORT_PICKUP },
+          deletedAt: null,
 
           chauffeurId: { not: null },
           startDate,
-          car: {
-            status: Status.BOOKED,
-          },
         },
         include: {
           car: { include: { owner: true } },
@@ -169,7 +168,6 @@ export class StatusChangeService {
           deletedAt: null,
           airportScheduleConflictAt: null,
           chauffeurId: { not: null },
-          car: { status: Status.BOOKED },
         },
         data: {
           status: BookingStatus.ACTIVE,
@@ -265,16 +263,13 @@ export class StatusChangeService {
   async updateBookingsFromActiveToCompleted(timestamp?: string) {
     try {
       const endDate = { lte: timestamp ? new Date(timestamp) : new Date() };
-      // Query for BOOKED cars only - cars with ACTIVE bookings should always be BOOKED
       const bookingsToUpdate = await this.databaseService.booking.findMany({
         where: {
           status: BookingStatus.ACTIVE,
           paymentStatus: PaymentStatus.PAID,
           type: { not: BookingType.AIRPORT_PICKUP },
+          deletedAt: null,
           endDate,
-          car: {
-            status: Status.BOOKED,
-          },
         },
         include: {
           car: { include: { owner: true } },
@@ -411,6 +406,8 @@ export class StatusChangeService {
       completionTokenHash?: string;
     },
   ): Promise<BookingWithRelations | null> {
+    await lockCarRow(tx, booking.carId);
+
     const oldStatus = booking.status;
     const completedAt = new Date();
     const updated = await tx.booking.updateMany({
@@ -450,32 +447,18 @@ export class StatusChangeService {
       },
     });
 
-    const hasUpcomingBooking = await tx.booking.findFirst({
-      where: {
-        carId: booking.carId,
-        status: BookingStatus.CONFIRMED,
-        paymentStatus: PaymentStatus.PAID,
-        id: { not: booking.id },
-        startDate: {
-          gte: booking.endDate,
-        },
-      },
+    const { targetStatus } = await syncCarBookingStatus(tx, booking.carId, {
+      excludeBookingId: booking.id,
     });
 
-    if (hasUpcomingBooking) {
+    if (targetStatus === Status.BOOKED) {
       this.logger.info(
         {
           carId: booking.carId,
-          upcomingBookingId: hasUpcomingBooking.id,
-          upcomingBookingStatus: hasUpcomingBooking.status,
+          bookingId: booking.id,
         },
-        "Car remains BOOKED due to upcoming booking",
+        "Car remains BOOKED due to remaining blocking booking",
       );
-    } else {
-      await tx.car.update({
-        where: { id: booking.carId },
-        data: { status: Status.AVAILABLE },
-      });
     }
 
     const existingReview = await tx.review.findUnique({

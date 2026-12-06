@@ -33,6 +33,7 @@ export async function setup() {
           .withUsername("testuser")
           .withPassword("testpassword")
           .withExposedPorts(5432) // Exposes 5432 inside container to a random host port
+          .withCommand(["postgres", "-c", "max_connections=300"])
           .withStartupTimeout(CONTAINER_STARTUP_TIMEOUT_MS)
           .start(),
       "PostgreSQL container",

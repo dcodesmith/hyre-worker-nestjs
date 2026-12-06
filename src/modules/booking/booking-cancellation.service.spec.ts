@@ -1,5 +1,5 @@
 import { Test, type TestingModule } from "@nestjs/testing";
-import { BookingStatus, PaymentStatus } from "@prisma/client";
+import { BookingStatus, PaymentStatus, Status } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import { DatabaseService } from "../database/database.service";
@@ -34,9 +34,10 @@ describe("BookingCancellationService", () => {
     booking: {
       findUnique: vi.fn(),
       findUniqueOrThrow: vi.fn(),
+      findFirst: vi.fn().mockResolvedValue(null),
     },
     car: {
-      update: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     extension: {
       findFirst: vi.fn(),
@@ -75,6 +76,8 @@ describe("BookingCancellationService", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     txMock.extension.findFirst.mockResolvedValue(null);
+    txMock.booking.findFirst.mockResolvedValue(null);
+    txMock.car.updateMany.mockResolvedValue({ count: 1 });
     bookingModificationPolicyServiceMock.assertCancellableStatus.mockImplementation(
       (booking: { status: BookingStatus; paymentStatus: PaymentStatus }) => {
         if (
@@ -181,7 +184,7 @@ describe("BookingCancellationService", () => {
       user: { id: "user-1", name: "Ada", email: "ada@example.com", address: "Private St" },
       legs: [],
     });
-    txMock.car.update.mockResolvedValueOnce({ id: "car-1", status: "AVAILABLE" });
+    txMock.car.updateMany.mockResolvedValueOnce({ count: 1 });
     txMock.$queryRaw
       .mockResolvedValueOnce([{ id: "car-1" }])
       .mockResolvedValueOnce([{ id: "booking-1" }])
@@ -223,9 +226,21 @@ describe("BookingCancellationService", () => {
         "user-1",
       ]),
     );
-    expect(txMock.car.update).toHaveBeenCalledWith({
-      where: { id: "car-1" },
-      data: { status: "AVAILABLE" },
+    expect(txMock.booking.findFirst).toHaveBeenCalledWith({
+      where: {
+        carId: "car-1",
+        deletedAt: null,
+        id: { not: "booking-1" },
+        OR: [
+          { status: { in: [BookingStatus.CONFIRMED, BookingStatus.ACTIVE] } },
+          { status: BookingStatus.PENDING, paymentStatus: PaymentStatus.PAID },
+        ],
+      },
+      select: { id: true },
+    });
+    expect(txMock.car.updateMany).toHaveBeenCalledWith({
+      where: { id: "car-1", status: Status.BOOKED },
+      data: { status: Status.AVAILABLE },
     });
     expect(bookingEligibilityServiceMock.reversePendingReferralRewards).toHaveBeenCalledWith(
       txMock,
@@ -243,6 +258,40 @@ describe("BookingCancellationService", () => {
       true,
       responseNow,
     );
+  });
+
+  it("preserves car BOOKED status when cancelling one booking while another blocking booking remains", async () => {
+    const policyNow = new Date("2026-08-01T23:59:58.000Z");
+    const responseNow = new Date("2026-08-01T23:59:59.000Z");
+    txMock.booking.findUnique.mockResolvedValueOnce({
+      id: "booking-1",
+      userId: "user-1",
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      startDate: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      carId: "car-1",
+    });
+    txMock.booking.findUniqueOrThrow.mockResolvedValueOnce({
+      id: "booking-1",
+      status: BookingStatus.CANCELLED,
+      car: { owner: { id: "owner-1", name: "Fleet Co", chauffeurs: [] } },
+      user: { id: "user-1", name: "Ada", email: "ada@example.com" },
+      legs: [],
+    });
+    txMock.booking.findFirst.mockResolvedValueOnce({ id: "booking-remaining" });
+    txMock.$queryRaw
+      .mockResolvedValueOnce([{ id: "car-1" }])
+      .mockResolvedValueOnce([{ id: "booking-1" }])
+      .mockResolvedValueOnce([{ policyNow }])
+      .mockResolvedValueOnce([{ id: "booking-1" }])
+      .mockResolvedValueOnce([{ policyNow: responseNow }]);
+
+    await service.cancelBooking("booking-1", "user-1", "User requested cancellation");
+
+    expect(txMock.car.updateMany).toHaveBeenCalledWith({
+      where: { id: "car-1", status: Status.AVAILABLE },
+      data: { status: Status.BOOKED },
+    });
   });
 
   it("rejects cancellation while an extension payment is pending", async () => {
@@ -294,7 +343,7 @@ describe("BookingCancellationService", () => {
         user: {},
         legs: [],
       });
-      txMock.car.update.mockResolvedValueOnce({ id: "car-1", status: "AVAILABLE" });
+      txMock.car.updateMany.mockResolvedValueOnce({ count: 1 });
 
       await expect(
         service.cancelBooking("booking-1", "user-1", "User requested cancellation"),
