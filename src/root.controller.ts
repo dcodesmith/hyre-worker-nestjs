@@ -1,4 +1,4 @@
-import { Controller, Get } from "@nestjs/common";
+import { Controller, Get, Query } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { EnvConfig } from "./config/env.config";
 
@@ -18,7 +18,16 @@ export class RootController {
   constructor(private readonly configService: ConfigService<EnvConfig>) {}
 
   @Get()
-  getRootInfo(): RootInfoResponse {
+  getRootInfo(@Query("tz") tz?: string): RootInfoResponse {
+    const now = new Date();
+    const timestamp = tz
+      ? new Intl.DateTimeFormat("en-GB", {
+          timeZone: tz,
+          dateStyle: "short",
+          timeStyle: "medium",
+        }).format(now)
+      : now.toISOString();
+
     return {
       service: "hyre-worker-nestjs",
       status: "ok",
@@ -27,7 +36,7 @@ export class RootController {
         version: this.configService.get("DEPLOYMENT_VERSION", { infer: true }) ?? "unknown",
         commit: this.configService.get("DEPLOYMENT_COMMIT", { infer: true }) ?? "unknown",
       },
-      timestamp: new Date().toISOString(),
+      timestamp,
     };
   }
 }
