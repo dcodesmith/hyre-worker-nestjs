@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 const MAX_FILES = 5;
 const MAX_LINES = 150;
 
-const TEST_FILE_PATTERN = /\.(test|spec|e2e-spec)\.(ts|tsx|js|jsx|mjs)$/i;
+const TEST_FILE_PATTERN = /^(?:(?:src|scripts)\/.+\.(?:test|spec)\.ts|test\/.+\.e2e-spec\.ts)$/i;
 
 const BLOCKED_PATH_PATTERNS = [
   /^\.github\//,
@@ -61,10 +61,11 @@ export function evaluateAutofixPolicy(input) {
 
   for (const file of files) {
     const filePath = String(file.path ?? "");
+    const status = String(file.status ?? "M");
     const changed = Number(file.additions ?? 0) + Number(file.deletions ?? 0);
     totalLines += changed;
 
-    if (TEST_FILE_PATTERN.test(filePath)) {
+    if (TEST_FILE_PATTERN.test(filePath) && status !== "D") {
       hasTestFile = true;
     }
     if (BLOCKED_PATH_PATTERNS.some((pattern) => pattern.test(filePath))) {
@@ -95,21 +96,35 @@ export function evaluateAutofixPolicy(input) {
 }
 
 function readDiffNumstat(baseRef, headRef) {
-  const output = execFileSync("git", ["diff", "--numstat", `${baseRef}...${headRef}`], {
-    encoding: "utf8",
-  });
+  const statusOutput = execFileSync(
+    "git",
+    ["diff", "--no-renames", "--name-status", "-z", `${baseRef}...${headRef}`],
+    { encoding: "utf8" },
+  );
+  const statusTokens = statusOutput.split("\0").filter((token) => token.length > 0);
+  const statusByPath = new Map();
+  for (let i = 0; i + 1 < statusTokens.length; i += 2) {
+    statusByPath.set(statusTokens[i + 1], statusTokens[i].slice(0, 1));
+  }
+
+  const output = execFileSync(
+    "git",
+    ["diff", "--no-renames", "--numstat", "-z", `${baseRef}...${headRef}`],
+    { encoding: "utf8" },
+  );
   return output
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const [addRaw, delRaw, ...pathParts] = line.split("\t");
+    .split("\0")
+    .filter((record) => record.length > 0)
+    .map((record) => {
+      const [addRaw, delRaw, ...pathParts] = record.split("\t");
+      const filePath = pathParts.join("\t");
       const additions = addRaw === "-" ? 0 : Number.parseInt(addRaw, 10) || 0;
       const deletions = delRaw === "-" ? 0 : Number.parseInt(delRaw, 10) || 0;
       return {
         additions,
         deletions,
-        path: pathParts.join("\t"),
+        path: filePath,
+        status: statusByPath.get(filePath) ?? "M",
       };
     });
 }

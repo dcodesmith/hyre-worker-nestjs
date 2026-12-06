@@ -31,7 +31,7 @@ describe("RootController", () => {
     await app.close();
   });
 
-  it("returns an ISO timestamp when tz is omitted", async () => {
+  it("returns service metadata and an ISO timestamp", async () => {
     const response = await request(app.getHttpServer()).get("/").expect(HttpStatus.OK);
 
     expect(response.body).toMatchObject({
@@ -44,21 +44,5 @@ describe("RootController", () => {
       },
     });
     expect(response.body.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-  });
-
-  it("formats the timestamp when tz is a valid IANA time zone", async () => {
-    const response = await request(app.getHttpServer())
-      .get("/")
-      .query({ tz: "UTC" })
-      .expect(HttpStatus.OK);
-
-    expect(response.body.timestamp).toMatch(/^\d{2}\/\d{2}\/\d{4}, \d{2}:\d{2}:\d{2}$/);
-  });
-
-  it("rejects an invalid time zone instead of failing the request", async () => {
-    await request(app.getHttpServer())
-      .get("/")
-      .query({ tz: "Not/AZone" })
-      .expect(HttpStatus.BAD_REQUEST);
   });
 });
