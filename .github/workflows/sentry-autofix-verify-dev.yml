@@ -102,6 +102,11 @@ jobs:
           ISSUE_ID: ${{ steps.pr.outputs.issue_id }}
         run: |
           SHORT_SHA="${TARGET_SHA:0:7}"
+          if [ "$DEPLOY_CONCLUSION" = "cancelled" ] || [ "$DEPLOY_CONCLUSION" = "skipped" ]; then
+            echo "Deploy conclusion is '${DEPLOY_CONCLUSION}' for ${SHORT_SHA}; skipping verification and rollback."
+            exit 0
+          fi
+
           if [ "$DEPLOY_CONCLUSION" = "success" ] && [ "$VERIFY_OUTCOME" = "success" ]; then
             gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "Immediate dev API verification passed on \`dev-$SHORT_SHA\` (commit \`$TARGET_SHA\`). Delayed Sentry recurrence check will finalize resolution in 15–30 minutes."
             if [ -n "$SENTRY_API_TOKEN" ] && [ -n "$ISSUE_ID" ]; then
@@ -114,21 +119,37 @@ jobs:
             exit 0
           fi
 
+          if [ "$DEPLOY_CONCLUSION" = "success" ]; then
+            LIVE_SHA="$(curl -sS --max-time 15 https://hyre-worker-nestjs.fly.dev/ | jq -r '.deployment.commit // empty' || true)"
+            if printf '%s' "$LIVE_SHA" | grep -Eq '^[0-9a-f]{40}$' && [ "$LIVE_SHA" != "$TARGET_SHA" ]; then
+              git fetch origin main --depth=50 >/dev/null 2>&1 || true
+              if git merge-base --is-ancestor "$TARGET_SHA" "$LIVE_SHA" >/dev/null 2>&1; then
+                echo "Superseded by newer dev deployment ${LIVE_SHA}; skipping rollback."
+                exit 0
+              fi
+            fi
+          fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           REVERT_BRANCH="revert/sentry-${PR_NUMBER}-${SHORT_SHA}"
-          git fetch origin main
-          git checkout -b "$REVERT_BRANCH" origin/main
-          git revert --no-edit -m 1 "$TARGET_SHA" || git revert --no-edit "$TARGET_SHA"
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git push origin "$REVERT_BRANCH"
+          if ! git ls-remote --exit-code --heads origin "$REVERT_BRANCH" >/dev/null 2>&1; then
+            git fetch origin main
+            git checkout -b "$REVERT_BRANCH" origin/main
+            git revert --no-edit -m 1 "$TARGET_SHA" || git revert --no-edit "$TARGET_SHA"
+            git push origin "$REVERT_BRANCH"
+          fi
 
-          REVERT_URL="$(gh pr create \
-            --repo "$GITHUB_REPOSITORY" \
-            --base main \
-            --head "$REVERT_BRANCH" \
-            --title "revert: roll back Sentry autofix #${PR_NUMBER} (${SHORT_SHA})" \
-            --body "Automated rollback because Fly dev deploy/verification failed for commit \`${TARGET_SHA}\` (PR #${PR_NUMBER}, Sentry issue \`${ISSUE_ID:-unknown}\`).")"
+          REVERT_URL="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$REVERT_BRANCH" --state open --json url --jq '.[0].url // empty')"
+          if [ -z "$REVERT_URL" ]; then
+            REVERT_URL="$(gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head "$REVERT_BRANCH" \
+              --title "revert: roll back Sentry autofix #${PR_NUMBER} (${SHORT_SHA})" \
+              --body "Automated rollback because Fly dev deploy/verification failed for commit \`${TARGET_SHA}\` (PR #${PR_NUMBER}, Sentry issue \`${ISSUE_ID:-unknown}\`).")"
+          fi
 
           gh label create "sentry-reverted" --repo "$GITHUB_REPOSITORY" --force --color "B91C1C" --description "Reverted after failed dev verification or recurrence" || true
           gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "sentry-reverted" || true

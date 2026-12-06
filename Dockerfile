@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # STAGE 1: Build
 FROM node:22.12.0-bookworm-slim AS builder
 
@@ -8,8 +9,8 @@ WORKDIR /app
 # it does NOT persist into the final production image.
 ARG DATABASE_URL=postgresql://placeholder:placeholder@localhost:5432/placeholder
 
-# Install openssl so Prisma can detect the correct engine binary
-RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*
+# Install openssl so Prisma can detect the correct engine binary (ca-certificates for Sentry CLI upload)
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl && rm -rf /var/lib/apt/lists/*
 
 # Update corepack (bundled version has outdated signing keys) and enable pnpm
 RUN npm install -g corepack@latest && corepack enable pnpm
@@ -28,6 +29,22 @@ RUN pnpm install --offline --frozen-lockfile
 
 # Build the NestJS app (prisma generate runs as part of the build script)
 RUN pnpm build
+
+# Inject Debug IDs and upload compiled source maps to Sentry when configured in CI
+ARG SENTRY_ORG=""
+ARG SENTRY_PROJECT=""
+ARG SENTRY_RELEASE=""
+RUN --mount=type=secret,id=sentry_auth_token \
+  if [ -s /run/secrets/sentry_auth_token ] && [ -n "$SENTRY_ORG" ] && [ -n "$SENTRY_PROJECT" ]; then \
+    SENTRY_AUTH_TOKEN="$(cat /run/secrets/sentry_auth_token)" \
+    SENTRY_ORG="$SENTRY_ORG" \
+    SENTRY_PROJECT="$SENTRY_PROJECT" \
+    npx --yes @sentry/cli@4.6.0 sourcemaps inject ./dist && \
+    SENTRY_AUTH_TOKEN="$(cat /run/secrets/sentry_auth_token)" \
+    SENTRY_ORG="$SENTRY_ORG" \
+    SENTRY_PROJECT="$SENTRY_PROJECT" \
+    npx --yes @sentry/cli@4.6.0 sourcemaps upload ${SENTRY_RELEASE:+--release "$SENTRY_RELEASE"} ./dist; \
+  fi
 
 # Prune dev dependencies for a tiny final image
 RUN pnpm prune --prod --ignore-scripts && cp -R node_modules /tmp/node_modules_prod

@@ -5,7 +5,7 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: write
 
 jobs:
@@ -50,6 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           ELIGIBLE: ${{ steps.eval.outputs.eligible }}
           AUTO_MERGE_ENABLED: ${{ vars.AUTOFIX_AUTO_MERGE_ENABLED }}
           FILE_COUNT: ${{ steps.eval.outputs.file_count }}
@@ -58,10 +59,12 @@ jobs:
         run: |
           STATUS_LINE="Human review required"
           if [ "$ELIGIBLE" = "true" ] && [ "$AUTO_MERGE_ENABLED" = "true" ]; then
-            gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash
+            gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$HEAD_SHA"
             STATUS_LINE="Auto-merge (squash) enabled — waiting for required CI checks"
           elif [ "$ELIGIBLE" = "true" ]; then
             STATUS_LINE="Eligible for auto-merge, but AUTOFIX_AUTO_MERGE_ENABLED != true (shadow mode — waiting for human merge)"
+          else
+            gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --disable-auto >/dev/null 2>&1 || true
           fi
 
           BODY="$(printf '%s\n' \

@@ -14,6 +14,7 @@ When triggered by a Sentry alert for `dcodesmith/hyre-worker-nestjs`:
 
 ## 2. Context Gathering
 - Use read-only **Sentry MCP** (or Sentry API if MCP is unavailable) to pull the full stack trace, breadcrumbs, release SHA, suspect commits, and any `trace_id` / `request_id` correlation tags. Preserve `trace_id` / `request_id` propagation everywhere touched.
+- If read-only **Grafana MCP** is connected and the Sentry stack trace + source code are not sufficient (for example, async BullMQ jobs, DB/Redis timeouts, or cross-service errors), query Grafana Tempo/Loki using `otel.trace_id`. Skip Grafana when root cause is already clear from Sentry and local code.
 
 ## 3. Minimal Root-Cause Fix & Regression Test
 - Reproduce the bug with a **failing test first** (`*.spec.ts`, `*.test.ts`, or `*.e2e-spec.ts`), then apply the smallest root-cause diff so tests pass.

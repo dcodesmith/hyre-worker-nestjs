@@ -220,9 +220,19 @@ jobs:
         env:
           DEPLOYMENT_COMMIT: ${{ needs.verify.outputs.deploy_sha }}
           DEPLOYMENT_VERSION: ${{ needs.verify.outputs.release_version }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
+          SENTRY_ARGS=(
+            --build-arg "SENTRY_ORG=tripdly-tech-limited"
+            --build-arg "SENTRY_PROJECT=hyre-worker-nestjs"
+            --build-arg "SENTRY_RELEASE=$DEPLOYMENT_VERSION"
+          )
+          if [ -n "$SENTRY_AUTH_TOKEN" ]; then
+            SENTRY_ARGS+=(--build-secret "sentry_auth_token=$SENTRY_AUTH_TOKEN")
+          fi
           flyctl deploy \
             --remote-only \
+            "${SENTRY_ARGS[@]}" \
             --config fly.production.toml \
             --app "$PRODUCTION_APP" \
             --strategy rolling \

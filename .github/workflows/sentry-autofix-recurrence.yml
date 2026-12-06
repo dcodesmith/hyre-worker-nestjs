@@ -24,13 +24,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SENTRY_API_TOKEN: ${{ secrets.SENTRY_API_TOKEN }}
         run: |
+          set -o pipefail
           if [ -z "$SENTRY_API_TOKEN" ]; then
             echo "SENTRY_API_TOKEN secret not configured; skipping Sentry recurrence API check."
             exit 0
           fi
 
           NOW_EPOCH="$(date -u +%s)"
-          PRS_JSON="$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --base main --limit 20 --json number,headRefName,mergedAt,mergeCommit,body,url,labels)"
+          PRS_JSON="$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --base main --limit 50 --json number,headRefName,mergedAt,mergeCommit,body,url,labels)"
 
           printf '%s' "$PRS_JSON" | jq -c '.[] | select(.headRefName | startswith("fix/sentry-"))' | while read -r pr; do
             LABELS="$(printf '%s' "$pr" | jq -r '[.labels[].name] | join(",")')"
@@ -56,20 +57,31 @@ jobs:
               continue
             fi
 
-            EVENTS_COUNT="$(curl -sS -f "https://us.sentry.io/api/0/issues/${ISSUE_ID}/events/?query=release:${RELEASE_TAG}" \
-              -H "Authorization: Bearer ${SENTRY_API_TOKEN}" | jq 'length')"
+            RESP_FILE="$(mktemp)"
+            HTTP_CODE="$(curl -sS -o "$RESP_FILE" -w '%{http_code}' "https://us.sentry.io/api/0/issues/${ISSUE_ID}/events/?query=release:${RELEASE_TAG}" \
+              -H "Authorization: Bearer ${SENTRY_API_TOKEN}" || echo "000")"
+            if [ "$HTTP_CODE" != "200" ] || ! jq -e 'type == "array"' "$RESP_FILE" >/dev/null 2>&1; then
+              echo "Sentry events lookup failed for issue ${ISSUE_ID} (HTTP ${HTTP_CODE}); skipping."
+              rm -f "$RESP_FILE"
+              continue
+            fi
+            EVENTS_COUNT="$(jq 'length' "$RESP_FILE")"
+            rm -f "$RESP_FILE"
 
             if [ "$EVENTS_COUNT" -eq 0 ]; then
+              if ! curl -sS -f -X PUT "https://us.sentry.io/api/0/issues/${ISSUE_ID}/" \
+                -H "Authorization: Bearer ${SENTRY_API_TOKEN}" \
+                -H "Content-Type: application/json" \
+                -d '{"status":"resolved"}' >/dev/null; then
+                echo "Failed to resolve Sentry issue ${ISSUE_ID}; will retry next run."
+                continue
+              fi
+
               NOTE_PAYLOAD="$(jq -nc --arg text "Verified on Fly dev (${RELEASE_TAG}, commit ${MERGE_SHA}) for ${PR_URL}: 0 recurrences after $((AGE_SECONDS / 60)) minutes. Marking resolved." '{text: $text}')"
               curl -sS -f -X POST "https://us.sentry.io/api/0/issues/${ISSUE_ID}/comments/" \
                 -H "Authorization: Bearer ${SENTRY_API_TOKEN}" \
                 -H "Content-Type: application/json" \
                 -d "$NOTE_PAYLOAD" >/dev/null || true
-
-              curl -sS -f -X PUT "https://us.sentry.io/api/0/issues/${ISSUE_ID}/" \
-                -H "Authorization: Bearer ${SENTRY_API_TOKEN}" \
-                -H "Content-Type: application/json" \
-                -d '{"status":"resolved"}' >/dev/null || true
 
               gh label create "sentry-verified" --repo "$GITHUB_REPOSITORY" --force --color "059669" --description "0 Sentry recurrences verified after dev deploy" || true
               gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "sentry-verified" || true
@@ -78,18 +90,27 @@ jobs:
               git config user.name "github-actions[bot]"
               git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
               REVERT_BRANCH="revert/sentry-${PR_NUMBER}-${MERGE_SHA:0:7}"
-              git fetch origin main
-              git checkout -b "$REVERT_BRANCH" origin/main
-              git revert --no-edit -m 1 "$MERGE_SHA" || git revert --no-edit "$MERGE_SHA"
               git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-              git push origin "$REVERT_BRANCH"
+              if ! git ls-remote --exit-code --heads origin "$REVERT_BRANCH" >/dev/null 2>&1; then
+                git fetch origin main
+                git checkout -B "$REVERT_BRANCH" origin/main
+                if ! (git revert --no-edit -m 1 "$MERGE_SHA" || git revert --no-edit "$MERGE_SHA"); then
+                  git revert --abort >/dev/null 2>&1 || true
+                  gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "Detected $EVENTS_COUNT Sentry recurrence(s) on \`$RELEASE_TAG\`, but automated \`git revert\` had a merge conflict. Manual revert required." || true
+                  continue
+                fi
+                git push origin "$REVERT_BRANCH"
+              fi
 
-              REVERT_URL="$(gh pr create \
-                --repo "$GITHUB_REPOSITORY" \
-                --base main \
-                --head "$REVERT_BRANCH" \
-                --title "revert: error recurred after #${PR_NUMBER} (${RELEASE_TAG})" \
-                --body "Automated rollback because Sentry issue \`${ISSUE_ID}\` reported ${EVENTS_COUNT} recurrence(s) on release \`${RELEASE_TAG}\`.")"
+              REVERT_URL="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$REVERT_BRANCH" --state open --json url --jq '.[0].url // empty')"
+              if [ -z "$REVERT_URL" ]; then
+                REVERT_URL="$(gh pr create \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --base main \
+                  --head "$REVERT_BRANCH" \
+                  --title "revert: error recurred after #${PR_NUMBER} (${RELEASE_TAG})" \
+                  --body "Automated rollback because Sentry issue \`${ISSUE_ID}\` reported ${EVENTS_COUNT} recurrence(s) on release \`${RELEASE_TAG}\`.")"
+              fi
 
               NOTE_PAYLOAD="$(jq -nc --arg text "Detected ${EVENTS_COUNT} recurrence(s) on ${RELEASE_TAG} after ${PR_URL}. Opened revert PR: ${REVERT_URL}. Halting auto-retries." '{text: $text}')"
               curl -sS -f -X POST "https://us.sentry.io/api/0/issues/${ISSUE_ID}/comments/" \
