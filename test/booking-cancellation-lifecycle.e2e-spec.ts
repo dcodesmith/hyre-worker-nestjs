@@ -321,6 +321,12 @@ describe("Booking cancellation & lifecycle resilience E2E", () => {
     const carAfterCancel = await factory.getCarById(carId);
     expect(carAfterCancel?.status).toBe(Status.BOOKED);
 
+    // Simulate a drifted car.status = AVAILABLE and confirm end reminders, completion, and payout still execute
+    await databaseService.car.update({
+      where: { id: carId },
+      data: { status: Status.AVAILABLE },
+    });
+
     const fixedEndCheckNow = new Date("2026-08-10T10:30:30.000Z");
     const fixedEndTarget = new Date(fixedEndCheckNow.getTime() + ONE_HOUR_MS);
     await databaseService.booking.update({
@@ -353,11 +359,6 @@ describe("Booking cancellation & lifecycle resilience E2E", () => {
     });
     expect(endReminderEvents.length).toBeGreaterThan(0);
 
-    // Simulate a drifted car.status = AVAILABLE and confirm completion + payout still execute
-    await databaseService.car.update({
-      where: { id: carId },
-      data: { status: Status.AVAILABLE },
-    });
     await databaseService.booking.update({
       where: { id: booking1.id },
       data: { endDate: new Date(Date.now() - 30 * 1000) },
