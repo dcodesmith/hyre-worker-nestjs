@@ -7,7 +7,6 @@ import {
   type Payment,
   PaymentStatus,
   Prisma,
-  Status,
 } from "@prisma/client";
 import type { Queue } from "bullmq";
 import { PinoLogger } from "nestjs-pino";
@@ -19,6 +18,7 @@ import type { FlightAlertJobData } from "../flightaware/flightaware-alert.interf
 import { BookingConfirmedHandler } from "../notification/handlers/booking-confirmed.handler";
 import { ChauffeurAssignedHandler } from "../notification/handlers/chauffeur-assigned.handler";
 import { NotificationOutboxService } from "../notification/notification-outbox.service";
+import { syncCarBookingStatus } from "./car-booking-status.helper";
 
 /**
  * Service for confirming bookings after successful payment.
@@ -173,6 +173,10 @@ export class BookingConfirmationService {
         }
       }
 
+      await syncCarBookingStatus(tx, pendingBooking.carId, {
+        knownBlockingBooking: true,
+      });
+
       return confirmedBooking;
     });
 
@@ -199,46 +203,10 @@ export class BookingConfirmationService {
       "Booking confirmed after payment",
     );
 
-    // Update car status to BOOKED to prevent double-booking
-    await this.updateCarStatusToBooked(updatedBooking.carId, bookingId);
-
     void this.queuePaidBookingFlightAlert(updatedBooking);
     await this.emitBookingConfirmedEvent(updatedBooking);
 
     return true;
-  }
-
-  /**
-   * Update the car status to BOOKED to prevent double-booking.
-   * This is a non-blocking operation - car status update failure should not fail the confirmation.
-   */
-  private async updateCarStatusToBooked(carId: string, bookingId: string): Promise<void> {
-    try {
-      await this.databaseService.car.update({
-        where: { id: carId },
-        data: { status: Status.BOOKED },
-      });
-
-      this.logger.info(
-        {
-          carId,
-          bookingId,
-          newStatus: Status.BOOKED,
-        },
-        "Car status updated to BOOKED",
-      );
-    } catch (error) {
-      // Log but don't throw - car status update failure shouldn't fail the confirmation
-      // The booking is already confirmed, and the car can be manually updated if needed
-      this.logger.error(
-        {
-          carId,
-          bookingId,
-          error: error instanceof Error ? error.message : String(error),
-        },
-        "Failed to update car status to BOOKED",
-      );
-    }
   }
 
   private async queuePaidBookingFlightAlert(booking: BookingWithRelations): Promise<void> {

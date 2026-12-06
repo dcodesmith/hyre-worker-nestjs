@@ -45,11 +45,12 @@ describe("StatusChangeService", () => {
               updateMany: vi.fn(),
             },
             car: {
-              update: vi.fn(),
+              updateMany: vi.fn().mockResolvedValue({ count: 1 }),
             },
             review: {
               findUnique: vi.fn(),
             },
+            $queryRaw: vi.fn().mockResolvedValue([{ id: "car-1" }]),
             $transaction: vi.fn(),
           },
         },
@@ -91,12 +92,12 @@ describe("StatusChangeService", () => {
       where: expect.objectContaining({
         status: BookingStatus.CONFIRMED,
         paymentStatus: PaymentStatus.PAID,
+        deletedAt: null,
         chauffeurId: { not: null },
         startDate: {
           gte: expect.any(Date),
           lte: expect.any(Date),
         },
-        car: { status: Status.BOOKED },
       }),
       include: {
         car: { include: { owner: true } },
@@ -188,8 +189,8 @@ describe("StatusChangeService", () => {
         status: BookingStatus.ACTIVE,
         paymentStatus: PaymentStatus.PAID,
         type: { not: BookingType.AIRPORT_PICKUP },
+        deletedAt: null,
         endDate: { lte: expect.any(Date) },
-        car: { status: Status.BOOKED },
       },
       include: {
         car: { include: { owner: true } },
@@ -218,7 +219,7 @@ describe("StatusChangeService", () => {
     vi.mocked(mockDatabaseService.booking.findMany).mockResolvedValue([mockBooking]);
 
     const bookingFindFirstMock = vi.fn().mockResolvedValue(null);
-    const carUpdateMock = vi.fn().mockResolvedValue({ id: "car-1", status: Status.AVAILABLE });
+    const carUpdateManyMock = vi.fn().mockResolvedValue({ count: 1 });
 
     const reviewFindUniqueMock = vi.fn().mockResolvedValue(null);
 
@@ -228,7 +229,7 @@ describe("StatusChangeService", () => {
       status: BookingStatus.COMPLETED,
     });
     vi.mocked(mockDatabaseService.booking.findFirst).mockImplementation(bookingFindFirstMock);
-    vi.mocked(mockDatabaseService.car.update).mockImplementation(carUpdateMock);
+    vi.mocked(mockDatabaseService.car.updateMany).mockImplementation(carUpdateManyMock);
     vi.mocked(mockDatabaseService.review.findUnique).mockImplementation(reviewFindUniqueMock);
 
     vi.mocked(mockDatabaseService.$transaction).mockImplementation(
@@ -240,19 +241,22 @@ describe("StatusChangeService", () => {
     const result = await service.updateBookingsFromActiveToCompleted();
 
     expect(mockDatabaseService.$transaction).toHaveBeenCalledOnce();
-    expect(bookingFindFirstMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          carId: "car-1",
-          status: BookingStatus.CONFIRMED,
-        }),
-      }),
-    );
-    expect(carUpdateMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ status: Status.AVAILABLE }),
-      }),
-    );
+    expect(bookingFindFirstMock).toHaveBeenCalledWith({
+      where: {
+        carId: "car-1",
+        deletedAt: null,
+        id: { not: "2" },
+        OR: [
+          { status: { in: [BookingStatus.CONFIRMED, BookingStatus.ACTIVE] } },
+          { status: BookingStatus.PENDING, paymentStatus: PaymentStatus.PAID },
+        ],
+      },
+      select: { id: true },
+    });
+    expect(carUpdateManyMock).toHaveBeenCalledWith({
+      where: { id: "car-1", status: Status.BOOKED },
+      data: { status: Status.AVAILABLE },
+    });
 
     expect(reviewFindUniqueMock).toHaveBeenCalledWith({
       where: { bookingId: "2" },
@@ -304,9 +308,7 @@ describe("StatusChangeService", () => {
       status: BookingStatus.COMPLETED,
     });
     vi.mocked(mockDatabaseService.booking.findFirst).mockResolvedValue(null);
-    vi.mocked(mockDatabaseService.car.update).mockResolvedValue(
-      createCar({ id: "car-2", status: Status.AVAILABLE }),
-    );
+    vi.mocked(mockDatabaseService.car.updateMany).mockResolvedValue({ count: 1 });
     vi.mocked(mockDatabaseService.review.findUnique).mockResolvedValue(null);
     vi.mocked(mockDatabaseService.$transaction).mockImplementation(
       async <T>(callback: (tx: DatabaseService) => Promise<T>): Promise<T> =>
@@ -342,9 +344,7 @@ describe("StatusChangeService", () => {
       status: BookingStatus.COMPLETED,
     });
     vi.mocked(mockDatabaseService.booking.findFirst).mockResolvedValue(null);
-    vi.mocked(mockDatabaseService.car.update).mockResolvedValue(
-      createCar({ id: "car-3", status: Status.AVAILABLE }),
-    );
+    vi.mocked(mockDatabaseService.car.updateMany).mockResolvedValue({ count: 1 });
     vi.mocked(mockDatabaseService.review.findUnique).mockResolvedValue(null);
     vi.mocked(mockDatabaseService.$transaction).mockImplementation(
       async <T>(callback: (tx: DatabaseService) => Promise<T>): Promise<T> =>
@@ -578,6 +578,42 @@ describe("StatusChangeService", () => {
 
     expect(mockDatabaseService.booking.findUnique).not.toHaveBeenCalled();
     expect(result).toBe("Skipped airport activation for airport-2: booking not eligible");
+  });
+
+  it("keeps car BOOKED after completion when another paid or confirmed booking remains", async () => {
+    const mockCar = createCar({
+      id: "car-4",
+      status: Status.AVAILABLE,
+    });
+    const mockBooking = createBooking({
+      id: "5",
+      status: BookingStatus.ACTIVE,
+      paymentStatus: PaymentStatus.PAID,
+      carId: "car-4",
+      car: mockCar,
+    });
+
+    vi.mocked(mockDatabaseService.booking.findMany).mockResolvedValue([mockBooking]);
+    vi.mocked(mockDatabaseService.booking.updateMany).mockResolvedValueOnce({ count: 1 });
+    vi.mocked(mockDatabaseService.booking.findUniqueOrThrow).mockResolvedValue({
+      ...mockBooking,
+      status: BookingStatus.COMPLETED,
+    });
+    vi.mocked(mockDatabaseService.booking.findFirst).mockResolvedValueOnce(
+      createBooking({ id: "upcoming-or-concurrent-booking" }),
+    );
+    vi.mocked(mockDatabaseService.review.findUnique).mockResolvedValue(null);
+    vi.mocked(mockDatabaseService.$transaction).mockImplementation(
+      async <T>(callback: (tx: DatabaseService) => Promise<T>): Promise<T> =>
+        callback(mockDatabaseService),
+    );
+
+    await service.updateBookingsFromActiveToCompleted();
+
+    expect(mockDatabaseService.car.updateMany).toHaveBeenCalledWith({
+      where: { id: "car-4", status: Status.AVAILABLE },
+      data: { status: Status.BOOKED },
+    });
   });
 
   it("should throw when airport activation bookingId is missing", async () => {

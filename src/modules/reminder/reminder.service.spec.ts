@@ -99,6 +99,18 @@ describe("ReminderService", () => {
 
       const result = await service.sendBookingStartReminders();
 
+      expect(databaseService.bookingLeg.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            booking: {
+              status: BookingStatus.CONFIRMED,
+              paymentStatus: PaymentStatus.PAID,
+              deletedAt: null,
+              chauffeur: { isNot: null },
+            },
+          }),
+        }),
+      );
       expect(notificationOutboxService.create).toHaveBeenCalledWith(
         expect.objectContaining({ eventType: "BOOKING_REMINDER" }),
         expect.objectContaining({
@@ -189,6 +201,17 @@ describe("ReminderService", () => {
 
       const result = await service.sendBookingEndReminders();
 
+      expect(databaseService.bookingLeg.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            booking: {
+              status: BookingStatus.ACTIVE,
+              paymentStatus: PaymentStatus.PAID,
+              deletedAt: null,
+            },
+          }),
+        }),
+      );
       expect(notificationOutboxService.create).toHaveBeenCalledWith(
         expect.objectContaining({ eventType: "BOOKING_REMINDER" }),
         expect.objectContaining({
