@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { HttpStatus, type INestApplication } from "@nestjs/common";
 import { Test, type TestingModule } from "@nestjs/testing";
+import { BookingStatus, PaymentStatus } from "@prisma/client";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module";
@@ -382,5 +383,149 @@ describe("Chauffeur capacity and manual assignment", () => {
         where: assignmentEventWhere,
       }),
     ).resolves.toBe(2);
+  });
+
+  async function setupOneChauffeurTwoCarFleet(prefix: string) {
+    const owner = await factory.createFleetOwner({
+      isOwnerDriver: false,
+      fleetOwnerStatus: "APPROVED",
+      hasOnboarded: true,
+    });
+    const chauffeur = await factory.createChauffeur({
+      fleetOwnerId: owner.id,
+      chauffeurApprovalStatus: "APPROVED",
+      chauffeurDisabledAt: null,
+    });
+    const [carA, carB] = await Promise.all([
+      factory.createCar(owner.id, { registrationNumber: `${prefix}-A-${randomUUID()}` }),
+      factory.createCar(owner.id, { registrationNumber: `${prefix}-B-${randomUUID()}` }),
+    ]);
+    const otherCustomer = await factory.createUser({
+      email: uniqueEmail(`${prefix}-other`),
+    });
+    return { owner, chauffeur, carA, carB, otherCustomer };
+  }
+
+  it("blocks pickupTime reschedule when an unassigned booking would oversell fleet chauffeur capacity", async () => {
+    const { owner, carA, carB, otherCustomer } = await setupOneChauffeurTwoCarFleet("resched-un");
+
+    const startA = new Date(2036, 4, 15, 8, 0, 0, 0);
+    const endA = new Date(2036, 4, 15, 20, 0, 0, 0);
+    const startB = new Date(2036, 4, 15, 22, 0, 0, 0);
+    const endB = new Date(2036, 4, 16, 4, 0, 0, 0);
+
+    const bookingA = await factory.createBooking(customerId, carA.id, {
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      startDate: startA,
+      endDate: endA,
+    });
+    await factory.createBookingLeg(bookingA.id, {
+      legDate: startA,
+      legStartTime: startA,
+      legEndTime: endA,
+    });
+    await databaseService.booking.create({
+      data: {
+        userId: otherCustomer.id,
+        carId: carB.id,
+        type: "NIGHT",
+        status: BookingStatus.CONFIRMED,
+        paymentStatus: PaymentStatus.PAID,
+        startDate: startB,
+        endDate: endB,
+        totalAmount: 50000,
+        pickupLocation: "Lagos Airport",
+        returnLocation: "Victoria Island",
+        bookingReference: `BOOK-SIBLING-${randomUUID().slice(0, 8)}`,
+      },
+    });
+
+    const conflictRes = await request(app.getHttpServer())
+      .patch(`/api/bookings/${bookingA.id}`)
+      .set("Cookie", cookie)
+      .send({ pickupTime: "10:30 AM" });
+
+    expect(conflictRes.status).toBe(HttpStatus.CONFLICT);
+    expect(conflictRes.body.errorCode).toBe("BOOKING_UPDATE_NOT_ALLOWED");
+
+    const unchanged = await databaseService.booking.findUniqueOrThrow({
+      where: { id: bookingA.id },
+      select: { startDate: true, endDate: true },
+    });
+    expect(unchanged.startDate).toEqual(startA);
+    expect(unchanged.endDate).toEqual(endA);
+
+    // Location-only edits remain allowed even when the fleet is at capacity
+    const addressRes = await request(app.getHttpServer())
+      .patch(`/api/bookings/${bookingA.id}`)
+      .set("Cookie", cookie)
+      .send({ pickupAddress: "456 Victoria Island, Lagos" });
+    expect(addressRes.status).toBe(HttpStatus.OK);
+
+    // Once the fleet has a second approved chauffeur, the same reschedule succeeds
+    await factory.createChauffeur({
+      fleetOwnerId: owner.id,
+      chauffeurApprovalStatus: "APPROVED",
+      chauffeurDisabledAt: null,
+    });
+    const allowedRes = await request(app.getHttpServer())
+      .patch(`/api/bookings/${bookingA.id}`)
+      .set("Cookie", cookie)
+      .send({ pickupTime: "10:30 AM" });
+    expect(allowedRes.status).toBe(HttpStatus.OK);
+  });
+
+  it("blocks pickupTime reschedule when an assigned booking would starve an unassigned sibling booking on a 1-chauffeur fleet", async () => {
+    const { chauffeur, carA, carB, otherCustomer } =
+      await setupOneChauffeurTwoCarFleet("resched-as");
+
+    const startA = new Date(2036, 5, 15, 8, 0, 0, 0);
+    const endA = new Date(2036, 5, 15, 20, 0, 0, 0);
+    const startB = new Date(2036, 5, 15, 22, 0, 0, 0);
+    const endB = new Date(2036, 5, 16, 4, 0, 0, 0);
+
+    const bookingA = await factory.createBooking(customerId, carA.id, {
+      chauffeurId: chauffeur.id,
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      startDate: startA,
+      endDate: endA,
+    });
+    await factory.createBookingLeg(bookingA.id, {
+      legDate: startA,
+      legStartTime: startA,
+      legEndTime: endA,
+    });
+    await databaseService.booking.create({
+      data: {
+        userId: otherCustomer.id,
+        carId: carB.id,
+        type: "NIGHT",
+        status: BookingStatus.CONFIRMED,
+        paymentStatus: PaymentStatus.PAID,
+        startDate: startB,
+        endDate: endB,
+        totalAmount: 50000,
+        pickupLocation: "Lagos Airport",
+        returnLocation: "Victoria Island",
+        bookingReference: `BOOK-SIBLING-${randomUUID().slice(0, 8)}`,
+      },
+    });
+
+    const conflictRes = await request(app.getHttpServer())
+      .patch(`/api/bookings/${bookingA.id}`)
+      .set("Cookie", cookie)
+      .send({ pickupTime: "10:30 AM" });
+
+    expect(conflictRes.status).toBe(HttpStatus.CONFLICT);
+    expect(conflictRes.body.errorCode).toBe("BOOKING_UPDATE_NOT_ALLOWED");
+
+    const unchanged = await databaseService.booking.findUniqueOrThrow({
+      where: { id: bookingA.id },
+      select: { startDate: true, endDate: true },
+    });
+    expect(unchanged.startDate).toEqual(startA);
+    expect(unchanged.endDate).toEqual(endA);
   });
 });

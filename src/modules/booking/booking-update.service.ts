@@ -8,7 +8,7 @@ import {
 } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
 import { buildBookingConflictQueryInterval } from "../../shared/availability-buffer.helper";
-import { DatabaseService, lockCarRow } from "../database/database.service";
+import { DatabaseService, lockCarRow, lockUserRow } from "../database/database.service";
 import { BookingUpdatedHandler } from "../notification/handlers/booking-updated.handler";
 import { ChauffeurAssignedHandler } from "../notification/handlers/chauffeur-assigned.handler";
 import { NotificationOutboxService } from "../notification/notification-outbox.service";
@@ -29,7 +29,11 @@ import {
   ExtensionPaymentPendingException,
 } from "./booking.error";
 import type { BookingWindowedUpdateInput, CurrentBookingRecord } from "./booking.interface";
-import { availableFleetChauffeurWhere } from "./booking-chauffeur-availability";
+import {
+  availableFleetChauffeurWhere,
+  fleetChauffeurCapacityQuery,
+  readFleetChauffeurCapacity,
+} from "./booking-chauffeur-availability";
 import { sanitizeBookingResponse } from "./booking-contact-privacy.helper";
 import { getDatabaseNow } from "./booking-modification-policy.helper";
 import type { BookingModificationPolicyInput } from "./booking-modification-policy.interface";
@@ -279,21 +283,19 @@ export class BookingUpdateService {
 
     try {
       return await this.databaseService.$transaction(async (tx) => {
-        if (newStartDate && newEndDate) {
-          const carExists = await lockCarRow(tx, currentBooking.carId);
-          if (!carExists) {
-            throw new CarNotAvailableException(currentBooking.carId);
-          }
-        }
+        const scheduleTargetOwner =
+          newStartDate && newEndDate
+            ? await this.lockCarAndOwnerForScheduleChange(tx, currentBooking.carId)
+            : null;
 
-        const bookingLocked = await this.lockEditableBookingState(
+        const lockedBooking = await this.lockEditableBookingState(
           tx,
           bookingId,
           userId,
           currentBooking.startDate,
           currentBooking.endDate,
         );
-        if (!bookingLocked) {
+        if (!lockedBooking) {
           throw new BookingStatusNotModifiableException(
             "edit",
             "Booking state changed during the update. Please retry",
@@ -311,19 +313,11 @@ export class BookingUpdateService {
         if (newStartDate) {
           this.bookingModificationPolicyService.assertWithinWindow(newStartDate, policyNow);
         }
-        if (newStartDate && newEndDate) {
-          await this.bookingValidationService.checkCarAvailability(
-            {
-              carId: currentBooking.carId,
-              startDate: newStartDate,
-              endDate: newEndDate,
-              excludeBookingId: currentBooking.id,
-            },
+        if (newStartDate && newEndDate && scheduleTargetOwner) {
+          await this.validateScheduleChangeAvailability(
             tx,
-          );
-          await this.assertAssignedChauffeurAvailability(
-            tx,
-            currentBooking,
+            { ...currentBooking, chauffeurId: lockedBooking.chauffeurId },
+            scheduleTargetOwner,
             newStartDate,
             newEndDate,
           );
@@ -450,9 +444,9 @@ export class BookingUpdateService {
     userId: string,
     currentStartDate: Date,
     currentEndDate: Date,
-  ): Promise<boolean> {
-    const rows = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT booking."id"
+  ): Promise<{ id: string; chauffeurId: string | null } | null> {
+    const rows = await tx.$queryRaw<Array<{ id: string; chauffeurId: string | null }>>`
+      SELECT booking."id", booking."chauffeurId"
       FROM "Booking" AS booking
       WHERE booking."id" = ${bookingId}
         AND booking."userId" = ${userId}
@@ -463,7 +457,7 @@ export class BookingUpdateService {
       FOR UPDATE OF booking
     `;
 
-    return rows.length > 0;
+    return rows[0] ?? null;
   }
 
   private getBookingDetailsById(bookingId: string) {
@@ -524,6 +518,63 @@ export class BookingUpdateService {
     return currentBooking;
   }
 
+  private async lockCarAndOwnerForScheduleChange(
+    tx: Prisma.TransactionClient,
+    carId: string,
+  ): Promise<{ ownerId: string; isOwnerDriver: boolean }> {
+    const carExists = await lockCarRow(tx, carId);
+    if (!carExists) {
+      throw new CarNotAvailableException(carId);
+    }
+
+    const car = await tx.car.findUnique({
+      where: { id: carId },
+      select: { ownerId: true },
+    });
+    if (!car) {
+      throw new CarNotAvailableException(carId);
+    }
+
+    await lockUserRow(tx, car.ownerId);
+    const owner = await tx.user.findUnique({
+      where: { id: car.ownerId },
+      select: { isOwnerDriver: true },
+    });
+    if (!owner) {
+      throw new CarNotAvailableException(carId);
+    }
+    return { ownerId: car.ownerId, isOwnerDriver: owner.isOwnerDriver };
+  }
+
+  private async validateScheduleChangeAvailability(
+    tx: Prisma.TransactionClient,
+    booking: CurrentBookingRecord,
+    scheduleTargetOwner: { ownerId: string; isOwnerDriver: boolean },
+    newStartDate: Date,
+    newEndDate: Date,
+  ): Promise<void> {
+    await this.bookingValidationService.checkCarAvailability(
+      {
+        carId: booking.carId,
+        startDate: newStartDate,
+        endDate: newEndDate,
+        excludeBookingId: booking.id,
+      },
+      tx,
+    );
+    await this.assertAssignedChauffeurAvailability(tx, booking, newStartDate, newEndDate);
+    await this.assertFleetChauffeurCapacityForUpdate(
+      tx,
+      {
+        bookingId: booking.id,
+        ownerId: scheduleTargetOwner.ownerId,
+        isOwnerDriver: scheduleTargetOwner.isOwnerDriver,
+      },
+      newStartDate,
+      newEndDate,
+    );
+  }
+
   private async assertAssignedChauffeurAvailability(
     tx: Prisma.TransactionClient,
     booking: CurrentBookingRecord,
@@ -552,6 +603,35 @@ export class BookingUpdateService {
       throw new BookingUpdateNotAllowedException(
         "The assigned chauffeur is not available for the updated time",
       );
+    }
+  }
+
+  private async assertFleetChauffeurCapacityForUpdate(
+    tx: Prisma.TransactionClient,
+    input: {
+      bookingId: string;
+      ownerId: string;
+      isOwnerDriver: boolean;
+    },
+    startDate: Date,
+    endDate: Date,
+  ): Promise<void> {
+    if (input.isOwnerDriver) {
+      return;
+    }
+
+    const capacityRows = await tx.$queryRaw<
+      Array<{ chauffeurCount: number; occupiedSlotCount: number }>
+    >(
+      fleetChauffeurCapacityQuery(
+        input.ownerId,
+        { startDate, endDate },
+        { excludeBookingId: input.bookingId },
+      ),
+    );
+    const capacity = readFleetChauffeurCapacity(capacityRows);
+    if (capacity.occupiedSlotCount >= capacity.chauffeurCount) {
+      throw new BookingUpdateNotAllowedException("No chauffeur is available for the updated time");
     }
   }
 

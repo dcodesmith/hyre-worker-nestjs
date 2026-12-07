@@ -65,8 +65,12 @@ describe("BookingUpdateService", () => {
       findUnique: vi.fn(),
       findUniqueOrThrow: vi.fn(),
     },
+    car: {
+      findUnique: vi.fn(),
+    },
     user: {
       findFirst: vi.fn(),
+      findUnique: vi.fn(),
     },
     extension: {
       findFirst: vi.fn(),
@@ -77,6 +81,8 @@ describe("BookingUpdateService", () => {
   };
   const transactionMock = {
     booking: databaseServiceMock.booking,
+    car: databaseServiceMock.car,
+    user: databaseServiceMock.user,
     extension: databaseServiceMock.extension,
     $executeRaw: databaseServiceMock.$executeRaw,
     $queryRaw: databaseServiceMock.$queryRaw,
@@ -121,6 +127,12 @@ describe("BookingUpdateService", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    databaseServiceMock.car.findUnique.mockResolvedValue({
+      ownerId: "owner-1",
+    });
+    databaseServiceMock.user.findUnique.mockResolvedValue({
+      isOwnerDriver: false,
+    });
     databaseServiceMock.extension.findFirst.mockResolvedValue(null);
     bookingModificationPolicyServiceMock.assertEditableStatus.mockImplementation(
       (booking: { status: BookingStatus }) => {
@@ -159,18 +171,20 @@ describe("BookingUpdateService", () => {
       },
     );
     databaseServiceMock.$transaction.mockImplementation(
-      (
-        callback: (tx: {
-          booking: typeof databaseServiceMock.booking;
-          extension: typeof databaseServiceMock.extension;
-          $executeRaw: typeof databaseServiceMock.$executeRaw;
-          $queryRaw: typeof databaseServiceMock.$queryRaw;
-        }) => Promise<unknown>,
-      ) => callback(transactionMock),
+      (callback: (trx: typeof transactionMock) => Promise<unknown>) => callback(transactionMock),
     );
     databaseServiceMock.$executeRaw.mockResolvedValue(1);
     databaseServiceMock.$queryRaw.mockImplementation((query: unknown) => {
       const queryText = getQueryText(query);
+      if (queryText.includes('"chauffeurCount"')) {
+        return [{ chauffeurCount: 2, occupiedSlotCount: 0 }];
+      }
+      if (queryText.includes('FROM "User"')) {
+        return [{ id: "owner-1" }];
+      }
+      if (queryText.includes("FOR UPDATE OF booking")) {
+        return [{ id: "booking-1", chauffeurId: null }];
+      }
       if (queryText.includes('UPDATE "Booking"')) {
         return [{ id: "booking-1" }];
       }
@@ -356,6 +370,21 @@ describe("BookingUpdateService", () => {
 
   it("rejects a reschedule when the assigned chauffeur already has a conflicting booking", async () => {
     const startDate = new Date(Date.now() + 48 * 60 * 60 * 1000);
+    databaseServiceMock.$queryRaw.mockImplementation((query: unknown) => {
+      const queryText = getQueryText(query);
+      if (queryText.includes('"chauffeurCount"')) {
+        return [{ chauffeurCount: 2, occupiedSlotCount: 0 }];
+      }
+      if (queryText.includes('FROM "User"')) {
+        return [{ id: "owner-1" }];
+      }
+      if (queryText.includes("FOR UPDATE OF booking")) {
+        return [{ id: "booking-1", chauffeurId: "chauffeur-1" }];
+      }
+      return queryText.includes('SELECT clock_timestamp() AS "policyNow"')
+        ? [{ policyNow: new Date() }]
+        : [{ id: "booking-1" }];
+    });
     databaseServiceMock.booking.findFirst
       .mockResolvedValueOnce({
         id: "booking-1",
@@ -375,6 +404,122 @@ describe("BookingUpdateService", () => {
       service.updateBooking("booking-1", "user-1", { pickupTime: "10:30 AM" }),
     ).rejects.toThrow("The assigned chauffeur is not available for the updated time");
     expect(databaseServiceMock.booking.findUniqueOrThrow).not.toHaveBeenCalled();
+  });
+
+  it("locks the fleet owner and rejects reschedule when fleet chauffeur capacity is exhausted", async () => {
+    const startDate = new Date(Date.now() + 48 * 60 * 60 * 1000);
+    databaseServiceMock.booking.findFirst.mockResolvedValueOnce({
+      id: "booking-1",
+      userId: "user-1",
+      carId: "car-1",
+      chauffeurId: null,
+      type: "DAY",
+      status: BookingStatus.CONFIRMED,
+      startDate,
+      endDate: new Date(startDate.getTime() + 12 * 60 * 60 * 1000),
+      pickupLocation: "Old pickup",
+      returnLocation: "Old return",
+    });
+    databaseServiceMock.$queryRaw.mockImplementation((query: unknown) => {
+      const queryText = getQueryText(query);
+      if (queryText.includes('"chauffeurCount"')) {
+        return [{ chauffeurCount: 1, occupiedSlotCount: 1 }];
+      }
+      if (queryText.includes('FROM "User"')) {
+        return [{ id: "owner-1" }];
+      }
+      if (queryText.includes("FOR UPDATE OF booking")) {
+        return [{ id: "booking-1", chauffeurId: null }];
+      }
+      return queryText.includes('SELECT clock_timestamp() AS "policyNow"')
+        ? [{ policyNow: new Date() }]
+        : [{ id: "booking-1" }];
+    });
+
+    await expect(
+      service.updateBooking("booking-1", "user-1", { pickupTime: "10:30 AM" }),
+    ).rejects.toThrow("No chauffeur is available for the updated time");
+
+    const queries = databaseServiceMock.$queryRaw.mock.calls.map(([q]) => getQueryText(q));
+    const userLockIndex = queries.findIndex((text) => text.includes('FROM "User"'));
+    const bookingLockIndex = queries.findIndex((text) => text.includes("FOR UPDATE OF booking"));
+    expect(userLockIndex).toBeGreaterThan(-1);
+    expect(bookingLockIndex).toBeGreaterThan(userLockIndex);
+    const capacityCall = databaseServiceMock.$queryRaw.mock.calls.find(([q]) =>
+      getQueryText(q).includes('"chauffeurCount"'),
+    )?.[0];
+    expect(getQueryText(capacityCall)).toContain('booking."id" <>');
+    expect(databaseServiceMock.booking.findUniqueOrThrow).not.toHaveBeenCalled();
+  });
+
+  it("skips fleet chauffeur capacity query for owner-driver bookings", async () => {
+    const startDate = new Date(Date.now() + 48 * 60 * 60 * 1000);
+    databaseServiceMock.car.findUnique.mockResolvedValueOnce({
+      ownerId: "owner-driver-1",
+    });
+    databaseServiceMock.user.findUnique.mockResolvedValueOnce({
+      isOwnerDriver: true,
+    });
+    databaseServiceMock.booking.findFirst.mockResolvedValueOnce({
+      id: "booking-od",
+      userId: "user-1",
+      carId: "car-1",
+      chauffeurId: "owner-driver-1",
+      type: "DAY",
+      status: BookingStatus.CONFIRMED,
+      startDate,
+      endDate: new Date(startDate.getTime() + 12 * 60 * 60 * 1000),
+      pickupLocation: "Old pickup",
+      returnLocation: "Old return",
+    });
+    databaseServiceMock.booking.findUniqueOrThrow.mockResolvedValueOnce({ id: "booking-od" });
+
+    await service.updateBooking("booking-od", "user-1", { pickupTime: "10:30 AM" });
+    const lockOwnerCallIndex = databaseServiceMock.$queryRaw.mock.calls.findIndex(([q]) =>
+      getQueryText(q).includes('FROM "User"'),
+    );
+    expect(lockOwnerCallIndex).toBeGreaterThanOrEqual(0);
+    expect(databaseServiceMock.user.findUnique).toHaveBeenCalledWith({
+      where: { id: "owner-driver-1" },
+      select: { isOwnerDriver: true },
+    });
+    const lockOrder = databaseServiceMock.$queryRaw.mock.invocationCallOrder[lockOwnerCallIndex];
+    const readOwnerOrder = databaseServiceMock.user.findUnique.mock.invocationCallOrder[0];
+    expect(readOwnerOrder).toBeGreaterThan(lockOrder);
+    expect(
+      databaseServiceMock.$queryRaw.mock.calls.some(([q]) =>
+        getQueryText(q).includes('"chauffeurCount"'),
+      ),
+    ).toBe(false);
+  });
+
+  it("skips user lock and fleet chauffeur capacity query on address-only updates", async () => {
+    const startDate = new Date(Date.now() + 48 * 60 * 60 * 1000);
+    databaseServiceMock.booking.findFirst.mockResolvedValueOnce({
+      id: "booking-addr",
+      userId: "user-1",
+      carId: "car-1",
+      chauffeurId: null,
+      type: "DAY",
+      status: BookingStatus.CONFIRMED,
+      startDate,
+      endDate: new Date(startDate.getTime() + 12 * 60 * 60 * 1000),
+      pickupLocation: "Old pickup",
+      returnLocation: "Old return",
+    });
+    databaseServiceMock.booking.findUniqueOrThrow.mockResolvedValueOnce({ id: "booking-addr" });
+
+    await service.updateBooking("booking-addr", "user-1", { pickupAddress: "New pickup" });
+    expect(
+      databaseServiceMock.$queryRaw.mock.calls.some(([q]) =>
+        getQueryText(q).includes('FROM "User"'),
+      ),
+    ).toBe(false);
+    expect(
+      databaseServiceMock.$queryRaw.mock.calls.some(([q]) =>
+        getQueryText(q).includes('"chauffeurCount"'),
+      ),
+    ).toBe(false);
   });
 
   it("maps a chauffeur exclusion race during reschedule before the car overlap", async () => {
