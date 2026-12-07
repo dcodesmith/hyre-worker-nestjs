@@ -578,7 +578,7 @@ describe("Chauffeur capacity and manual assignment", () => {
       });
 
     expect(blockedRes.status).toBe(HttpStatus.BAD_REQUEST);
-    expect(blockedRes.body.message).toBe("No chauffeur is available for the extended time");
+    expect(blockedRes.body.detail).toBe("No chauffeur is available for the extended time");
 
     const unchangedBooking = await databaseService.booking.findUniqueOrThrow({
       where: { id: bookingA.id },
