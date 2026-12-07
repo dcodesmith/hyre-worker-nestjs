@@ -5,9 +5,19 @@ manually promoted to production after verification and approval.
 
 | Env | Lifetime | Fly app | Database | URL |
 | --- | --- | --- | --- | --- |
-| Preview | While the PR is open | `hyre-worker-nestjs-pr-<n>` | Neon `preview/pr-<n>`, forked from `development` | `https://hyre-worker-nestjs-pr-<n>.fly.dev` |
-| Development | Always on | `hyre-worker-nestjs` | Neon `development` | `https://hyre-worker-nestjs.fly.dev` |
-| Production | Always on after launch | `hyre-worker-nestjs-production` | Neon `main` | `https://api.tripdly.com` |
+| Preview | Opt-in via `preview` PR label; auto-stops when idle; torn down on unlabel/close | `hyre-worker-nestjs-pr-<n>` | Neon `preview/pr-<n>`, forked from `development` (2-day TTL) | `https://hyre-worker-nestjs-pr-<n>.fly.dev` |
+| Development | Auto-stops when idle; wakes on request | `hyre-worker-nestjs` | Neon `development` | `https://hyre-worker-nestjs.fly.dev` |
+| Production | Pre-launch: auto-stops when idle; after go-live: always on | `hyre-worker-nestjs-production` | Neon `main` | `https://api.tripdly.com` |
+
+## Pre-launch cost settings (switch before go-live)
+
+While the app is pre-launch, Fly machines in `fly.preview.toml`, `fly.toml`, and `fly.production.toml` are configured with `auto_stop_machines = "stop"` and `min_machines_running = 0` so idle environments sleep and allow Neon computes to scale to zero. PR previews only spin up when the `preview` label is applied to a PR.
+
+Before launching to live customers:
+
+1. In `fly.production.toml`, change `auto_stop_machines = "off"` and `min_machines_running = 1` so live traffic never hits a cold start and background schedulers run 24/7.
+2. Verify Neon `main` compute sizing (for example `0.25 ↔ 2 CU` or `0.5 ↔ 4 CU` with autoscaling enabled).
+3. Run the **Deploy Production** workflow (`fly-production.yml`).
 
 ## Rules
 

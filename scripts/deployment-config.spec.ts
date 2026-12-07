@@ -29,6 +29,10 @@ describe("deployment environment configuration", () => {
     expect(productionConfig).toContain('WEBSITE_URL = "https://tripdly.com"');
     expect(productionConfig).toContain('DOMAIN = "https://api.tripdly.com"');
     expect(productionConfig).toContain('AUTH_BASE_URL = "https://api.tripdly.com"');
+    expect(previewConfig).toContain('auto_stop_machines = "stop"');
+    expect(previewConfig).toContain("min_machines_running = 0");
+    expect(developmentConfig).toContain("auto_stop_machines = 'stop'");
+    expect(developmentConfig).toContain("min_machines_running = 0");
     expect(productionConfig).toContain(
       'TRUSTED_ORIGINS = "https://tripdly.com,https://www.tripdly.com,https://api.tripdly.com"',
     );
@@ -84,6 +88,18 @@ describe("deployment environment configuration", () => {
     expect(workflow).toContain("pnpm exec prisma migrate reset --force");
     expect(workflow).not.toContain("prisma migrate reset --force --skip-seed");
     expect(workflow).toContain("Verify preview metadata");
+    expect(workflow).toContain("contains(github.event.pull_request.labels.*.name, 'preview')");
+    expect(workflow).toContain("date -u --date '+2 days'");
+  });
+
+  it("cleans up preview resources when closed or when the preview label is removed", () => {
+    const cleanupWorkflow = readRepositoryFile(".github/workflows/fly-preview-cleanup.yml");
+
+    expect(cleanupWorkflow).toContain("- closed");
+    expect(cleanupWorkflow).toContain("- unlabeled");
+    expect(cleanupWorkflow).toContain(
+      "(github.event.action == 'closed' || (github.event.action == 'unlabeled' && github.event.label.name == 'preview'))",
+    );
   });
 
   it("deploys Fly previews onto isolated R2 prefixes without AWS storage secrets", () => {
@@ -155,6 +171,7 @@ describe("deployment environment configuration", () => {
     expect(workflow).toContain("branch_name: main");
     expect(workflow).toContain("branch_name: backup/production-");
     expect(workflow).toContain("fly.production.toml");
+    expect(workflow).toContain("Check pre-launch always-on configuration");
     expect(workflow).toContain('.environment == "production"');
     expect(workflow).toContain('--env "DEPLOYMENT_COMMIT=$DEPLOYMENT_COMMIT"');
     expect(workflow).toContain('--env "DEPLOYMENT_VERSION=$DEPLOYMENT_VERSION"');

@@ -25,9 +25,10 @@ primary_region = "lhr"
 [http_service]
   internal_port = 3000
   force_https = true
-  auto_stop_machines = "off"
+  # PRE-LAUNCH COST SAVER — switch back to auto_stop_machines = "off" and min_machines_running = 1 before go-live
+  auto_stop_machines = "stop"
   auto_start_machines = true
-  min_machines_running = 1
+  min_machines_running = 0
   processes = ["app"]
 
   [http_service.concurrency]
