@@ -906,16 +906,21 @@ describe("BookingValidationService", () => {
       }
     });
 
-    it("rejects out-of-Lagos coordinates", () => {
-      expect(() =>
-        service.validateAirportDropOff({
-          durationMinutes: 90,
-          distanceMeters: 95000,
-          isEstimate: false,
-          routeFound: true,
-          destinationCoords: { latitude: 7.3775, longitude: 3.947 },
-        }),
-      ).toThrow(BookingValidationException);
+    it("rejects out-of-Lagos coordinates including neighboring Ogun State towns inside the viewport rectangle", () => {
+      for (const destinationCoords of [
+        { latitude: 7.3775, longitude: 3.947 }, // Ibadan
+        { latitude: 6.6319, longitude: 2.7472 }, // Idiroko, Ogun State
+      ]) {
+        expect(() =>
+          service.validateAirportDropOff({
+            durationMinutes: 90,
+            distanceMeters: 95000,
+            isEstimate: false,
+            routeFound: true,
+            destinationCoords,
+          }),
+        ).toThrow(BookingValidationException);
+      }
     });
 
     it("rejects unroutable addresses (routeFound: false)", () => {

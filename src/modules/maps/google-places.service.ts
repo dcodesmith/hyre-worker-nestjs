@@ -235,6 +235,18 @@ export class GooglePlacesService {
         })
       : { details: null };
 
+    if (details && this.isOutsideLagosState(details)) {
+      this.logger.debug({ failureReason: "NO_MATCH" }, "Address validation failed (outside Lagos)");
+      const result: AddressLookupResult = {
+        isValid: false,
+        normalizedAddress: null,
+        placeId: null,
+        failureReason: "NO_MATCH",
+      };
+      this.cacheValidationResult(cacheKey, result);
+      return result;
+    }
+
     if (details && this.isAreaOnlyFromPlaceDetails(details)) {
       this.logger.debug({ failureReason: "AREA_ONLY" }, "Address validation failed");
       const result: AddressLookupResult = {
@@ -310,6 +322,7 @@ export class GooglePlacesService {
         .map((suggestion) => suggestion.placePrediction)
         .filter((prediction): prediction is NonNullable<typeof prediction> => !!prediction)
         .filter((prediction) => prediction.text?.text && prediction.placeId)
+        .filter((prediction) => !this.isOutsideLagosPrediction(prediction.text?.text ?? ""))
         .slice(0, this.resolveSuggestionLimit(options.limit))
         .map((prediction) => ({
           placeId: prediction.placeId,
@@ -365,6 +378,22 @@ export class GooglePlacesService {
       );
       return { details: null, degraded: true };
     }
+  }
+
+  private isOutsideLagosPrediction(description: string): boolean {
+    return /,\s*(ogun|ondo|oyo)(\s+state)?(?:,\s*nigeria)?$/i.test(description.trim());
+  }
+
+  private isOutsideLagosState(details: PlaceDetailsResponse): boolean {
+    const stateComponent = (details.addressComponents ?? []).find((component) =>
+      component.types?.includes("administrative_area_level_1"),
+    );
+    if (!stateComponent) {
+      return false;
+    }
+
+    const stateName = (stateComponent.longText ?? stateComponent.shortText ?? "").trim();
+    return stateName.length > 0 && !/^lagos(\s+state)?$/i.test(stateName);
   }
 
   private resolveSuggestionLimit(inputLimit?: number): number {

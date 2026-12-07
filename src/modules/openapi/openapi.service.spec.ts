@@ -15,6 +15,7 @@ describe("OpenApiService", () => {
           provide: ConfigService,
           useValue: {
             get: vi.fn((key: string) => {
+              if (key === "NODE_ENV") return "production";
               if (key === "AUTH_BASE_URL") return "https://api.tripdly.com/";
               if (key === "DEPLOYMENT_VERSION") return "v1.0.0";
               if (key === "BOOKING_MODIFICATION_CUTOFF_HOURS") return 12;
@@ -28,38 +29,92 @@ describe("OpenApiService", () => {
     service = module.get(OpenApiService);
   });
 
-  it("builds a valid OpenAPI 3.1.0 document with normalized server URL", () => {
+  it("builds a valid OpenAPI 3.1.0 document with normalized server URL and production session cookie", () => {
     const doc = service.getDocument();
 
     expect(doc.openapi).toBe("3.1.0");
     expect(doc.info.version).toBe("v1.0.0");
+    expect(doc.info.description).toContain("https://tripdly.com/cars/{slug}--{publicRef}");
     expect(doc.servers).toEqual([
       { url: "https://api.tripdly.com", description: "Tripdly API server" },
     ]);
+    expect(doc.components.securitySchemes.SessionCookie?.name).toBe(
+      "__Secure-__Host-.session_token",
+    );
+    expect(doc.components.securitySchemes.GuestPhoneVerification).toBeUndefined();
     expect(() => JSON.stringify(doc)).not.toThrow();
   });
 
-  it("marks public discovery and pricing-preview endpoints with empty security", () => {
+  it("publishes development session cookie name over HTTP in development", async () => {
+    const devModule = await Test.createTestingModule({
+      providers: [
+        OpenApiService,
+        {
+          provide: ConfigService,
+          useValue: {
+            get: vi.fn((key: string) => {
+              if (key === "NODE_ENV") return "development";
+              if (key === "AUTH_BASE_URL") return "http://localhost:3000";
+              return undefined;
+            }),
+          },
+        },
+      ],
+    }).compile();
+
+    const devDoc = devModule.get(OpenApiService).getDocument();
+    expect(devDoc.components.securitySchemes.SessionCookie?.name).toBe("better-auth.session_token");
+  });
+
+  it("marks public discovery and pricing-preview endpoints with accurate status codes and response schemas", () => {
     const doc = service.getDocument();
 
     expect(doc.paths["/api/cars/search"].get?.security).toEqual([]);
     expect(doc.paths["/api/cars/by-ref/{publicRef}"].get?.security).toEqual([]);
     expect(doc.paths["/api/bookings/pricing-preview"].post?.security).toEqual([]);
     expect(doc.paths["/api/ai-search"].post?.security).toEqual([]);
+    expect(doc.paths["/api/ai-search"].post?.responses["201"]).toBeDefined();
+    expect(doc.paths["/api/ai-search"].post?.responses["200"]).toBeUndefined();
+    expect(doc.paths["/api/cars/search"].get?.responses["400"]?.content).toHaveProperty(
+      "application/json",
+    );
+
+    expect(doc.components.schemas.PublicCarDetail).toMatchObject({
+      properties: {
+        pricingIncludesFuel: { type: "boolean" },
+      },
+    });
+    expect(JSON.stringify(doc.components.schemas.PublicCarDetail)).not.toContain("fuelIncluded");
+
+    expect(doc.components.schemas.CarSearchResponse).toMatchObject({
+      properties: {
+        pagination: { $ref: "#/components/schemas/SearchPagination" },
+      },
+    });
+    expect(JSON.stringify(doc.components.schemas.CarSearchResponse)).not.toContain("totalPages");
   });
 
-  it("documents authentication requirements on protected booking endpoints", () => {
+  it("documents authentication, idempotency header, and request bodies on booking endpoints", () => {
     const doc = service.getDocument();
 
     expect(doc.paths["/api/bookings"].get?.security).toEqual([{ SessionCookie: [] }]);
-    expect(doc.paths["/api/bookings"].post?.security).toEqual([
-      { SessionCookie: [] },
-      { GuestPhoneVerification: [] },
-    ]);
+    expect(doc.paths["/api/bookings"].post?.security).toEqual([{ SessionCookie: [] }, {}]);
+    expect(doc.paths["/api/bookings"].post?.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "X-Idempotency-Key",
+          in: "header",
+          required: true,
+        }),
+      ]),
+    );
+    expect(doc.paths["/api/bookings"].post?.requestBody?.required).toBe(true);
     expect(doc.paths["/api/bookings/{bookingId}"].patch?.security).toEqual([{ SessionCookie: [] }]);
+    expect(doc.paths["/api/bookings/{bookingId}"].patch?.requestBody?.required).toBe(true);
     expect(doc.paths["/api/bookings/{bookingId}/cancel"].patch?.security).toEqual([
       { SessionCookie: [] },
     ]);
+    expect(doc.paths["/api/bookings/{bookingId}/cancel"].patch?.requestBody?.required).toBe(true);
   });
 });
 

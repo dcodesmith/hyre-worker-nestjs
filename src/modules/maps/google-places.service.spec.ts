@@ -419,5 +419,71 @@ describe("GooglePlacesService", () => {
       expect(mockHttpClient.post).toHaveBeenCalledTimes(1);
       expect(mockHttpClient.get).toHaveBeenCalledTimes(1);
     });
+
+    it("filters neighboring-state autocomplete predictions and rejects non-Lagos place details", async () => {
+      mockHttpClient.post.mockResolvedValueOnce({
+        data: {
+          suggestions: [
+            {
+              placePrediction: {
+                placeId: "place_idiroko",
+                text: { text: "Idiroko Border, Ogun State, Nigeria" },
+                types: ["point_of_interest"],
+              },
+            },
+            {
+              placePrediction: {
+                placeId: "place_badagry",
+                text: { text: "Badagry Expressway, Lagos, Nigeria" },
+                types: ["route"],
+              },
+            },
+          ],
+        },
+      });
+
+      const autocomplete = await service.autocompleteAddress("Badagry", { limit: 5 });
+      expect(autocomplete.suggestions).toEqual([
+        {
+          placeId: "place_badagry",
+          description: "Badagry Expressway, Lagos, Nigeria",
+          types: ["route"],
+        },
+      ]);
+
+      mockHttpClient.post.mockResolvedValueOnce({
+        data: {
+          suggestions: [
+            {
+              placePrediction: {
+                placeId: "place_idiroko_2",
+                text: { text: "10 Idiroko Road, Idiroko" },
+                types: ["street_address"],
+              },
+            },
+          ],
+        },
+      });
+      mockHttpClient.get.mockResolvedValueOnce({
+        data: {
+          id: "place_idiroko_2",
+          types: ["street_address"],
+          formattedAddress: "10 Idiroko Road, Ogun State, Nigeria",
+          addressComponents: [
+            { longText: "10", types: ["street_number"] },
+            { longText: "Idiroko Road", types: ["route"] },
+            { longText: "Ogun State", types: ["administrative_area_level_1", "political"] },
+          ],
+        },
+      });
+
+      const validation = await service.validateAddress("10 Idiroko Road");
+      expect(validation).toEqual({
+        isValid: false,
+        normalizedAddress: null,
+        placeId: null,
+        failureReason: "NO_MATCH",
+      });
+    });
   });
 });

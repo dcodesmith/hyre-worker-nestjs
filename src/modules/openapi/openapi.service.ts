@@ -38,6 +38,14 @@ export class OpenApiService {
     return this.configService.get("DEPLOYMENT_VERSION", { infer: true }) || "1.0.0";
   }
 
+  private resolveSessionCookieName(serverUrl: string): string {
+    const nodeEnv = this.configService.get("NODE_ENV", { infer: true });
+    const secureCookies = nodeEnv !== "development";
+    const prefix = secureCookies ? "__Host-" : "better-auth";
+    const securePrefix = serverUrl.startsWith("https://") ? "__Secure-" : "";
+    return `${securePrefix}${prefix}.session_token`;
+  }
+
   private buildDocument(): OpenApiDocument {
     const serverUrl = this.resolveServerUrl();
     const modificationCutoffHours =
@@ -62,7 +70,7 @@ export class OpenApiService {
           `- **Booking types:** \`DAY\` (${DAY_BOOKING_DURATION_HOURS}h, starts 7:00 AM–11:00 AM; same-day cutoff ${SAME_DAY_BOOKING_CUTOFF_HOUR}:00 AM Lagos time), \`NIGHT\` (6h, 11:00 PM–5:00 AM), \`FULL_DAY\` (${FULL_DAY_DURATION_HOURS}h, starts 6:00 AM–11:00 PM), \`AIRPORT_PICKUP\` (MMIA pickup with real-time flight tracking, minimum 1h advance notice, ${AIRPORT_PICKUP_BUFFER_MINUTES}-minute post-landing pickup buffer, Lagos drop-off only).`,
           "- **Currency:** All monetary amounts are in Nigerian Naira (`NGN`) major units (not kobo). Catalogue rates on search results are indicative base rates; use `POST /api/bookings/pricing-preview` for the authoritative total including promotions, add-ons, fuel upgrade, platform fee, and VAT.",
           `- **Modifications & cancellations:** Confirmed paid bookings can be modified or cancelled up to ${modificationCutoffHours} hours before pickup.`,
-          "- **Checkout handoff:** Anonymous agents should discover vehicles and preview pricing via the public endpoints, then direct customers to `https://tripdly.com/cars/{carSlug}` to complete checkout and payment.",
+          "- **Checkout handoff:** Anonymous agents should discover vehicles and preview pricing via the public endpoints, then direct customers to `https://tripdly.com/cars/{slug}--{publicRef}` to complete checkout and payment.",
         ].join("\n"),
         contact: {
           name: "Tripdly Support",
@@ -221,11 +229,11 @@ export class OpenApiService {
               },
               "400": {
                 description: "Invalid query parameters or date range.",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
               "429": {
                 description: "Rate limit exceeded (60 requests/minute per IP).",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
             },
           },
@@ -265,11 +273,11 @@ export class OpenApiService {
               },
               "404": {
                 description: "Vehicle not found or not publicly bookable.",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
               "429": {
                 description: "Rate limit exceeded (120 requests/minute per IP).",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
             },
           },
@@ -312,15 +320,15 @@ export class OpenApiService {
               },
               "400": {
                 description: "Validation error.",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
               "404": {
                 description: "Vehicle not found.",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
               "429": {
                 description: "Rate limit exceeded (30 requests/minute per IP).",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
             },
           },
@@ -353,7 +361,7 @@ export class OpenApiService {
               },
             },
             responses: {
-              "200": {
+              "201": {
                 description: "Structured search parameters extracted from the query.",
                 content: {
                   "application/json": {
@@ -363,11 +371,11 @@ export class OpenApiService {
               },
               "400": {
                 description: "Invalid prompt.",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
               "429": {
                 description: `Rate limit exceeded (${AI_SEARCH_THROTTLE_CONFIG.limit} requests/${AI_SEARCH_THROTTLE_CONFIG.ttlSeconds}s per IP).`,
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
             },
           },
@@ -383,7 +391,7 @@ export class OpenApiService {
               "200": { description: "Authenticated user's bookings." },
               "401": {
                 description: "Authentication required.",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
             },
           },
@@ -391,22 +399,40 @@ export class OpenApiService {
             operationId: "createBooking",
             summary: "Create a booking and initiate payment",
             description:
-              "Creates a reservation and Flutterwave checkout URL. Requires either an authenticated session with a verified phone number or a guest phone verification token. Anonymous AI agents cannot create bookings directly and should hand customers off to `https://tripdly.com/cars/{carSlug}`.",
+              "Creates a reservation and Flutterwave checkout URL. Requires `X-Idempotency-Key` plus either an authenticated session with a verified phone number or guest details with `guestPhoneVerificationToken` in the JSON body. Anonymous AI agents cannot complete phone verification directly and should hand customers off to `https://tripdly.com/cars/{slug}--{publicRef}`.",
             tags: ["Bookings (Authenticated)"],
-            security: [{ SessionCookie: [] }, { GuestPhoneVerification: [] }],
+            security: [{ SessionCookie: [] }, {}],
+            parameters: [
+              {
+                name: "X-Idempotency-Key",
+                in: "header",
+                required: true,
+                description: "Unique client-generated idempotency key for safe booking retries.",
+                schema: { type: "string", minLength: 1, maxLength: 128 },
+              },
+            ],
+            requestBody: {
+              required: true,
+              description: "Authenticated or guest booking creation payload.",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/CreateBookingRequest" },
+                },
+              },
+            },
             responses: {
               "201": { description: "Booking reservation created with Flutterwave checkout URL." },
               "400": {
                 description: "Validation error (including out-of-Lagos AIRPORT_PICKUP drop-off).",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
               "401": {
                 description: "Session or phone verification required.",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
               "409": {
                 description: "Vehicle or chauffeur unavailable for the requested window.",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
             },
           },
@@ -427,11 +453,25 @@ export class OpenApiService {
                 schema: { type: "string", format: "uuid" },
               },
             ],
+            requestBody: {
+              required: true,
+              description:
+                "Fields to update. At least one field is required; `dropOffAddress` is required when `sameLocation` is `false`.",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/UpdateBookingRequest" },
+                },
+              },
+            },
             responses: {
               "200": { description: "Booking updated." },
+              "400": {
+                description: "Validation error.",
+                content: { "application/json": { schema: problemDetailsRef } },
+              },
               "401": {
                 description: "Authentication required.",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
             },
           },
@@ -452,11 +492,25 @@ export class OpenApiService {
                 schema: { type: "string", format: "uuid" },
               },
             ],
+            requestBody: {
+              required: true,
+              description:
+                "Optional cancellation reason. Send an empty JSON object (`{}`) to omit it.",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/CancelBookingRequest" },
+                },
+              },
+            },
             responses: {
               "200": { description: "Booking cancelled and refund initiated." },
+              "400": {
+                description: "Validation error (e.g. missing JSON object body).",
+                content: { "application/json": { schema: problemDetailsRef } },
+              },
               "401": {
                 description: "Authentication required.",
-                content: { "application/problem+json": { schema: problemDetailsRef } },
+                content: { "application/json": { schema: problemDetailsRef } },
               },
             },
           },
@@ -467,15 +521,8 @@ export class OpenApiService {
           SessionCookie: {
             type: "apiKey",
             in: "cookie",
-            name: "better-auth.session_token",
+            name: this.resolveSessionCookieName(serverUrl),
             description: "Better Auth HTTP-only session cookie.",
-          },
-          GuestPhoneVerification: {
-            type: "apiKey",
-            in: "header",
-            name: "X-Idempotency-Key",
-            description:
-              "Guest bookings require a verified `guestPhoneVerificationToken` in the request body plus `X-Idempotency-Key`.",
           },
         },
         schemas: {
@@ -520,7 +567,7 @@ export class OpenApiService {
                 type: ["number", "null"],
                 description: "Indicative flat Lagos AIRPORT_PICKUP base rate in NGN major units.",
               },
-              fuelIncluded: { type: "boolean" },
+              pricingIncludesFuel: { type: "boolean" },
               images: {
                 type: "array",
                 items: {
@@ -532,18 +579,163 @@ export class OpenApiService {
               },
             },
           },
+          SearchPagination: {
+            type: "object",
+            required: ["page", "limit", "total", "totalPages", "hasNextPage", "hasPreviousPage"],
+            properties: {
+              page: { type: "integer" },
+              limit: { type: "integer" },
+              total: { type: "integer" },
+              totalPages: { type: "integer" },
+              hasNextPage: { type: "boolean" },
+              hasPreviousPage: { type: "boolean" },
+            },
+          },
           CarSearchResponse: {
             type: "object",
+            required: ["cars", "filters", "facets", "pagination"],
             properties: {
               cars: {
                 type: "array",
                 items: { $ref: "#/components/schemas/PublicCarDetail" },
               },
-              total: { type: "integer" },
-              page: { type: "integer" },
-              limit: { type: "integer" },
-              totalPages: { type: "integer" },
+              filters: {
+                type: "object",
+                properties: {
+                  serviceTiers: {
+                    type: "array",
+                    items: { $ref: "#/components/schemas/ServiceTier" },
+                  },
+                  vehicleTypes: {
+                    type: "array",
+                    items: { $ref: "#/components/schemas/VehicleType" },
+                  },
+                  bookingType: {
+                    oneOf: [{ $ref: "#/components/schemas/BookingType" }, { type: "null" }],
+                  },
+                },
+              },
+              facets: {
+                type: "object",
+                properties: {
+                  makes: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        name: { type: "string" },
+                        count: { type: "integer" },
+                      },
+                    },
+                  },
+                  price: {
+                    type: "object",
+                    properties: {
+                      min: { type: "number" },
+                      max: { type: "number" },
+                    },
+                  },
+                },
+              },
+              pagination: { $ref: "#/components/schemas/SearchPagination" },
               searchId: { type: "string", format: "uuid" },
+            },
+          },
+          CreateAuthenticatedBookingRequest: {
+            type: "object",
+            required: [
+              "carId",
+              "startDate",
+              "endDate",
+              "pickupAddress",
+              "bookingType",
+              "pickupTime",
+              "sameLocation",
+              "expectedTotalAmount",
+            ],
+            properties: {
+              carId: { type: "string", format: "uuid" },
+              searchId: { type: "string", format: "uuid" },
+              startDate: { type: "string", format: "date-time" },
+              endDate: { type: "string", format: "date-time" },
+              pickupAddress: { type: "string", minLength: 1, maxLength: 500 },
+              sameLocation: { type: "boolean" },
+              dropOffAddress: {
+                type: "string",
+                minLength: 1,
+                maxLength: 500,
+                description: "Required when `sameLocation` is `false`.",
+              },
+              callbackUrl: { type: "string", format: "uri" },
+              bookingType: { $ref: "#/components/schemas/BookingType" },
+              pickupTime: { type: "string", minLength: 1 },
+              flightNumber: { type: "string" },
+              flightDate: { type: "string", format: "date" },
+              addonIds: {
+                type: "array",
+                maxItems: 10,
+                items: { type: "string", format: "uuid" },
+                default: [],
+              },
+              requiresFullTank: { type: "boolean", default: false },
+              specialRequests: { type: "string" },
+              useCredits: { type: "number", minimum: 0, default: 0 },
+              expectedTotalAmount: {
+                type: "string",
+                pattern: "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+                description: "Expected total amount in NGN major units matching pricing preview.",
+              },
+            },
+          },
+          CreateGuestBookingRequest: {
+            allOf: [
+              { $ref: "#/components/schemas/CreateAuthenticatedBookingRequest" },
+              {
+                type: "object",
+                required: ["guestEmail", "guestName", "guestPhone"],
+                properties: {
+                  guestEmail: { type: "string", format: "email" },
+                  guestName: { type: "string", minLength: 2 },
+                  guestPhone: {
+                    type: "string",
+                    description: "Guest phone number in E.164 format (e.g. `+2348098765432`).",
+                  },
+                  guestPhoneVerificationToken: {
+                    type: "string",
+                    minLength: 1,
+                    maxLength: 128,
+                    description:
+                      "Signed token returned by `POST /api/bookings/guest-phone-verification-checks`.",
+                  },
+                },
+              },
+            ],
+          },
+          CreateBookingRequest: {
+            oneOf: [
+              { $ref: "#/components/schemas/CreateAuthenticatedBookingRequest" },
+              { $ref: "#/components/schemas/CreateGuestBookingRequest" },
+            ],
+          },
+          UpdateBookingRequest: {
+            type: "object",
+            minProperties: 1,
+            description:
+              "At least one field must be provided. `dropOffAddress` is required when `sameLocation` is `false`.",
+            properties: {
+              pickupTime: {
+                type: "string",
+                pattern: "^(1[0-2]|[1-9])(:[0-5]\\d)?\\s?(AM|PM)$",
+              },
+              pickupAddress: { type: "string", minLength: 1, maxLength: 500 },
+              sameLocation: { type: "boolean" },
+              dropOffAddress: { type: "string", minLength: 1, maxLength: 500 },
+            },
+          },
+          CancelBookingRequest: {
+            type: "object",
+            properties: {
+              reason: { type: "string", minLength: 3, maxLength: 500 },
             },
           },
           PricingPreviewRequest: {

@@ -433,13 +433,13 @@ describe("BookingController", () => {
       expect(guards).toEqual([ClientIpThrottlerGuard, OptionalSessionGuard]);
     });
 
-    it("protects getPricingPreview with OptionalSessionGuard and ClientIpThrottlerGuard", () => {
+    it("protects getPricingPreview with ClientIpThrottlerGuard before OptionalSessionGuard", () => {
       const guards = Reflect.getMetadata(
         GUARDS_METADATA,
         BookingController.prototype.getPricingPreview,
       );
 
-      expect(guards).toEqual([OptionalSessionGuard, ClientIpThrottlerGuard]);
+      expect(guards).toEqual([ClientIpThrottlerGuard, OptionalSessionGuard]);
     });
   });
 
