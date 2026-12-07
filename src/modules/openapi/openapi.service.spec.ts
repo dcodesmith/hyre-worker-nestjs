@@ -88,9 +88,13 @@ describe("OpenApiService", () => {
 
     expect(doc.components.schemas.CarSearchResponse).toMatchObject({
       properties: {
+        facets: { type: ["object", "null"] },
         pagination: { $ref: "#/components/schemas/SearchPagination" },
       },
     });
+    expect(doc.paths["/api/cars/search"].get?.parameters).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "countOnly", in: "query" })]),
+    );
     expect(JSON.stringify(doc.components.schemas.CarSearchResponse)).not.toContain("totalPages");
   });
 
@@ -109,6 +113,11 @@ describe("OpenApiService", () => {
       ]),
     );
     expect(doc.paths["/api/bookings"].post?.requestBody?.required).toBe(true);
+    expect(doc.components.schemas.CreateBookingRequest).toHaveProperty("anyOf");
+    expect(doc.components.schemas.CreateBookingRequest).not.toHaveProperty("oneOf");
+    expect(JSON.stringify(doc.components.schemas.CreateGuestBookingRequest)).toContain(
+      "guestPhoneVerificationToken",
+    );
     expect(doc.paths["/api/bookings/{bookingId}"].patch?.security).toEqual([{ SessionCookie: [] }]);
     expect(doc.paths["/api/bookings/{bookingId}"].patch?.requestBody?.required).toBe(true);
     expect(doc.paths["/api/bookings/{bookingId}/cancel"].patch?.security).toEqual([

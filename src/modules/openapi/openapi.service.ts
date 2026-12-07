@@ -211,6 +211,13 @@ export class OpenApiService {
                 description: "Results per page (default 12, max 50).",
                 schema: { type: "integer", minimum: 1, maximum: 50, default: 12 },
               },
+              {
+                name: "countOnly",
+                in: "query",
+                description:
+                  "When `true`, returns only total count and pagination metadata (`cars: []`, `facets: null`).",
+                schema: { type: "boolean", default: false },
+              },
             ],
             responses: {
               "200": {
@@ -616,7 +623,8 @@ export class OpenApiService {
                 },
               },
               facets: {
-                type: "object",
+                type: ["object", "null"],
+                description: "Filter facets for the active query, or `null` when `countOnly=true`.",
                 properties: {
                   makes: {
                     type: "array",
@@ -692,7 +700,7 @@ export class OpenApiService {
               { $ref: "#/components/schemas/CreateAuthenticatedBookingRequest" },
               {
                 type: "object",
-                required: ["guestEmail", "guestName", "guestPhone"],
+                required: ["guestEmail", "guestName", "guestPhone", "guestPhoneVerificationToken"],
                 properties: {
                   guestEmail: { type: "string", format: "email" },
                   guestName: { type: "string", minLength: 2 },
@@ -712,7 +720,7 @@ export class OpenApiService {
             ],
           },
           CreateBookingRequest: {
-            oneOf: [
+            anyOf: [
               { $ref: "#/components/schemas/CreateAuthenticatedBookingRequest" },
               { $ref: "#/components/schemas/CreateGuestBookingRequest" },
             ],

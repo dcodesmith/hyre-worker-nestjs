@@ -13,6 +13,7 @@ describe("isWithinLagosStateBoundary", () => {
       { name: "Ajah", latitude: 6.467, longitude: 3.572 },
       { name: "Ikorodu", latitude: 6.6194, longitude: 3.5105 },
       { name: "Epe", latitude: 6.5841, longitude: 3.9834 },
+      { name: "Ibonwon, Epe", latitude: 6.67179, longitude: 3.99622 },
       { name: "Lekki Free Zone", latitude: 6.44, longitude: 4.1 },
     ];
 

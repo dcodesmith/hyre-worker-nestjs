@@ -892,6 +892,7 @@ describe("BookingValidationService", () => {
       for (const destinationCoords of [
         { latitude: 6.415, longitude: 2.8813 }, // Badagry
         { latitude: 6.5841, longitude: 3.9834 }, // Epe
+        { latitude: 6.67179, longitude: 3.99622 }, // Ibonwon, Epe
         { latitude: 6.23, longitude: 4.35 }, // Outer boundary
       ]) {
         expect(() =>

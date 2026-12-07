@@ -15,8 +15,8 @@ export const LAGOS_STATE_BOUNDARY_POLYGON: ReadonlyArray<LatLng> = [
   { latitude: 6.69, longitude: 3.24 },
   { latitude: 6.67, longitude: 3.38 },
   { latitude: 6.7, longitude: 3.55 },
-  { latitude: 6.67, longitude: 3.85 },
-  { latitude: 6.64, longitude: 4.08 },
+  { latitude: 6.7, longitude: 4.05 },
+  { latitude: 6.65, longitude: 4.2 },
   { latitude: 6.5, longitude: 4.35 },
   { latitude: 6.23, longitude: 4.35 },
 ];

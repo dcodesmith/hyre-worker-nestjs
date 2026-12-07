@@ -484,6 +484,33 @@ describe("GooglePlacesService", () => {
         placeId: null,
         failureReason: "NO_MATCH",
       });
+
+      mockHttpClient.post.mockResolvedValueOnce({
+        data: {
+          suggestions: [
+            {
+              placePrediction: {
+                placeId: "place_idiroko_3",
+                text: { text: "10 Idiroko Road, Idiroko" },
+                types: ["street_address"],
+              },
+            },
+          ],
+        },
+      });
+      mockHttpClient.get.mockRejectedValueOnce(
+        createAxiosErrorWithResponse(HttpStatus.BAD_GATEWAY, {
+          message: "Details unavailable",
+        }),
+      );
+
+      const fallbackValidation = await service.validateAddress("10 Idiroko Road, Idiroko");
+      expect(fallbackValidation).toEqual({
+        isValid: false,
+        normalizedAddress: null,
+        placeId: null,
+        failureReason: "NO_MATCH",
+      });
     });
   });
 });
