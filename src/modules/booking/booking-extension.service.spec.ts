@@ -18,6 +18,16 @@ import { BookingExtensionService } from "./booking-extension.service";
 import { BookingReservationService } from "./booking-reservation.service";
 import { ExtensionCreationIdempotencyService } from "./extension-creation-idempotency.service";
 
+function getQueryText(query: unknown): string {
+  if (Array.isArray(query)) {
+    return query.join("");
+  }
+  if (query && typeof query === "object" && "strings" in query) {
+    return (query as { strings: string[] }).strings.join("");
+  }
+  return String(query);
+}
+
 describe("BookingExtensionService", () => {
   let service: BookingExtensionService;
 
@@ -34,6 +44,12 @@ describe("BookingExtensionService", () => {
       findUnique: vi.fn(),
     },
     bookingLeg: {
+      findUnique: vi.fn(),
+    },
+    car: {
+      findUnique: vi.fn(),
+    },
+    user: {
       findUnique: vi.fn(),
     },
     $queryRaw: vi.fn(),
@@ -106,6 +122,8 @@ describe("BookingExtensionService", () => {
     userId = "user-1",
     type = BookingType.DAY,
     status = BookingStatus.ACTIVE,
+    startDate = new Date("2026-01-01T07:00:00.000Z"),
+    endDate,
     car = { hourlyRate: 10000 },
     legId = "leg-1",
     legDate = todayLegDate,
@@ -118,6 +136,8 @@ describe("BookingExtensionService", () => {
     userId?: string;
     type?: BookingType;
     status?: BookingStatus;
+    startDate?: Date;
+    endDate?: Date;
     car?: { hourlyRate: number };
     legId?: string;
     legDate?: Date;
@@ -130,19 +150,28 @@ describe("BookingExtensionService", () => {
       extensions?: TestExtension[];
     }>;
   } = {}) {
+    const builtLegs = legs?.map((leg, index) => ({
+      id: leg.id ?? `leg-${index + 1}`,
+      legDate: leg.legDate ?? todayLegDate,
+      legEndTime: leg.legEndTime,
+      extensions: leg.extensions ?? [],
+    })) ?? [{ id: legId, legDate, legEndTime, extensions }];
+    const computedEndDate =
+      endDate ??
+      builtLegs.reduce(
+        (latest, leg) => (leg.legEndTime > latest ? leg.legEndTime : latest),
+        builtLegs[0]?.legEndTime ?? legEndTime,
+      );
     return {
       id,
       carId,
       userId,
       type,
       status,
+      startDate,
+      endDate: computedEndDate,
       car,
-      legs: legs?.map((leg, index) => ({
-        id: leg.id ?? `leg-${index + 1}`,
-        legDate: leg.legDate ?? todayLegDate,
-        legEndTime: leg.legEndTime,
-        extensions: leg.extensions ?? [],
-      })) ?? [{ id: legId, legDate, legEndTime, extensions }],
+      legs: builtLegs,
     };
   }
 
@@ -155,7 +184,18 @@ describe("BookingExtensionService", () => {
     vi.setSystemTime(policyNow);
     vi.clearAllMocks();
 
-    databaseServiceMock.$queryRaw.mockResolvedValue([{ policyNow }]);
+    databaseServiceMock.$queryRaw.mockImplementation((query: unknown) => {
+      const queryText = getQueryText(query);
+      if (queryText.includes('"chauffeurCount"')) {
+        return [{ chauffeurCount: 2, occupiedSlotCount: 0 }];
+      }
+      if (queryText.includes("FOR UPDATE")) {
+        return [{ id: "locked" }];
+      }
+      return [{ policyNow }];
+    });
+    databaseServiceMock.car.findUnique.mockResolvedValue({ ownerId: "owner-1" });
+    databaseServiceMock.user.findUnique.mockResolvedValue({ isOwnerDriver: false });
     databaseServiceMock.booking.findMany.mockResolvedValue([]);
     databaseServiceMock.booking.findUnique.mockResolvedValue(buildBooking());
     databaseServiceMock.booking.updateMany.mockResolvedValue({ count: 1 });
@@ -941,6 +981,95 @@ describe("BookingExtensionService", () => {
         ),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(flutterwaveServiceMock.createPaymentIntent).not.toHaveBeenCalled();
+    });
+
+    it("rejects DAY extension and releases idempotency when fleet chauffeur capacity is exhausted", async () => {
+      const booking = buildBooking({ status: BookingStatus.CONFIRMED });
+      databaseServiceMock.booking.findFirst.mockResolvedValueOnce(booking);
+      databaseServiceMock.booking.findUnique.mockResolvedValueOnce(booking);
+      databaseServiceMock.$queryRaw.mockImplementation((query: unknown) => {
+        const queryText = getQueryText(query);
+        if (queryText.includes('"chauffeurCount"')) {
+          return [{ chauffeurCount: 1, occupiedSlotCount: 1 }];
+        }
+        if (queryText.includes("FOR UPDATE")) {
+          return [{ id: "locked" }];
+        }
+        return [{ policyNow }];
+      });
+
+      await expect(
+        service.createExtension("booking-1", extensionCallback, authUser, "extension-cap-1"),
+      ).rejects.toThrow("No chauffeur is available for the extended time");
+
+      expect(databaseServiceMock.extension.create).not.toHaveBeenCalled();
+      expect(databaseServiceMock.booking.updateMany).not.toHaveBeenCalled();
+      expect(flutterwaveServiceMock.createPaymentIntent).not.toHaveBeenCalled();
+      expect(idempotencyServiceMock.release).toHaveBeenCalledWith("idem-1");
+    });
+
+    it("reads isOwnerDriver after lockUserRow and skips fleet capacity query for owner-drivers", async () => {
+      const booking = buildBooking({ status: BookingStatus.CONFIRMED });
+      databaseServiceMock.booking.findFirst.mockResolvedValueOnce(booking);
+      databaseServiceMock.booking.findUnique.mockResolvedValueOnce(booking);
+      databaseServiceMock.car.findUnique.mockResolvedValueOnce({ ownerId: "owner-driver-1" });
+      databaseServiceMock.user.findUnique.mockResolvedValueOnce({ isOwnerDriver: true });
+      databaseServiceMock.extension.create.mockResolvedValueOnce({ id: "ext-od" });
+
+      await service.createExtension("booking-1", extensionCallback, authUser, "extension-od-1");
+
+      const lockUserCallIndex = databaseServiceMock.$queryRaw.mock.calls.findIndex(([q]) =>
+        getQueryText(q).includes('FROM "User"'),
+      );
+      expect(lockUserCallIndex).toBeGreaterThanOrEqual(0);
+      expect(databaseServiceMock.user.findUnique).toHaveBeenCalledWith({
+        where: { id: "owner-driver-1" },
+        select: { isOwnerDriver: true },
+      });
+      const lockOrder = databaseServiceMock.$queryRaw.mock.invocationCallOrder[lockUserCallIndex];
+      const readOwnerOrder = databaseServiceMock.user.findUnique.mock.invocationCallOrder[0];
+      expect(readOwnerOrder).toBeGreaterThan(lockOrder);
+      expect(
+        databaseServiceMock.$queryRaw.mock.calls.some(([q]) =>
+          getQueryText(q).includes('"chauffeurCount"'),
+        ),
+      ).toBe(false);
+    });
+
+    it("skips fleet capacity query when extending an earlier leg inside the booking window", async () => {
+      const multiDayBooking = buildBooking({
+        status: BookingStatus.CONFIRMED,
+        startDate: new Date("2026-01-01T07:00:00.000Z"),
+        endDate: new Date("2026-01-02T20:00:00.000Z"),
+        legs: [
+          {
+            id: "leg-1",
+            legDate: todayLegDate,
+            legEndTime: new Date("2026-01-01T13:00:00.000Z"),
+          },
+          {
+            id: "leg-2",
+            legDate: tomorrowLegDate,
+            legEndTime: new Date("2026-01-02T20:00:00.000Z"),
+          },
+        ],
+      });
+      databaseServiceMock.booking.findFirst.mockResolvedValueOnce(multiDayBooking);
+      databaseServiceMock.booking.findUnique.mockResolvedValueOnce(multiDayBooking);
+      databaseServiceMock.extension.create.mockResolvedValueOnce({ id: "ext-mid" });
+
+      await service.createExtension(
+        "booking-1",
+        { hours: 1, bookingLegId: "leg-1", callbackUrl: extensionCallback.callbackUrl },
+        authUser,
+        "extension-mid-1",
+      );
+
+      expect(
+        databaseServiceMock.$queryRaw.mock.calls.some(([q]) =>
+          getQueryText(q).includes('"chauffeurCount"'),
+        ),
+      ).toBe(false);
     });
   });
 });

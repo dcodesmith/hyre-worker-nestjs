@@ -8,6 +8,16 @@ import { NotificationOutboxService } from "../notification/notification-outbox.s
 import { BookingReservationService } from "./booking-reservation.service";
 import { ExtensionConfirmationService } from "./extension-confirmation.service";
 
+function getQueryText(query: unknown): string {
+  if (Array.isArray(query)) {
+    return query.join("");
+  }
+  if (query && typeof query === "object" && "strings" in query) {
+    return (query as { strings: string[] }).strings.join("");
+  }
+  return String(query);
+}
+
 describe("ExtensionConfirmationService", () => {
   let service: ExtensionConfirmationService;
   let notificationOutboxService: NotificationOutboxService;
@@ -30,6 +40,12 @@ describe("ExtensionConfirmationService", () => {
       findUnique: vi.fn(),
       updateMany: vi.fn(),
     },
+    car: {
+      findUnique: vi.fn(),
+    },
+    user: {
+      findUnique: vi.fn(),
+    },
   };
   const databaseServiceMock = {
     $transaction: vi.fn((fn: (tx: typeof txMock) => Promise<unknown>) => fn(txMock)),
@@ -37,7 +53,14 @@ describe("ExtensionConfirmationService", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    txMock.$queryRaw.mockResolvedValue([{ id: "locked" }]);
+    txMock.$queryRaw.mockImplementation((query: unknown) => {
+      if (getQueryText(query).includes('"chauffeurCount"')) {
+        return [{ chauffeurCount: 2, occupiedSlotCount: 0 }];
+      }
+      return [{ id: "locked" }];
+    });
+    txMock.car.findUnique.mockResolvedValue({ ownerId: "owner-1" });
+    txMock.user.findUnique.mockResolvedValue({ isOwnerDriver: false });
     txMock.extension.findUnique.mockReset();
     txMock.extension.findUnique
       .mockResolvedValueOnce({
@@ -58,7 +81,11 @@ describe("ExtensionConfirmationService", () => {
         status: "PENDING",
       });
     txMock.extension.findFirst.mockResolvedValue(null);
-    txMock.booking.findUnique.mockResolvedValue({ status: "ACTIVE" });
+    txMock.booking.findUnique.mockResolvedValue({
+      status: "ACTIVE",
+      startDate: new Date("2026-02-20T08:00:00.000Z"),
+      endDate: new Date("2026-02-20T12:00:00.000Z"),
+    });
     txMock.booking.updateMany.mockResolvedValue({ count: 1 });
 
     const module: TestingModule = await Test.createTestingModule({
@@ -420,5 +447,100 @@ describe("ExtensionConfirmationService", () => {
         extensionId: "extension-1",
       } as never),
     ).resolves.toBe(false);
+  });
+
+  it("returns false when confirming an expired/cancelled extension would oversell fleet chauffeur capacity", async () => {
+    txMock.extension.findUnique.mockReset();
+    txMock.extension.findUnique
+      .mockResolvedValueOnce({
+        bookingLegId: "leg-1",
+        bookingLeg: { booking: { id: "booking-1", carId: "car-1" } },
+      })
+      .mockResolvedValueOnce({
+        bookingLegId: "leg-1",
+        extensionStartTime: new Date("2026-02-20T17:00:00.000Z"),
+        extensionEndTime: new Date("2026-02-20T20:00:00.000Z"),
+        paymentId: null,
+        paymentStatus: PaymentStatus.UNPAID,
+        status: "CANCELLED",
+      });
+    txMock.booking.findUnique.mockResolvedValueOnce({
+      status: "CONFIRMED",
+      startDate: new Date("2026-02-20T07:00:00.000Z"),
+      endDate: new Date("2026-02-20T17:00:00.000Z"),
+    });
+    txMock.$queryRaw.mockImplementation((query: unknown) => {
+      if (getQueryText(query).includes('"chauffeurCount"')) {
+        return [{ chauffeurCount: 1, occupiedSlotCount: 1 }];
+      }
+      return [{ id: "locked" }];
+    });
+
+    const result = await service.confirmFromPayment({
+      id: "payment-1",
+      txRef: "tx-1",
+      extensionId: "extension-1",
+    } as never);
+
+    expect(result).toBe(false);
+    expect(txMock.extension.updateMany).not.toHaveBeenCalled();
+    expect(txMock.booking.updateMany).not.toHaveBeenCalled();
+    expect(notificationOutboxService.create).not.toHaveBeenCalled();
+  });
+
+  it("skips fleet chauffeur capacity query during extension confirmation for owner-driver fleets", async () => {
+    txMock.booking.findUnique.mockResolvedValueOnce({
+      status: "CONFIRMED",
+      startDate: new Date("2026-02-20T07:00:00.000Z"),
+      endDate: new Date("2026-02-20T10:00:00.000Z"),
+    });
+    txMock.user.findUnique.mockResolvedValueOnce({ isOwnerDriver: true });
+    txMock.extension.updateMany.mockResolvedValueOnce({ count: 1 });
+    txMock.extension.findUnique.mockResolvedValueOnce({
+      id: "extension-1",
+      bookingLegId: "leg-1",
+      extendedDurationHours: 2,
+      extensionStartTime: new Date("2026-02-20T10:00:00.000Z"),
+      extensionEndTime: new Date("2026-02-20T12:00:00.000Z"),
+      bookingLeg: {
+        id: "leg-1",
+        legDate: new Date("2026-02-20T00:00:00.000Z"),
+        legEndTime: new Date("2026-02-20T10:00:00.000Z"),
+        booking: {
+          id: "booking-1",
+          userId: "customer-1",
+          bookingReference: "BOOK-1",
+          status: "CONFIRMED",
+          pickupLocation: "A",
+          returnLocation: "B",
+          startDate: new Date("2026-02-20T08:00:00.000Z"),
+          endDate: new Date("2026-02-20T10:00:00.000Z"),
+          totalAmount: { toFixed: () => "10000.00" },
+          cancellationReason: null,
+          user: { name: "Test User", email: "test@example.com", phoneNumber: "+2348000000000" },
+          guestUser: null,
+          chauffeur: null,
+          car: {
+            make: "Toyota",
+            model: "Camry",
+            year: 2022,
+            owner: { name: "Owner", username: null, email: "owner@example.com" },
+          },
+          legs: [{ extensions: [] }],
+        },
+      },
+    });
+    txMock.bookingLeg.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    await expect(
+      service.confirmFromPayment({
+        id: "payment-1",
+        txRef: "tx-1",
+        extensionId: "extension-1",
+      } as never),
+    ).resolves.toBe(true);
+    expect(
+      txMock.$queryRaw.mock.calls.some(([q]) => getQueryText(q).includes('"chauffeurCount"')),
+    ).toBe(false);
   });
 });

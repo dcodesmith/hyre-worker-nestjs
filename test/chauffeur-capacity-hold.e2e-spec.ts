@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { AppModule } from "../src/app.module";
 import { AuthEmailService } from "../src/modules/auth/auth-email.service";
 import { BookingConfirmationService } from "../src/modules/booking/booking-confirmation.service";
+import { ExtensionConfirmationService } from "../src/modules/booking/extension-confirmation.service";
 import { DatabaseService } from "../src/modules/database/database.service";
 import { EmailService } from "../src/modules/email/email.service";
 import { FlutterwaveService } from "../src/modules/flutterwave/flutterwave.service";
@@ -30,6 +31,7 @@ type BookingWindow = ReturnType<typeof createBookingWindow>;
 describe("Chauffeur capacity and manual assignment", () => {
   let app: INestApplication;
   let bookingConfirmationService: BookingConfirmationService;
+  let extensionConfirmationService: ExtensionConfirmationService;
   let customerId: string;
   let databaseService: DatabaseService;
   let factory: TestDataFactory;
@@ -48,6 +50,7 @@ describe("Chauffeur capacity and manual assignment", () => {
 
     app = moduleFixture.createNestApplication({ logger: false });
     bookingConfirmationService = app.get(BookingConfirmationService);
+    extensionConfirmationService = app.get(ExtensionConfirmationService);
     databaseService = app.get(DatabaseService);
     factory = new TestDataFactory(databaseService, app);
     await app.init();
@@ -527,5 +530,149 @@ describe("Chauffeur capacity and manual assignment", () => {
     });
     expect(unchanged.startDate).toEqual(startA);
     expect(unchanged.endDate).toEqual(endA);
+  });
+
+  it("blocks DAY extension when it would oversell fleet chauffeur capacity across sibling cars", async () => {
+    const { owner, carA, carB, otherCustomer } = await setupOneChauffeurTwoCarFleet("ext-cap");
+
+    const startA = new Date("2036-06-15T07:00:00.000Z");
+    const endA = new Date("2036-06-15T17:00:00.000Z");
+    const startB = new Date("2036-06-15T19:00:00.000Z");
+    const endB = new Date("2036-06-16T01:00:00.000Z");
+
+    const bookingA = await factory.createBooking(customerId, carA.id, {
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      startDate: startA,
+      endDate: endA,
+    });
+    const legA = await factory.createBookingLeg(bookingA.id, {
+      legDate: new Date("2036-06-15T00:00:00.000Z"),
+      legStartTime: startA,
+      legEndTime: endA,
+    });
+    await databaseService.booking.create({
+      data: {
+        userId: otherCustomer.id,
+        carId: carB.id,
+        type: "NIGHT",
+        status: BookingStatus.CONFIRMED,
+        paymentStatus: PaymentStatus.PAID,
+        startDate: startB,
+        endDate: endB,
+        totalAmount: 50000,
+        pickupLocation: "Lagos Airport",
+        returnLocation: "Victoria Island",
+        bookingReference: `BOOK-SIBLING-${randomUUID().slice(0, 8)}`,
+      },
+    });
+
+    const blockedRes = await request(app.getHttpServer())
+      .post(`/api/bookings/${bookingA.id}/extensions`)
+      .set("Cookie", cookie)
+      .set("Idempotency-Key", randomUUID())
+      .send({
+        hours: 3,
+        bookingLegId: legA.id,
+        callbackUrl: "http://localhost:3000/extension-payment-status",
+      });
+
+    expect(blockedRes.status).toBe(HttpStatus.BAD_REQUEST);
+    expect(blockedRes.body.detail).toBe("No chauffeur is available for the extended time");
+
+    const unchangedBooking = await databaseService.booking.findUniqueOrThrow({
+      where: { id: bookingA.id },
+      select: { endDate: true },
+    });
+    expect(unchangedBooking.endDate).toEqual(endA);
+    expect(await databaseService.extension.count({ where: { bookingLegId: legA.id } })).toBe(0);
+
+    // Adding a second approved chauffeur frees capacity for the exact same extension
+    await factory.createChauffeur({
+      fleetOwnerId: owner.id,
+      chauffeurApprovalStatus: "APPROVED",
+      chauffeurDisabledAt: null,
+    });
+
+    const allowedRes = await request(app.getHttpServer())
+      .post(`/api/bookings/${bookingA.id}/extensions`)
+      .set("Cookie", cookie)
+      .set("Idempotency-Key", randomUUID())
+      .send({
+        hours: 3,
+        bookingLegId: legA.id,
+        callbackUrl: "http://localhost:3000/extension-payment-status",
+      });
+
+    expect(allowedRes.status).toBe(HttpStatus.CREATED);
+    const extendedBooking = await databaseService.booking.findUniqueOrThrow({
+      where: { id: bookingA.id },
+      select: { endDate: true },
+    });
+    expect(extendedBooking.endDate).toEqual(new Date("2036-06-15T20:00:00.000Z"));
+  });
+
+  it("refuses late confirmation of a cancelled extension when fleet chauffeur capacity is exhausted", async () => {
+    const { carA, carB, otherCustomer } = await setupOneChauffeurTwoCarFleet("ext-confirm-cap");
+
+    const startA = new Date("2036-07-15T07:00:00.000Z");
+    const endA = new Date("2036-07-15T17:00:00.000Z");
+    const extendedEndA = new Date("2036-07-15T20:00:00.000Z");
+    const startB = new Date("2036-07-15T19:00:00.000Z");
+    const endB = new Date("2036-07-16T01:00:00.000Z");
+
+    const bookingA = await factory.createBooking(customerId, carA.id, {
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      startDate: startA,
+      endDate: endA,
+    });
+    const legA = await factory.createBookingLeg(bookingA.id, {
+      legDate: new Date("2036-07-15T00:00:00.000Z"),
+      legStartTime: startA,
+      legEndTime: endA,
+    });
+    const cancelledExtension = await factory.createExtension(legA.id, {
+      status: "CANCELLED",
+      paymentStatus: PaymentStatus.UNPAID,
+      extensionStartTime: endA,
+      extensionEndTime: extendedEndA,
+      extendedDurationHours: 3,
+      totalAmount: 15000,
+    });
+    const payment = await databaseService.payment.create({
+      data: {
+        txRef: `ext-cap-late-${randomUUID()}`,
+        extensionId: cancelledExtension.id,
+        amountExpected: 15000,
+        amountCharged: 15000,
+        currency: "NGN",
+        status: "SUCCESSFUL",
+        confirmedAt: new Date(),
+      },
+    });
+    await databaseService.booking.create({
+      data: {
+        userId: otherCustomer.id,
+        carId: carB.id,
+        type: "NIGHT",
+        status: BookingStatus.CONFIRMED,
+        paymentStatus: PaymentStatus.PAID,
+        startDate: startB,
+        endDate: endB,
+        totalAmount: 50000,
+        pickupLocation: "Lagos Airport",
+        returnLocation: "Victoria Island",
+        bookingReference: `BOOK-SIBLING-${randomUUID().slice(0, 8)}`,
+      },
+    });
+
+    await expect(extensionConfirmationService.confirmFromPayment(payment)).resolves.toBe(false);
+
+    const refreshedBooking = await databaseService.booking.findUniqueOrThrow({
+      where: { id: bookingA.id },
+      select: { endDate: true },
+    });
+    expect(refreshedBooking.endDate).toEqual(endA);
   });
 });
