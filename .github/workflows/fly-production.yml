@@ -155,6 +155,18 @@ jobs:
           DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public
         run: pnpm type-check
 
+      - name: Check pre-launch always-on configuration
+        run: |
+          if ! grep -Eq '^\s*auto_stop_machines\s*=\s*"off"' fly.production.toml ||
+            ! grep -Eq '^\s*min_machines_running\s*=\s*1\b' fly.production.toml; then
+            echo "::warning file=fly.production.toml::Pre-launch cost saver is active in fly.production.toml — set auto_stop_machines = \"off\" and min_machines_running = 1 before launching to live customers."
+            {
+              echo "## Pre-launch Cost Saver Notice"
+              echo ""
+              echo "**Pre-launch cost saver is active in \`fly.production.toml\` — set \`auto_stop_machines = \"off\"\` and \`min_machines_running = 1\` before launching to live customers.**"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Build application
         env:
           DATABASE_URL: postgresql://ci:ci@localhost:5432/ci?schema=public

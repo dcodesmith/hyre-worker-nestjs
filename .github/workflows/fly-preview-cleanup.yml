@@ -6,6 +6,7 @@ on:
   pull_request:
     types:
       - closed
+      - unlabeled
   workflow_dispatch:
     inputs:
       pr_numbers:
@@ -14,10 +15,10 @@ on:
         type: string
 
 concurrency:
-  # Match fly-preview.yml so closing a PR cancels any in-flight deployment
-  # before teardown starts.
+  # Match fly-preview.yml so closing a PR or removing the `preview` label
+  # cancels any in-flight deployment before teardown starts.
   group: preview-pr-${{ github.event.number || 'backlog-cleanup' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action == 'closed' || github.event.label.name == 'preview') }}
 
 permissions:
   contents: read
@@ -25,7 +26,10 @@ permissions:
 jobs:
   cleanup:
     name: Delete preview resources
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action == 'closed' || (github.event.action == 'unlabeled' && github.event.label.name == 'preview'))
     runs-on: ubuntu-latest
     env:
       FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}

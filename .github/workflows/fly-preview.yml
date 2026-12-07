@@ -1,7 +1,7 @@
 # Deploy-only. Teardown lives in fly-preview-cleanup.yml so it still runs
 # from main after the PR branch is deleted.
-# Draft PRs do not get Neon/Fly/Redis. ready_for_review starts the preview;
-# converted_to_draft cancels an in-flight deploy via the concurrency group.
+# Previews are opt-in: add the `preview` label on a non-draft PR to provision
+# Neon/Fly/Redis; removing the label or closing the PR tears them down.
 name: Preview Environment (Neon + Fly)
 
 on:
@@ -12,10 +12,12 @@ on:
       - synchronize
       - ready_for_review
       - converted_to_draft
+      - labeled
+      - unlabeled
 
 concurrency:
   group: preview-pr-${{ github.event.number }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'preview' }}
 
 env:
   NODE_ENV: production
@@ -77,7 +79,7 @@ env:
 jobs:
   setup:
     name: Setup
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'preview') }}
     runs-on: ubuntu-latest
     outputs:
       neon_branch: ${{ steps.meta.outputs.neon_branch }}
@@ -95,14 +97,14 @@ jobs:
   create_neon_branch:
     name: Create Neon Branch
     needs: setup
-    if: ${{ !github.event.pull_request.draft && github.event.action != 'closed' }}
+    if: ${{ !github.event.pull_request.draft && github.event.action != 'closed' && contains(github.event.pull_request.labels.*.name, 'preview') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
     steps:
-      - name: Get branch expiration date (2 weeks from now)
-        run: echo "EXPIRES_AT=$(date -u --date '+14 days' +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
+      - name: Get branch expiration date (2 days from now)
+        run: echo "EXPIRES_AT=$(date -u --date '+2 days' +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
 
       - name: Create or reuse Neon development parent
         uses: neondatabase/create-branch-action@72ed4f69a12b6be9c16aebfad893f6a21e9aba8b
@@ -191,7 +193,7 @@ jobs:
   fly_auth_check:
     name: Verify Fly auth and org permissions
     needs: setup
-    if: ${{ !github.event.pull_request.draft && github.event.action != 'closed' }}
+    if: ${{ !github.event.pull_request.draft && github.event.action != 'closed' && contains(github.event.pull_request.labels.*.name, 'preview') }}
     runs-on: ubuntu-latest
     env:
       FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
@@ -217,7 +219,7 @@ jobs:
   provision_redis:
     name: Provision Redis per PR
     needs: [setup, fly_auth_check]
-    if: ${{ !github.event.pull_request.draft && github.event.action != 'closed' }}
+    if: ${{ !github.event.pull_request.draft && github.event.action != 'closed' && contains(github.event.pull_request.labels.*.name, 'preview') }}
     runs-on: ubuntu-latest
     outputs:
       redis_url: ${{ steps.redis.outputs.redis_url }}
@@ -306,7 +308,7 @@ jobs:
   preflight:
     name: Preflight checks (env + migrations)
     needs: [setup, create_neon_branch, provision_redis]
-    if: ${{ !github.event.pull_request.draft && github.event.action != 'closed' }}
+    if: ${{ !github.event.pull_request.draft && github.event.action != 'closed' && contains(github.event.pull_request.labels.*.name, 'preview') }}
     runs-on: ubuntu-latest
     env:
       DOMAIN: ${{ needs.setup.outputs.preview_url }}
@@ -413,7 +415,7 @@ jobs:
   deploy_preview:
     name: Deploy Fly preview app
     needs: [setup, create_neon_branch, provision_redis, preflight]
-    if: ${{ !github.event.pull_request.draft && github.event.action != 'closed' }}
+    if: ${{ !github.event.pull_request.draft && github.event.action != 'closed' && contains(github.event.pull_request.labels.*.name, 'preview') }}
     runs-on: ubuntu-latest
     environment:
       name: preview-pr-${{ github.event.number }}
