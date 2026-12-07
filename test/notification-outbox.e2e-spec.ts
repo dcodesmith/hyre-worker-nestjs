@@ -93,7 +93,10 @@ describe("Notification outbox round-trip (e2e)", () => {
       email: uniqueEmail(`${label}-customer`),
       name: "Extension Customer",
     });
-    const fleetOwner = await factory.createFleetOwner();
+    const fleetOwner = await factory.createFleetOwner({
+      isOwnerDriver: true,
+      chauffeurApprovalStatus: "APPROVED",
+    });
     const car = await factory.createCar(fleetOwner.id);
     const booking = await factory.createBooking(customer.id, car.id, {
       status: "ACTIVE",

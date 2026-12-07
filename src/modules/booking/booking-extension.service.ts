@@ -16,6 +16,7 @@ import {
   lockBookingLegRow,
   lockBookingRow,
   lockCarRow,
+  lockUserRow,
 } from "../database/database.service";
 import { FlutterwaveService } from "../flutterwave/flutterwave.service";
 import { RatesService } from "../rates/rates.service";
@@ -34,6 +35,10 @@ import {
   ExtensionStateChangedException,
 } from "./booking.error";
 import type { BookingLegExtensionEligibility, CreateExtensionResponse } from "./booking.interface";
+import {
+  fleetChauffeurCapacityQuery,
+  readFleetChauffeurCapacity,
+} from "./booking-chauffeur-availability";
 import { getDatabaseNow } from "./booking-modification-policy.helper";
 import { BookingReservationService } from "./booking-reservation.service";
 import type { CreateExtensionBodyDto } from "./dto/create-extension.dto";
@@ -280,10 +285,7 @@ export class BookingExtensionService {
       const paymentIntentReference = this.idempotencyService.createPaymentIntentReference(claim.id);
 
       const extension = await this.databaseService.$transaction(async (tx) => {
-        const carExists = await lockCarRow(tx, booking.carId);
-        if (!carExists) {
-          throw new BadRequestException("Booking car not found");
-        }
+        const owner = await this.lockCarAndOwnerForExtension(tx, booking.carId);
         const bookingExists = await lockBookingRow(tx, booking.id);
         if (!bookingExists) {
           throw new NotFoundException("Booking not found");
@@ -301,6 +303,8 @@ export class BookingExtensionService {
             carId: true,
             status: true,
             type: true,
+            startDate: true,
+            endDate: true,
             car: {
               select: {
                 hourlyRate: true,
@@ -373,6 +377,14 @@ export class BookingExtensionService {
           .mul(new Decimal(rates.platformFleetOwnerCommissionRatePercent))
           .div(100);
         const extensionEndTime = addHours(extensionStartTime, body.hours);
+        await this.assertFleetChauffeurCapacityForExtension(tx, {
+          bookingId: freshBooking.id,
+          ownerId: owner.ownerId,
+          isOwnerDriver: owner.isOwnerDriver,
+          startDate: freshBooking.startDate,
+          currentEndDate: freshBooking.endDate,
+          extensionEndTime,
+        });
         const paymentSessionExpiresAt = new Date(
           transactionNow.getTime() + BOOKING_PAYMENT_SESSION_DURATION_MS,
         );
@@ -542,5 +554,64 @@ export class BookingExtensionService {
           : currentEnd,
       bookingLeg.legEndTime,
     );
+  }
+
+  private async lockCarAndOwnerForExtension(
+    tx: Prisma.TransactionClient,
+    carId: string,
+  ): Promise<{ ownerId: string; isOwnerDriver: boolean }> {
+    const carExists = await lockCarRow(tx, carId);
+    if (!carExists) {
+      throw new BadRequestException("Booking car not found");
+    }
+
+    const car = await tx.car.findUnique({
+      where: { id: carId },
+      select: { ownerId: true },
+    });
+    if (!car) {
+      throw new BadRequestException("Booking car not found");
+    }
+
+    await lockUserRow(tx, car.ownerId);
+    const owner = await tx.user.findUnique({
+      where: { id: car.ownerId },
+      select: { isOwnerDriver: true },
+    });
+    if (!owner) {
+      throw new BadRequestException("Booking car not found");
+    }
+
+    return { ownerId: car.ownerId, isOwnerDriver: owner.isOwnerDriver };
+  }
+
+  private async assertFleetChauffeurCapacityForExtension(
+    tx: Prisma.TransactionClient,
+    input: {
+      bookingId: string;
+      ownerId: string;
+      isOwnerDriver: boolean;
+      startDate: Date;
+      currentEndDate: Date;
+      extensionEndTime: Date;
+    },
+  ): Promise<void> {
+    if (input.isOwnerDriver || input.extensionEndTime <= input.currentEndDate) {
+      return;
+    }
+
+    const capacityRows = await tx.$queryRaw<
+      Array<{ chauffeurCount: number; occupiedSlotCount: number }>
+    >(
+      fleetChauffeurCapacityQuery(
+        input.ownerId,
+        { startDate: input.startDate, endDate: input.extensionEndTime },
+        { excludeBookingId: input.bookingId },
+      ),
+    );
+    const capacity = readFleetChauffeurCapacity(capacityRows);
+    if (capacity.occupiedSlotCount >= capacity.chauffeurCount) {
+      throw new BadRequestException("No chauffeur is available for the extended time");
+    }
   }
 }

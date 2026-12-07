@@ -201,6 +201,7 @@ describe("Payments E2E Tests", () => {
 
     async function createPendingExtension() {
       const booking = await factory.createBookingWithDependencies(testUserId, {
+        fleetOwner: { isOwnerDriver: true, chauffeurApprovalStatus: "APPROVED" },
         booking: { status: "CONFIRMED", paymentStatus: "PAID" },
       });
       const bookingWindow = await databaseService.booking.findUniqueOrThrow({

@@ -7,9 +7,14 @@ import {
   lockBookingRow,
   lockCarRow,
   lockExtensionRow,
+  lockUserRow,
 } from "../database/database.service";
 import { BookingExtensionConfirmedHandler } from "../notification/handlers/booking-extension-confirmed.handler";
 import { NotificationOutboxService } from "../notification/notification-outbox.service";
+import {
+  fleetChauffeurCapacityQuery,
+  readFleetChauffeurCapacity,
+} from "./booking-chauffeur-availability";
 import { BookingReservationService } from "./booking-reservation.service";
 
 @Injectable()
@@ -58,7 +63,11 @@ export class ExtensionConfirmationService {
         if (!identity) return null;
 
         const bookingId = identity.bookingLeg.booking.id;
-        if (!(await lockCarRow(tx, identity.bookingLeg.booking.carId))) return null;
+        const owner = await this.lockCarAndOwnerForConfirmation(
+          tx,
+          identity.bookingLeg.booking.carId,
+        );
+        if (!owner) return null;
         if (!(await lockBookingRow(tx, bookingId))) return null;
         if (!(await lockBookingLegRow(tx, identity.bookingLegId))) return null;
         if (!(await lockExtensionRow(tx, extensionId))) return null;
@@ -86,7 +95,7 @@ export class ExtensionConfirmationService {
 
         const parentBooking = await tx.booking.findUnique({
           where: { id: bookingId },
-          select: { status: true },
+          select: { status: true, startDate: true, endDate: true },
         });
         if (
           !(await this.canActivateExtension(
@@ -95,6 +104,21 @@ export class ExtensionConfirmationService {
             currentExtension,
             parentBooking?.status,
           ))
+        ) {
+          return null;
+        }
+        if (
+          parentBooking &&
+          !(await this.hasFleetChauffeurCapacityForExtension(tx, {
+            bookingId,
+            extensionId,
+            paymentId: payment.id,
+            ownerId: owner.ownerId,
+            isOwnerDriver: owner.isOwnerDriver,
+            startDate: parentBooking.startDate,
+            currentEndDate: parentBooking.endDate,
+            extensionEndTime: currentExtension.extensionEndTime,
+          }))
         ) {
           return null;
         }
@@ -241,5 +265,65 @@ export class ExtensionConfirmationService {
       select: { id: true },
     });
     return replacement === null;
+  }
+
+  private async lockCarAndOwnerForConfirmation(
+    tx: Prisma.TransactionClient,
+    carId: string,
+  ): Promise<{ ownerId: string; isOwnerDriver: boolean } | null> {
+    if (!(await lockCarRow(tx, carId))) return null;
+
+    const car = await tx.car.findUnique({
+      where: { id: carId },
+      select: { ownerId: true },
+    });
+    if (!car) return null;
+
+    await lockUserRow(tx, car.ownerId);
+    const owner = await tx.user.findUnique({
+      where: { id: car.ownerId },
+      select: { isOwnerDriver: true },
+    });
+    if (!owner) return null;
+
+    return { ownerId: car.ownerId, isOwnerDriver: owner.isOwnerDriver };
+  }
+
+  private async hasFleetChauffeurCapacityForExtension(
+    tx: Prisma.TransactionClient,
+    input: {
+      bookingId: string;
+      extensionId: string;
+      paymentId: string;
+      ownerId: string;
+      isOwnerDriver: boolean;
+      startDate: Date;
+      currentEndDate: Date;
+      extensionEndTime: Date;
+    },
+  ): Promise<boolean> {
+    if (input.isOwnerDriver || input.extensionEndTime <= input.currentEndDate) {
+      return true;
+    }
+
+    const capacityRows = await tx.$queryRaw<
+      Array<{ chauffeurCount: number; occupiedSlotCount: number }>
+    >(
+      fleetChauffeurCapacityQuery(
+        input.ownerId,
+        { startDate: input.startDate, endDate: input.extensionEndTime },
+        { excludeBookingId: input.bookingId },
+      ),
+    );
+    const capacity = readFleetChauffeurCapacity(capacityRows);
+    if (capacity.occupiedSlotCount >= capacity.chauffeurCount) {
+      this.logger.warn(
+        { extensionId: input.extensionId, paymentId: input.paymentId },
+        "Paid extension could not be activated because fleet chauffeur capacity is exhausted",
+      );
+      return false;
+    }
+
+    return true;
   }
 }
