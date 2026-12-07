@@ -1,13 +1,14 @@
-import { HEADERS_METADATA } from "@nestjs/common/constants";
+import { GUARDS_METADATA, HEADERS_METADATA } from "@nestjs/common/constants";
 import { Test, type TestingModule } from "@nestjs/testing";
 import type { Request, Response } from "express";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ClientIpThrottlerGuard } from "../../common/throttling/client-ip-throttler.guard";
 import { AnalyticsChannel } from "../analytics/analytics-event.schema";
 import { CarController } from "./car.controller";
 import { CarCategoriesService } from "./car-categories.service";
 import { CarSearchService } from "./car-search.service";
 import type { CarSearchQueryDto } from "./dto/car-search.dto";
-import { publicCarRefParamSchema } from "./dto/car-search.dto";
+import { carSearchQuerySchema, publicCarRefParamSchema } from "./dto/car-search.dto";
 
 describe("CarController", () => {
   describe("searchCars", () => {
@@ -26,7 +27,10 @@ describe("CarController", () => {
           { provide: CarCategoriesService, useValue: {} },
           { provide: CarSearchService, useValue: { searchCars } },
         ],
-      }).compile();
+      })
+        .overrideGuard(ClientIpThrottlerGuard)
+        .useValue({ canActivate: () => true })
+        .compile();
 
       controller = module.get(CarController);
     });
@@ -113,6 +117,40 @@ describe("CarController", () => {
       expect(publicCarRefParamSchema.safeParse("0123456789abcdef").success).toBe(true);
       expect(publicCarRefParamSchema.safeParse("0123456789ABCDEf").success).toBe(false);
       expect(publicCarRefParamSchema.safeParse("short").success).toBe(false);
+    });
+
+    it("protects public car discovery routes with ClientIpThrottlerGuard", () => {
+      expect(Reflect.getMetadata(GUARDS_METADATA, CarController.prototype.searchCars)).toContain(
+        ClientIpThrottlerGuard,
+      );
+      expect(
+        Reflect.getMetadata(GUARDS_METADATA, CarController.prototype.getPublicCarByRef),
+      ).toContain(ClientIpThrottlerGuard);
+    });
+  });
+
+  describe("carSearchQuerySchema date range bounds", () => {
+    it("accepts valid date ranges up to 90 days", () => {
+      const result = carSearchQuerySchema.safeParse({
+        from: "2026-12-01",
+        to: "2027-02-28",
+      });
+      expect(result.success).toBe(true);
+    });
+
+    it("rejects inverted or excessive date ranges", () => {
+      expect(
+        carSearchQuerySchema.safeParse({
+          from: "2026-12-10",
+          to: "2026-12-01",
+        }).success,
+      ).toBe(false);
+      expect(
+        carSearchQuerySchema.safeParse({
+          from: "2026-12-01",
+          to: "2027-06-01",
+        }).success,
+      ).toBe(false);
     });
   });
 });

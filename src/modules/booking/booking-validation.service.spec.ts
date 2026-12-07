@@ -888,28 +888,40 @@ describe("BookingValidationService", () => {
       ).not.toThrow();
     });
 
-    it("allows destinations right on Lagos viewport boundaries and 180-minute limit", () => {
-      expect(() =>
-        service.validateAirportDropOff({
-          durationMinutes: 180,
-          distanceMeters: 45000,
-          isEstimate: false,
-          routeFound: true,
-          destinationCoords: { latitude: 6.23, longitude: 3.7 },
-        }),
-      ).not.toThrow();
+    it("allows destinations across all of Lagos State including Badagry, Epe, and viewport boundaries", () => {
+      for (const destinationCoords of [
+        { latitude: 6.415, longitude: 2.8813 }, // Badagry
+        { latitude: 6.5841, longitude: 3.9834 }, // Epe
+        { latitude: 6.67179, longitude: 3.99622 }, // Ibonwon, Epe
+        { latitude: 6.23, longitude: 4.35 }, // Outer boundary
+      ]) {
+        expect(() =>
+          service.validateAirportDropOff({
+            durationMinutes: 180,
+            distanceMeters: 45000,
+            isEstimate: false,
+            routeFound: true,
+            destinationCoords,
+          }),
+        ).not.toThrow();
+      }
     });
 
-    it("rejects out-of-Lagos coordinates", () => {
-      expect(() =>
-        service.validateAirportDropOff({
-          durationMinutes: 90,
-          distanceMeters: 95000,
-          isEstimate: false,
-          routeFound: true,
-          destinationCoords: { latitude: 7.3775, longitude: 3.947 },
-        }),
-      ).toThrow(BookingValidationException);
+    it("rejects out-of-Lagos coordinates including neighboring Ogun State towns inside the viewport rectangle", () => {
+      for (const destinationCoords of [
+        { latitude: 7.3775, longitude: 3.947 }, // Ibadan
+        { latitude: 6.6319, longitude: 2.7472 }, // Idiroko, Ogun State
+      ]) {
+        expect(() =>
+          service.validateAirportDropOff({
+            durationMinutes: 90,
+            distanceMeters: 95000,
+            isEstimate: false,
+            routeFound: true,
+            destinationCoords,
+          }),
+        ).toThrow(BookingValidationException);
+      }
     });
 
     it("rejects unroutable addresses (routeFound: false)", () => {

@@ -1,6 +1,8 @@
-import { Controller, Get, Header, Req, Res } from "@nestjs/common";
+import { Controller, Get, Header, Req, Res, UseGuards } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
 import { ZodParam, ZodQuery } from "../../common/decorators/zod-validation.decorator";
+import { ClientIpThrottlerGuard } from "../../common/throttling/client-ip-throttler.guard";
 import { resolveHttpAnalyticsChannel } from "../analytics/analytics-channel.helper";
 import { CarCategoriesService } from "./car-categories.service";
 import { CarSearchService } from "./car-search.service";
@@ -22,12 +24,16 @@ export class CarController {
   ) {}
 
   @Get("categories")
+  @UseGuards(ClientIpThrottlerGuard)
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @Header("Cache-Control", "public, max-age=300, stale-while-revalidate=1800")
   async getCarCategories(@ZodQuery(carCategoriesQuerySchema) query: CarCategoriesQueryDto) {
     return this.carCategoriesService.getCategorizedCars(query);
   }
 
   @Get("search")
+  @UseGuards(ClientIpThrottlerGuard)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @Header("Cache-Control", "no-store")
   async searchCars(
     @ZodQuery(carSearchQuerySchema) query: CarSearchQueryDto,
@@ -51,6 +57,8 @@ export class CarController {
   }
 
   @Get("by-ref/:publicRef")
+  @UseGuards(ClientIpThrottlerGuard)
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @Header("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
   async getPublicCarByRef(
     @ZodParam("publicRef", publicCarRefParamSchema) publicRef: string,
@@ -60,6 +68,8 @@ export class CarController {
   }
 
   @Get(":carId")
+  @UseGuards(ClientIpThrottlerGuard)
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @Header("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
   async getPublicCarById(
     @ZodParam("carId", carIdParamSchema) carId: string,

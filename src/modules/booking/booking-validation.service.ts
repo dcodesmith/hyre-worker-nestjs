@@ -7,7 +7,8 @@ import type { FieldError } from "src/common/errors/problem-details.interface";
 import { maskEmail } from "src/shared/helper";
 import { buildBookingConflictQueryInterval } from "../../shared/availability-buffer.helper";
 import { DatabaseService } from "../database/database.service";
-import { LAGOS_VIEWPORT_BOUNDS, MAX_AIRPORT_PICKUP_DRIVE_TIME_MINUTES } from "../maps/maps.const";
+import { isWithinLagosStateBoundary } from "../maps/lagos-boundary.helper";
+import { MAX_AIRPORT_PICKUP_DRIVE_TIME_MINUTES } from "../maps/maps.const";
 import type { DriveTimeResult, LatLng } from "../maps/maps.interface";
 import {
   AIRPORT_PICKUP_MIN_ADVANCE_MS,
@@ -435,11 +436,6 @@ export class BookingValidationService {
   }
 
   private isWithinLagosBounds(coords: LatLng): boolean {
-    return (
-      coords.latitude >= LAGOS_VIEWPORT_BOUNDS.low.latitude &&
-      coords.latitude <= LAGOS_VIEWPORT_BOUNDS.high.latitude &&
-      coords.longitude >= LAGOS_VIEWPORT_BOUNDS.low.longitude &&
-      coords.longitude <= LAGOS_VIEWPORT_BOUNDS.high.longitude
-    );
+    return isWithinLagosStateBoundary(coords);
   }
 }

@@ -28,6 +28,9 @@ export const SERVICE_TIER_LABELS: Record<ServiceTier, string> = {
  */
 export const BOOKING_TYPES = ["DAY", "NIGHT", "FULL_DAY", "AIRPORT_PICKUP"] as const;
 
+export const MAX_CAR_SEARCH_DATE_RANGE_DAYS = 90;
+const MAX_CAR_SEARCH_DATE_RANGE_MS = MAX_CAR_SEARCH_DATE_RANGE_DAYS * 24 * 60 * 60 * 1000;
+
 /**
  * Valid sort options for car search
  */
@@ -112,7 +115,21 @@ export const carSearchQuerySchema = z
   .refine((q) => q.minPrice === undefined || q.maxPrice === undefined || q.maxPrice >= q.minPrice, {
     message: "maxPrice must be greater than or equal to minPrice",
     path: ["maxPrice"],
-  });
+  })
+  .refine((q) => q.from === undefined || q.to === undefined || q.to >= q.from, {
+    message: "to date must be on or after from date",
+    path: ["to"],
+  })
+  .refine(
+    (q) =>
+      q.from === undefined ||
+      q.to === undefined ||
+      q.to.getTime() - q.from.getTime() <= MAX_CAR_SEARCH_DATE_RANGE_MS,
+    {
+      message: `Search date range cannot exceed ${MAX_CAR_SEARCH_DATE_RANGE_DAYS} days`,
+      path: ["to"],
+    },
+  );
 
 export type CarSearchQueryDto = z.infer<typeof carSearchQuerySchema>;
 

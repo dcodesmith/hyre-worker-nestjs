@@ -212,7 +212,8 @@ export class BookingController {
 
   @Post("pricing-preview")
   @HttpCode(HttpStatus.OK)
-  @UseGuards(OptionalSessionGuard)
+  @UseGuards(ClientIpThrottlerGuard, OptionalSessionGuard)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   async getPricingPreview(
     @ZodBody(pricingPreviewBodySchema) body: PricingPreviewBodyDto,
     @CurrentUser() sessionUser: AuthSession["user"] | null,
