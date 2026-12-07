@@ -30,6 +30,7 @@ import { TRIP_DURATION_THROTTLE_CONFIG } from "./modules/maps/maps-throttling.co
 import { PLACES_THROTTLE_CONFIG } from "./modules/maps/places-throttling.config";
 import { MessagingModule } from "./modules/messaging/messaging.module";
 import { NotificationModule } from "./modules/notification/notification.module";
+import { OpenApiModule } from "./modules/openapi/openapi.module";
 import { PaymentModule } from "./modules/payment/payment.module";
 import { PromotionModule } from "./modules/promotion/promotion.module";
 import { RatesModule } from "./modules/rates/rates.module";
@@ -127,6 +128,7 @@ import { RootController } from "./root.controller";
     RatesModule,
     PromotionModule,
     VerificationModule,
+    OpenApiModule,
   ],
 })
 export class AppModule {}
