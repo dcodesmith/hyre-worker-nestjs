@@ -3,6 +3,7 @@ import { BookingStatus, ChauffeurApprovalStatus, PaymentStatus } from "@prisma/c
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import { DatabaseService } from "../database/database.service";
+import { MapsService } from "../maps/maps.service";
 import { BookingUpdatedHandler } from "../notification/handlers/booking-updated.handler";
 import { ChauffeurAssignedHandler } from "../notification/handlers/chauffeur-assigned.handler";
 import { NotificationOutboxService } from "../notification/notification-outbox.service";
@@ -90,7 +91,11 @@ describe("BookingUpdateService", () => {
 
   const bookingValidationServiceMock = {
     validateDates: vi.fn(),
+    validateAirportDropOff: vi.fn(),
     checkCarAvailability: vi.fn(),
+  };
+  const mapsServiceMock = {
+    calculateAirportTripDuration: vi.fn(),
   };
   const bookingReservationServiceMock = {
     isOverlapConstraintViolation: vi.fn().mockReturnValue(false),
@@ -198,6 +203,7 @@ describe("BookingUpdateService", () => {
       providers: [
         BookingUpdateService,
         { provide: DatabaseService, useValue: databaseServiceMock },
+        { provide: MapsService, useValue: mapsServiceMock },
         { provide: BookingValidationService, useValue: bookingValidationServiceMock },
         { provide: BookingReservationService, useValue: bookingReservationServiceMock },
         {
@@ -1308,6 +1314,141 @@ describe("BookingUpdateService", () => {
         "The selected chauffeur is not available for this booking",
       );
       expect(bookingReservationServiceMock.isOverlapConstraintViolation).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("AIRPORT_PICKUP location updates", () => {
+    it("rejects out-of-Lagos dropOffAddress update before starting a DB transaction", async () => {
+      databaseServiceMock.booking.findFirst.mockResolvedValueOnce({
+        id: "booking-1",
+        userId: "user-1",
+        carId: "car-1",
+        type: "AIRPORT_PICKUP",
+        status: BookingStatus.CONFIRMED,
+        startDate: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        endDate: new Date(Date.now() + 26 * 60 * 60 * 1000),
+        pickupLocation: "Murtala Muhammed Airport",
+        returnLocation: "Victoria Island, Lagos",
+      });
+      const outOfBoundsResult = {
+        durationMinutes: 240,
+        distanceMeters: 130000,
+        isEstimate: false,
+        routeFound: true,
+        destinationCoords: { latitude: 7.3775, longitude: 3.947 },
+      };
+      mapsServiceMock.calculateAirportTripDuration.mockResolvedValueOnce(outOfBoundsResult);
+      bookingValidationServiceMock.validateAirportDropOff.mockImplementationOnce(() => {
+        throw new BookingValidationException([
+          { field: "dropOffAddress", message: "Airport pickup drop-off must be within Lagos" },
+        ]);
+      });
+
+      await expect(
+        service.updateBooking("booking-1", "user-1", {
+          dropOffAddress: "Ibadan, Oyo",
+        }),
+      ).rejects.toThrow(BookingValidationException);
+
+      expect(mapsServiceMock.calculateAirportTripDuration).toHaveBeenCalledWith("Ibadan, Oyo");
+      expect(bookingValidationServiceMock.validateAirportDropOff).toHaveBeenCalledWith(
+        outOfBoundsResult,
+      );
+      expect(databaseServiceMock.$transaction).not.toHaveBeenCalled();
+    });
+
+    it("rejects sameLocation=true on AIRPORT_PICKUP before calling Maps or transaction", async () => {
+      databaseServiceMock.booking.findFirst.mockResolvedValueOnce({
+        id: "booking-1",
+        userId: "user-1",
+        carId: "car-1",
+        type: "AIRPORT_PICKUP",
+        status: BookingStatus.CONFIRMED,
+        startDate: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        endDate: new Date(Date.now() + 26 * 60 * 60 * 1000),
+        pickupLocation: "Murtala Muhammed Airport",
+        returnLocation: "Victoria Island, Lagos",
+      });
+
+      await expect(
+        service.updateBooking("booking-1", "user-1", {
+          sameLocation: true,
+        }),
+      ).rejects.toThrow(BookingValidationException);
+
+      expect(mapsServiceMock.calculateAirportTripDuration).not.toHaveBeenCalled();
+      expect(databaseServiceMock.$transaction).not.toHaveBeenCalled();
+    });
+
+    it("allows in-Lagos dropOffAddress update on AIRPORT_PICKUP", async () => {
+      const policyNow = new Date("2026-08-01T23:59:58.000Z");
+      const responseNow = new Date("2026-08-01T23:59:59.000Z");
+      databaseServiceMock.booking.findFirst.mockResolvedValueOnce({
+        id: "booking-1",
+        userId: "user-1",
+        carId: "car-1",
+        type: "AIRPORT_PICKUP",
+        status: BookingStatus.CONFIRMED,
+        startDate: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        endDate: new Date(Date.now() + 26 * 60 * 60 * 1000),
+        pickupLocation: "Murtala Muhammed Airport",
+        returnLocation: "Victoria Island, Lagos",
+      });
+      const inLagosResult = {
+        durationMinutes: 45,
+        distanceMeters: 22000,
+        isEstimate: false,
+        routeFound: true,
+        destinationCoords: { latitude: 6.4474, longitude: 3.4723 },
+      };
+      mapsServiceMock.calculateAirportTripDuration.mockResolvedValueOnce(inLagosResult);
+      databaseServiceMock.booking.findUniqueOrThrow.mockResolvedValueOnce({ id: "booking-1" });
+      databaseServiceMock.$queryRaw
+        .mockResolvedValueOnce([{ id: "booking-1" }])
+        .mockResolvedValueOnce([{ policyNow }])
+        .mockResolvedValueOnce([{ id: "booking-1" }])
+        .mockResolvedValueOnce([{ policyNow: responseNow }]);
+
+      await service.updateBooking("booking-1", "user-1", {
+        dropOffAddress: "Lekki Phase 1, Lagos",
+      });
+
+      expect(mapsServiceMock.calculateAirportTripDuration).toHaveBeenCalledWith(
+        "Lekki Phase 1, Lagos",
+      );
+      expect(bookingValidationServiceMock.validateAirportDropOff).toHaveBeenCalledWith(
+        inLagosResult,
+      );
+      expect(databaseServiceMock.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not validate airport Lagos bounds when updating dropOffAddress on a DAY booking", async () => {
+      const policyNow = new Date("2026-08-01T23:59:58.000Z");
+      const responseNow = new Date("2026-08-01T23:59:59.000Z");
+      databaseServiceMock.booking.findFirst.mockResolvedValueOnce({
+        id: "booking-1",
+        userId: "user-1",
+        carId: "car-1",
+        type: "DAY",
+        status: BookingStatus.CONFIRMED,
+        startDate: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        endDate: new Date(Date.now() + 36 * 60 * 60 * 1000),
+        pickupLocation: "Victoria Island, Lagos",
+        returnLocation: "Victoria Island, Lagos",
+      });
+      databaseServiceMock.booking.findUniqueOrThrow.mockResolvedValueOnce({ id: "booking-1" });
+      databaseServiceMock.$queryRaw
+        .mockResolvedValueOnce([{ id: "booking-1" }])
+        .mockResolvedValueOnce([{ policyNow }])
+        .mockResolvedValueOnce([{ id: "booking-1" }])
+        .mockResolvedValueOnce([{ policyNow: responseNow }]);
+
+      await service.updateBooking("booking-1", "user-1", {
+        dropOffAddress: "Lekki Phase 1, Lagos",
+      });
+
+      expect(mapsServiceMock.calculateAirportTripDuration).not.toHaveBeenCalled();
+      expect(bookingValidationServiceMock.validateAirportDropOff).not.toHaveBeenCalled();
     });
   });
 });

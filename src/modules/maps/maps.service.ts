@@ -1,9 +1,9 @@
-import { Injectable } from "@nestjs/common";
+import { HttpStatus, Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { AxiosInstance } from "axios";
 import { PinoLogger } from "nestjs-pino";
 import { EnvConfig } from "src/config/env.config";
-import { HttpClientService } from "../http-client/http-client.service";
+import { type ErrorInfo, HttpClientService } from "../http-client/http-client.service";
 import { FALLBACK_DURATION_MINUTES, LAGOS_AIRPORT_COORDS } from "./maps.const";
 import type { DriveTimeResult, GoogleRoutesOrigin, GoogleRoutesResponse } from "./maps.interface";
 
@@ -25,7 +25,7 @@ export class MapsService {
       headers: {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": this.apiKey,
-        "X-Goog-FieldMask": "routes.duration,routes.distanceMeters",
+        "X-Goog-FieldMask": "routes.duration,routes.distanceMeters,routes.legs.endLocation",
       },
       serviceName: "GoogleMaps",
     });
@@ -66,12 +66,18 @@ export class MapsService {
 
       if (!data.routes || data.routes.length === 0) {
         this.logger.warn({ destinationLength: destinationAddress.length }, "No routes found");
-        return { durationMinutes: FALLBACK_DURATION_MINUTES, distanceMeters: 0, isEstimate: true };
+        return {
+          durationMinutes: FALLBACK_DURATION_MINUTES,
+          distanceMeters: 0,
+          isEstimate: true,
+          routeFound: false,
+        };
       }
 
       const route = data.routes[0];
       const durationSeconds = Number.parseInt(route.duration.replace("s", ""), 10);
       const durationMinutes = Math.ceil(durationSeconds / 60);
+      const destinationCoords = route.legs?.[route.legs.length - 1]?.endLocation?.latLng;
 
       this.logger.debug(
         {
@@ -86,6 +92,8 @@ export class MapsService {
         durationMinutes,
         distanceMeters: route.distanceMeters,
         isEstimate: false,
+        routeFound: true,
+        ...(destinationCoords ? { destinationCoords } : {}),
       };
     } catch (error) {
       const errorInfo = this.httpClientService.handleError(error, methodName, "GoogleMaps");
@@ -99,8 +107,23 @@ export class MapsService {
         "Google Routes API error",
       );
 
-      return { durationMinutes: FALLBACK_DURATION_MINUTES, distanceMeters: 0, isEstimate: true };
+      return {
+        durationMinutes: FALLBACK_DURATION_MINUTES,
+        distanceMeters: 0,
+        isEstimate: true,
+        ...(this.isTransientProviderError(errorInfo) ? {} : { routeFound: false }),
+      };
     }
+  }
+
+  private isTransientProviderError(errorInfo: ErrorInfo): boolean {
+    return (
+      errorInfo.isNetworkError ||
+      errorInfo.status === undefined ||
+      errorInfo.status === HttpStatus.REQUEST_TIMEOUT ||
+      errorInfo.status === HttpStatus.TOO_MANY_REQUESTS ||
+      errorInfo.status >= HttpStatus.INTERNAL_SERVER_ERROR
+    );
   }
 
   /**

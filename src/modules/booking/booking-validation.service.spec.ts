@@ -874,4 +874,75 @@ describe("BookingValidationService", () => {
       expect(() => service.validateGuestRequirements(input, sessionUser)).not.toThrow();
     });
   });
+
+  describe("validateAirportDropOff", () => {
+    it("allows a valid routable Lagos destination within drive time limit", () => {
+      expect(() =>
+        service.validateAirportDropOff({
+          durationMinutes: 60,
+          distanceMeters: 25000,
+          isEstimate: false,
+          routeFound: true,
+          destinationCoords: { latitude: 6.4281, longitude: 3.4219 },
+        }),
+      ).not.toThrow();
+    });
+
+    it("allows destinations right on Lagos viewport boundaries and 180-minute limit", () => {
+      expect(() =>
+        service.validateAirportDropOff({
+          durationMinutes: 180,
+          distanceMeters: 45000,
+          isEstimate: false,
+          routeFound: true,
+          destinationCoords: { latitude: 6.23, longitude: 3.7 },
+        }),
+      ).not.toThrow();
+    });
+
+    it("rejects out-of-Lagos coordinates", () => {
+      expect(() =>
+        service.validateAirportDropOff({
+          durationMinutes: 90,
+          distanceMeters: 95000,
+          isEstimate: false,
+          routeFound: true,
+          destinationCoords: { latitude: 7.3775, longitude: 3.947 },
+        }),
+      ).toThrow(BookingValidationException);
+    });
+
+    it("rejects unroutable addresses (routeFound: false)", () => {
+      expect(() =>
+        service.validateAirportDropOff({
+          durationMinutes: 180,
+          distanceMeters: 0,
+          isEstimate: true,
+          routeFound: false,
+        }),
+      ).toThrow(BookingValidationException);
+    });
+
+    it("rejects verified drive times exceeding 180 minutes", () => {
+      expect(() =>
+        service.validateAirportDropOff({
+          durationMinutes: 181,
+          distanceMeters: 80000,
+          isEstimate: false,
+          routeFound: true,
+          destinationCoords: { latitude: 6.5, longitude: 3.4 },
+        }),
+      ).toThrow(BookingValidationException);
+    });
+
+    it("allows transient provider outage fallback without rejecting", () => {
+      expect(() =>
+        service.validateAirportDropOff({
+          durationMinutes: 180,
+          distanceMeters: 0,
+          isEstimate: true,
+        }),
+      ).not.toThrow();
+    });
+  });
 });

@@ -183,6 +183,14 @@ export class BookingCreationService {
             },
           ]);
         }
+        if (!normalizedBooking.dropOffAddress?.trim()) {
+          throw new BookingValidationException([
+            {
+              field: "dropOffAddress",
+              message: "Drop-off address is required for AIRPORT_PICKUP bookings",
+            },
+          ]);
+        }
         flightData = await this.validateAndGetFlightData({
           flightNumber: normalizedBooking.flightNumber,
           pickupDate: normalizedBooking.startDate,
@@ -437,6 +445,7 @@ export class BookingCreationService {
     let driveTimeMinutes: number | undefined;
     if (dropOffAddress) {
       const driveTimeResult = await this.mapsService.calculateAirportTripDuration(dropOffAddress);
+      this.validationService.validateAirportDropOff(driveTimeResult);
       driveTimeMinutes = driveTimeResult.durationMinutes;
     }
 

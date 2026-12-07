@@ -222,6 +222,7 @@ describe("BookingCreationService", () => {
           useValue: {
             validateDates: vi.fn(),
             validateGuestRequirements: vi.fn(),
+            validateAirportDropOff: vi.fn(),
             checkCarAvailability: vi.fn(),
             validateGuestEmail: vi.fn(),
             validateExpectedPrice: vi.fn(),
@@ -1619,6 +1620,82 @@ describe("BookingCreationService", () => {
       await expect(service.createBooking({ input: booking, sessionUser: user })).rejects.toThrow(
         FlightAlreadyLandedException,
       );
+    });
+
+    it("validates airport drop-off location and aborts before DB transaction when out of Lagos", async () => {
+      vi.mocked(databaseService.user.findUnique).mockResolvedValue(verifiedBookingUser());
+      vi.mocked(flightAwareService.searchAirportPickupFlight).mockResolvedValue({
+        flight: {
+          flightNumber: "BA74",
+          flightId: "BA74-20250201",
+          origin: "EGLL",
+          destination: "DNMM",
+          scheduledDeparture: "2025-02-01T08:00:00Z",
+          scheduledArrival: "2025-02-01T14:30:00Z",
+          arrivalTime: "2025-02-01T15:00:00Z",
+          arrivalTimeSource: "estimated",
+          status: "Scheduled",
+          isLive: true,
+        },
+      });
+      const outOfBoundsResult = {
+        durationMinutes: 420,
+        distanceMeters: 600000,
+        isEstimate: false,
+        routeFound: true,
+        destinationCoords: { latitude: 9.0765, longitude: 7.3986 },
+      };
+      vi.mocked(mapsService.calculateAirportTripDuration).mockResolvedValue(outOfBoundsResult);
+      vi.mocked(validationService.validateAirportDropOff).mockImplementationOnce(() => {
+        throw new BookingValidationException([
+          { field: "dropOffAddress", message: "Airport pickup drop-off must be within Lagos" },
+        ]);
+      });
+
+      await expect(
+        service.createBooking({
+          input: createBookingInput({
+            bookingType: "AIRPORT_PICKUP",
+            flightNumber: "BA74",
+            pickupTime: undefined,
+            sameLocation: false as const,
+            dropOffAddress: "Wuse II, Abuja",
+          }),
+          sessionUser: createSessionUser(),
+        }),
+      ).rejects.toThrow(BookingValidationException);
+
+      expect(validationService.validateAirportDropOff).toHaveBeenCalledWith(outOfBoundsResult);
+      expect(mockTransaction).not.toHaveBeenCalled();
+    });
+
+    it("rejects blank dropOffAddress on AIRPORT_PICKUP before calling FlightAware or Maps", async () => {
+      vi.mocked(databaseService.user.findUnique).mockResolvedValue(verifiedBookingUser());
+
+      await expect(
+        service.createBooking({
+          input: createBookingInput({
+            bookingType: "AIRPORT_PICKUP",
+            flightNumber: "BA74",
+            pickupTime: undefined,
+            sameLocation: false as const,
+            dropOffAddress: "   ",
+          }),
+          sessionUser: createSessionUser(),
+        }),
+      ).rejects.toSatisfy((error: BookingValidationException) => {
+        expect(error).toBeInstanceOf(BookingValidationException);
+        expect(error.getProblemDetails().errors).toEqual([
+          {
+            field: "dropOffAddress",
+            message: "Drop-off address is required for AIRPORT_PICKUP bookings",
+          },
+        ]);
+        return true;
+      });
+
+      expect(flightAwareService.searchAirportPickupFlight).not.toHaveBeenCalled();
+      expect(mapsService.calculateAirportTripDuration).not.toHaveBeenCalled();
     });
   });
 

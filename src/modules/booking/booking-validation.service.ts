@@ -7,6 +7,8 @@ import type { FieldError } from "src/common/errors/problem-details.interface";
 import { maskEmail } from "src/shared/helper";
 import { buildBookingConflictQueryInterval } from "../../shared/availability-buffer.helper";
 import { DatabaseService } from "../database/database.service";
+import { LAGOS_VIEWPORT_BOUNDS, MAX_AIRPORT_PICKUP_DRIVE_TIME_MINUTES } from "../maps/maps.const";
+import type { DriveTimeResult, LatLng } from "../maps/maps.interface";
 import {
   AIRPORT_PICKUP_MIN_ADVANCE_MS,
   BLOCKING_BOOKING_STATUSES,
@@ -408,5 +410,36 @@ export class BookingValidationService {
         "Guest information is required when booking without authentication",
       );
     }
+  }
+
+  /**
+   * Ensure AIRPORT_PICKUP drop-off addresses resolve to a routable destination within Lagos.
+   * Transient provider outages (isEstimate without routeFound/destinationCoords) pass safely.
+   */
+  validateAirportDropOff(driveTimeResult: DriveTimeResult): void {
+    const isOutOfBounds =
+      driveTimeResult.destinationCoords !== undefined &&
+      !this.isWithinLagosBounds(driveTimeResult.destinationCoords);
+    const exceedsMaxDriveTime =
+      !driveTimeResult.isEstimate &&
+      driveTimeResult.durationMinutes > MAX_AIRPORT_PICKUP_DRIVE_TIME_MINUTES;
+
+    if (driveTimeResult.routeFound === false || isOutOfBounds || exceedsMaxDriveTime) {
+      throw new BookingValidationException([
+        {
+          field: "dropOffAddress",
+          message: "Airport pickup drop-off must be within Lagos",
+        },
+      ]);
+    }
+  }
+
+  private isWithinLagosBounds(coords: LatLng): boolean {
+    return (
+      coords.latitude >= LAGOS_VIEWPORT_BOUNDS.low.latitude &&
+      coords.latitude <= LAGOS_VIEWPORT_BOUNDS.high.latitude &&
+      coords.longitude >= LAGOS_VIEWPORT_BOUNDS.low.longitude &&
+      coords.longitude <= LAGOS_VIEWPORT_BOUNDS.high.longitude
+    );
   }
 }

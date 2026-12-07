@@ -4,6 +4,7 @@ import {
   type CalculateTripDurationQueryDto,
   calculateTripDurationQuerySchema,
 } from "./dto/calculate-trip-duration.dto";
+import type { CalculateTripDurationResponse } from "./maps.interface";
 import { MapsService } from "./maps.service";
 import { TripDurationThrottlerGuard } from "./maps-throttler.guard";
 
@@ -15,7 +16,9 @@ export class MapsController {
   @UseGuards(TripDurationThrottlerGuard)
   async calculateTripDuration(
     @ZodQuery(calculateTripDurationQuerySchema) query: CalculateTripDurationQueryDto,
-  ) {
-    return this.mapsService.calculateAirportTripDuration(query.destination);
+  ): Promise<CalculateTripDurationResponse> {
+    const { durationMinutes, distanceMeters, isEstimate } =
+      await this.mapsService.calculateAirportTripDuration(query.destination);
+    return { durationMinutes, distanceMeters, isEstimate };
   }
 }

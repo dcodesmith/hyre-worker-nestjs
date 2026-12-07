@@ -4,9 +4,19 @@ import { pickupTimeRegex } from "./pickup-time.regex";
 export const updateBookingBodySchema = z
   .object({
     pickupTime: z.string().trim().regex(pickupTimeRegex).optional(),
-    pickupAddress: z.string().trim().min(1).optional(),
+    pickupAddress: z
+      .string()
+      .trim()
+      .min(1)
+      .max(500, "Pickup address must be at most 500 characters")
+      .optional(),
     sameLocation: z.boolean().optional(),
-    dropOffAddress: z.string().trim().min(1).optional(),
+    dropOffAddress: z
+      .string()
+      .trim()
+      .min(1)
+      .max(500, "Drop-off address must be at most 500 characters")
+      .optional(),
   })
   .refine(
     (data) =>
