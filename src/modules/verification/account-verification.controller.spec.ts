@@ -56,6 +56,7 @@ describe("AccountVerificationController", () => {
   const identityBody: AccountIdentityVerificationDto = {
     accountType: "INDIVIDUAL",
     nin: "12345678901",
+    dateOfBirth: "1990-01-01",
   };
   const payoutBody: PayoutVerificationDto = {
     bankName: "GTBank",
@@ -66,6 +67,7 @@ describe("AccountVerificationController", () => {
   const createBody: CreateAccountVerificationDto = {
     accountType: "INDIVIDUAL",
     nin: "12345678901",
+    dateOfBirth: "1990-01-01",
     isOwnerDriver: false,
     bankName: "GTBank",
     bankCode: "058",

@@ -1766,6 +1766,9 @@ export class AccountVerificationService {
       }
       throw error;
     }
+    if (identity.dateOfBirth.toISOString().slice(0, 10) !== input.dateOfBirth) {
+      throw new NinNotVerifiedException();
+    }
     const legalName = this.fullName(identity);
     if (input.accountType === FleetOwnerAccountType.INDIVIDUAL) {
       return { identity, legalName };

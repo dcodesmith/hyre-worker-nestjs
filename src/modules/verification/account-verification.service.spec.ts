@@ -102,6 +102,7 @@ const individualInput = (
 ): Extract<CreateAccountVerificationDto, { accountType: "INDIVIDUAL" }> => ({
   accountType: "INDIVIDUAL",
   nin: "12345678901",
+  dateOfBirth: "1990-01-01",
   isOwnerDriver: false,
   bankName: "GTBank",
   bankCode: "058",
@@ -114,6 +115,7 @@ const businessInput = (
 ): Extract<CreateAccountVerificationDto, { accountType: "BUSINESS" }> => ({
   accountType: "BUSINESS",
   nin: "12345678901",
+  dateOfBirth: "1990-01-01",
   isOwnerDriver: false,
   bankName: "GTBank",
   bankCode: "058",
@@ -150,6 +152,7 @@ const individualIdentity = (
 ): Extract<AccountIdentityVerificationDto, { accountType: "INDIVIDUAL" }> => ({
   accountType: "INDIVIDUAL",
   nin: "12345678901",
+  dateOfBirth: "1990-01-01",
   ...overrides,
 });
 
@@ -158,6 +161,7 @@ const businessIdentity = (
 ): Extract<AccountIdentityVerificationDto, { accountType: "BUSINESS" }> => ({
   accountType: "BUSINESS",
   nin: "12345678901",
+  dateOfBirth: "1990-01-01",
   businessName: "Hyre Mobility Limited",
   registrationNumber: "RC123456",
   registrationType: "RC",
@@ -1061,6 +1065,7 @@ describe("AccountVerificationService", () => {
 
     it("treats accent-normalized person names as an exact match", async () => {
       monoService.verifyNin.mockResolvedValueOnce({
+        ...identity,
         firstName: "José",
         middleName: null,
         lastName: "Doe",
@@ -1955,6 +1960,48 @@ describe("AccountVerificationService", () => {
         },
       });
       expect(databaseService.fleetOwnerAccountVerification.update).not.toHaveBeenCalled();
+    });
+
+    it("rejects a mismatched date of birth without leaking legalName or calling CAC", async () => {
+      await expect(
+        service.verifyIdentityStage(
+          USER_ID,
+          IDEMPOTENCY_KEY,
+          businessIdentity({ dateOfBirth: "1992-05-14" }),
+        ),
+      ).rejects.toBeInstanceOf(NinNotVerifiedException);
+      expect(monoService.verifyNin).toHaveBeenCalledWith("12345678901");
+      expect(premblyService.verifyCac).not.toHaveBeenCalled();
+      expect(databaseService.fleetOwnerAccountVerification.update).not.toHaveBeenCalled();
+      expect(databaseService.fleetOwnerAccountVerification.updateMany).toHaveBeenCalledWith({
+        where: { id: VERIFICATION_ID, status: AccountVerificationStatus.PROCESSING },
+        data: {
+          status: AccountVerificationStatus.FAILED,
+          failureReason: AccountVerificationErrorCode.NIN_NOT_VERIFIED,
+          identityOfficialPhoto: null,
+        },
+      });
+    });
+
+    it("rejects a mismatched date of birth on legacy account verification create", async () => {
+      await expect(
+        service.create({
+          userId: USER_ID,
+          idempotencyKey: IDEMPOTENCY_KEY,
+          input: individualInput({ dateOfBirth: "1992-05-14" }),
+          documents: {},
+        }),
+      ).rejects.toBeInstanceOf(NinNotVerifiedException);
+      expect(bankAccountLookupService.resolveBankAccount).not.toHaveBeenCalled();
+      expect(databaseService.fleetOwnerAccountVerification.update).not.toHaveBeenCalled();
+      expect(databaseService.fleetOwnerAccountVerification.updateMany).toHaveBeenCalledWith({
+        where: { id: VERIFICATION_ID, status: AccountVerificationStatus.PROCESSING },
+        data: {
+          status: AccountVerificationStatus.FAILED,
+          failureReason: AccountVerificationErrorCode.NIN_NOT_VERIFIED,
+          identityOfficialPhoto: null,
+        },
+      });
     });
 
     it("keeps rejected CAC details on the identity claim", async () => {

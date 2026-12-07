@@ -6,10 +6,71 @@ const multipartBooleanSchema = z
   .union([z.boolean(), z.enum(["true", "false"])])
   .transform((value) => value === true || value === "true");
 
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const MIN_VERIFICATION_AGE_YEARS = 18;
+const MAX_VERIFICATION_AGE_YEARS = 120;
+
+function parseIsoCalendarDate(value: string): { year: number; month: number; day: number } | null {
+  if (!ISO_DATE_PATTERN.test(value)) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+function ageInUtcYears(
+  birthDate: { year: number; month: number; day: number },
+  now = new Date(),
+): number {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth() + 1;
+  const day = now.getUTCDate();
+  let age = year - birthDate.year;
+  if (month < birthDate.month || (month === birthDate.month && day < birthDate.day)) {
+    age -= 1;
+  }
+  return age;
+}
+
 const ninSchema = z
   .string()
   .trim()
   .regex(/^\d{11}$/, "NIN must contain exactly 11 digits");
+
+const dateOfBirthSchema = z
+  .string()
+  .trim()
+  .regex(ISO_DATE_PATTERN, "Date of birth must be in YYYY-MM-DD format")
+  .superRefine((value, context) => {
+    const parsed = parseIsoCalendarDate(value);
+    if (!parsed) {
+      context.addIssue({
+        code: "custom",
+        message: "Enter a valid date of birth",
+      });
+      return;
+    }
+    const age = ageInUtcYears(parsed);
+    if (age < 0 || age > MAX_VERIFICATION_AGE_YEARS) {
+      context.addIssue({
+        code: "custom",
+        message: "Enter a valid date of birth",
+      });
+      return;
+    }
+    if (age < MIN_VERIFICATION_AGE_YEARS) {
+      context.addIssue({
+        code: "custom",
+        message: `You must be at least ${MIN_VERIFICATION_AGE_YEARS} years old`,
+      });
+    }
+  });
 
 export const payoutVerificationSchema = z.object({
   bankName: z.string().trim().min(2).max(100),
@@ -26,11 +87,13 @@ export const payoutVerificationSchema = z.object({
 const individualIdentityVerificationSchema = z.object({
   accountType: z.literal("INDIVIDUAL"),
   nin: ninSchema,
+  dateOfBirth: dateOfBirthSchema,
 });
 
 const businessIdentityVerificationSchema = z.object({
   accountType: z.literal("BUSINESS"),
   nin: ninSchema,
+  dateOfBirth: dateOfBirthSchema,
   businessName: z.string().trim().min(2).max(200),
   registrationNumber: z
     .string()
