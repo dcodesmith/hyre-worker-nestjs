@@ -166,7 +166,8 @@ export class AccountAlreadyVerifiedException extends AccountVerificationExceptio
 
 export class NinNotVerifiedException extends AccountVerificationException {
   constructor() {
-    const message = "We couldn't verify this NIN. Check the number and try again.";
+    const message =
+      "We couldn't verify this NIN and date of birth. Check both details and try again.";
     super(AccountVerificationErrorCode.NIN_NOT_VERIFIED, message, HttpStatus.UNPROCESSABLE_ENTITY, {
       title: "NIN Not Verified",
       errors: [{ field: "nin", code: "NOT_VERIFIED", message }],

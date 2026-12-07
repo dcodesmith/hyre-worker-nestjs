@@ -11,6 +11,7 @@ import {
 const validIndividual = {
   accountType: "INDIVIDUAL",
   nin: "12345678901",
+  dateOfBirth: "1990-01-01",
   isOwnerDriver: false,
   bankName: "GTBank",
   bankCode: "058",
@@ -28,11 +29,13 @@ const validBusiness = {
 const validIndividualIdentity = {
   accountType: "INDIVIDUAL",
   nin: "12345678901",
+  dateOfBirth: "1990-01-01",
 } as const;
 
 const validBusinessIdentity = {
   accountType: "BUSINESS",
   nin: "12345678901",
+  dateOfBirth: "1990-01-01",
   businessName: "Hyre Mobility Limited",
   registrationNumber: "RC-123456",
   registrationType: "RC",
@@ -67,6 +70,7 @@ describe("accountIdentityVerificationSchema", () => {
     const parsed = accountIdentityVerificationSchema.safeParse({
       ...validBusinessIdentity,
       nin: "  12345678901  ",
+      dateOfBirth: "  1990-01-01  ",
       businessName: "  Hyre Mobility Limited  ",
       registrationNumber: "  RC-123456  ",
     });
@@ -75,6 +79,7 @@ describe("accountIdentityVerificationSchema", () => {
     if (parsed.success) {
       expect(parsed.data).toMatchObject({
         nin: "12345678901",
+        dateOfBirth: "1990-01-01",
         businessName: "Hyre Mobility Limited",
         registrationNumber: "RC-123456",
       });
@@ -85,6 +90,26 @@ describe("accountIdentityVerificationSchema", () => {
     expect(
       accountIdentityVerificationSchema.safeParse({ ...validIndividualIdentity, nin }).success,
     ).toBe(false);
+  });
+
+  it.each([
+    ["empty string", ""],
+    ["non-ISO format", "01/01/1990"],
+    ["impossible calendar date", "1990-02-30"],
+    ["invalid month", "1990-13-01"],
+    ["under 18", `${new Date().getUTCFullYear() - 17}-01-01`],
+    ["future date", `${new Date().getUTCFullYear() + 1}-01-01`],
+    ["over 120 years old", `${new Date().getUTCFullYear() - 121}-01-01`],
+  ])("rejects an invalid date of birth (%s)", (_label, dateOfBirth) => {
+    expect(
+      accountIdentityVerificationSchema.safeParse({ ...validIndividualIdentity, dateOfBirth })
+        .success,
+    ).toBe(false);
+  });
+
+  it("rejects an identity payload missing dateOfBirth", () => {
+    const { dateOfBirth: _ignored, ...withoutDob } = validIndividualIdentity;
+    expect(accountIdentityVerificationSchema.safeParse(withoutDob).success).toBe(false);
   });
 
   it("rejects a business payload missing CAC fields", () => {

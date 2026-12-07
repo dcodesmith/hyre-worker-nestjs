@@ -61,6 +61,7 @@ function hashLicenseNumber(licenseNumber = LICENSE_NUMBER): string {
 const INDIVIDUAL_FIELDS = {
   accountType: "INDIVIDUAL",
   nin: "12345678901",
+  dateOfBirth: "1990-01-01",
   isOwnerDriver: "false",
   bankName: "GTBank",
   bankCode: "058",
@@ -69,10 +70,12 @@ const INDIVIDUAL_FIELDS = {
 const INDIVIDUAL_IDENTITY = {
   accountType: "INDIVIDUAL",
   nin: "12345678901",
+  dateOfBirth: "1990-01-01",
 } as const;
 const BUSINESS_IDENTITY = {
   accountType: "BUSINESS",
   nin: "12345678901",
+  dateOfBirth: "1990-01-01",
   businessName: "Hyre Mobility Limited",
   registrationNumber: "RC123456",
   registrationType: "RC",
@@ -168,6 +171,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
         .set("Idempotency-Key", idempotencyKey)
         .field("accountType", INDIVIDUAL_FIELDS.accountType)
         .field("nin", INDIVIDUAL_FIELDS.nin)
+        .field("dateOfBirth", INDIVIDUAL_FIELDS.dateOfBirth)
         .field("isOwnerDriver", INDIVIDUAL_FIELDS.isOwnerDriver)
         .field("bankName", INDIVIDUAL_FIELDS.bankName)
         .field("bankCode", INDIVIDUAL_FIELDS.bankCode)
@@ -186,6 +190,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
         .set("Idempotency-Key", idempotencyKey)
         .field("accountType", INDIVIDUAL_FIELDS.accountType)
         .field("nin", INDIVIDUAL_FIELDS.nin)
+        .field("dateOfBirth", INDIVIDUAL_FIELDS.dateOfBirth)
         .field("isOwnerDriver", "true")
         .field("driversLicenseNumber", LICENSE_NUMBER)
         .field("bankName", INDIVIDUAL_FIELDS.bankName)
@@ -573,6 +578,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
       .set("Cookie", ownerCookie)
       .field("accountType", "INDIVIDUAL")
       .field("nin", INDIVIDUAL_FIELDS.nin)
+      .field("dateOfBirth", INDIVIDUAL_FIELDS.dateOfBirth)
       .field("isOwnerDriver", "false")
       .field("bankName", "GTBank")
       .field("bankCode", "058")
@@ -589,6 +595,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
       .set("Idempotency-Key", "account-invalid-nin")
       .field("accountType", "INDIVIDUAL")
       .field("nin", "123")
+      .field("dateOfBirth", INDIVIDUAL_FIELDS.dateOfBirth)
       .field("isOwnerDriver", "false")
       .field("bankName", "GTBank")
       .field("bankCode", "058")
@@ -605,6 +612,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
       .set("Idempotency-Key", "account-no-license-number")
       .field("accountType", "INDIVIDUAL")
       .field("nin", INDIVIDUAL_FIELDS.nin)
+      .field("dateOfBirth", INDIVIDUAL_FIELDS.dateOfBirth)
       .field("isOwnerDriver", "true")
       .field("bankName", "GTBank")
       .field("bankCode", "058")
@@ -627,6 +635,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
       .set("Idempotency-Key", "account-no-license")
       .field("accountType", "INDIVIDUAL")
       .field("nin", INDIVIDUAL_FIELDS.nin)
+      .field("dateOfBirth", INDIVIDUAL_FIELDS.dateOfBirth)
       .field("isOwnerDriver", "true")
       .field("driversLicenseNumber", LICENSE_NUMBER)
       .field("bankName", "GTBank")
@@ -661,6 +670,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
       .set("Idempotency-Key", "account-business-1")
       .field("accountType", "BUSINESS")
       .field("nin", INDIVIDUAL_FIELDS.nin)
+      .field("dateOfBirth", INDIVIDUAL_FIELDS.dateOfBirth)
       .field("isOwnerDriver", "false")
       .field("businessName", "Hyre Mobility Limited")
       .field("registrationNumber", "RC123456")
@@ -768,6 +778,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
       .set("Idempotency-Key", "account-owner-driver-approved-1")
       .field("accountType", "INDIVIDUAL")
       .field("nin", INDIVIDUAL_FIELDS.nin)
+      .field("dateOfBirth", INDIVIDUAL_FIELDS.dateOfBirth)
       .field("isOwnerDriver", "true")
       .field("driversLicenseNumber", LICENSE_NUMBER)
       .field("bankName", "GTBank")
@@ -903,6 +914,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
       .set("Idempotency-Key", "account-conflict-1")
       .field("accountType", "INDIVIDUAL")
       .field("nin", "10987654321")
+      .field("dateOfBirth", INDIVIDUAL_FIELDS.dateOfBirth)
       .field("isOwnerDriver", "false")
       .field("bankName", "GTBank")
       .field("bankCode", "058")
@@ -952,7 +964,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
       {
         field: "nin",
         code: "NOT_VERIFIED",
-        message: "We couldn't verify this NIN. Check the number and try again.",
+        message: "We couldn't verify this NIN and date of birth. Check both details and try again.",
       },
     ]);
     expect(second.status).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
@@ -1018,6 +1030,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
       .set("Idempotency-Key", "account-oversized-1")
       .field("accountType", "INDIVIDUAL")
       .field("nin", INDIVIDUAL_FIELDS.nin)
+      .field("dateOfBirth", INDIVIDUAL_FIELDS.dateOfBirth)
       .field("isOwnerDriver", "true")
       .field("driversLicenseNumber", LICENSE_NUMBER)
       .field("bankName", "GTBank")
@@ -1040,6 +1053,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
       .set("Idempotency-Key", "account-spoofed-1")
       .field("accountType", "INDIVIDUAL")
       .field("nin", INDIVIDUAL_FIELDS.nin)
+      .field("dateOfBirth", INDIVIDUAL_FIELDS.dateOfBirth)
       .field("isOwnerDriver", "true")
       .field("driversLicenseNumber", LICENSE_NUMBER)
       .field("bankName", "GTBank")
@@ -1450,6 +1464,59 @@ describe("Fleet-owner account verification E2E Tests", () => {
     expect(submitted.body).toMatchObject({ status: "SUCCEEDED", accountType: "BUSINESS" });
   });
 
+  it("rejects a mismatched or missing date of birth without leaking legalName or persisting identity fields", async () => {
+    const owner = await readyOwner("acct-dob-mismatch");
+
+    const missingDob = await withAuth(
+      http("post", "/api/fleet-owner/onboarding/identity-verifications")
+        .set("Idempotency-Key", "stage-dob-missing-1")
+        .send({ accountType: "INDIVIDUAL", nin: INDIVIDUAL_IDENTITY.nin }),
+      owner.cookie,
+    );
+    expect(missingDob.status).toBe(HttpStatus.BAD_REQUEST);
+    expect(monoService.verifyNin).not.toHaveBeenCalled();
+
+    const mismatched = await identityVerificationRequest(owner.cookie, "stage-dob-mismatch-1", {
+      ...INDIVIDUAL_IDENTITY,
+      dateOfBirth: "1992-05-14",
+    });
+    expect(mismatched.status).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
+    expect(mismatched.body.errorCode).toBe("ACCOUNT_NIN_NOT_VERIFIED");
+    expect(mismatched.body).not.toHaveProperty("legalName");
+    expect(mismatched.body.errors).toEqual([
+      {
+        field: "nin",
+        code: "NOT_VERIFIED",
+        message: "We couldn't verify this NIN and date of birth. Check both details and try again.",
+      },
+    ]);
+
+    const row = await databaseService.fleetOwnerAccountVerification.findFirst({
+      where: { userId: owner.id },
+      select: {
+        status: true,
+        failureReason: true,
+        legalName: true,
+        identityDateOfBirth: true,
+        identityOfficialPhoto: true,
+      },
+    });
+    expect(row).toEqual({
+      status: "FAILED",
+      failureReason: "ACCOUNT_NIN_NOT_VERIFIED",
+      legalName: null,
+      identityDateOfBirth: null,
+      identityOfficialPhoto: null,
+    });
+
+    const statusAfter = await http("get", "/api/fleet-owner/onboarding").set(
+      "Cookie",
+      owner.cookie,
+    );
+    expect(statusAfter.status).toBe(HttpStatus.OK);
+    expect(statusAfter.body.identity?.legalName ?? null).toBeNull();
+  });
+
   it("keeps hard identity, payout, and driving failures on the current stage", async () => {
     const owner = await readyOwner("acct-stage-hard-fail");
     monoService.verifyNin.mockRejectedValueOnce(new MonoError("REJECTED"));
@@ -1665,7 +1732,7 @@ describe("Fleet-owner account verification E2E Tests", () => {
       owner.cookie,
       "stage-idem-identity-1",
       {
-        accountType: "INDIVIDUAL",
+        ...INDIVIDUAL_IDENTITY,
         nin: "10987654321",
       },
     );
