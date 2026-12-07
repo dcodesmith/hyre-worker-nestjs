@@ -14,6 +14,7 @@ import { BookingUpdatedHandler } from "../notification/handlers/booking-updated.
 import { ChauffeurAssignedHandler } from "../notification/handlers/chauffeur-assigned.handler";
 import { NotificationOutboxService } from "../notification/notification-outbox.service";
 import {
+  AIRPORT_PICKUP_DRIVE_TIME_MULTIPLIER,
   ASSIGNABLE_BOOKING_PAYMENT_STATUSES,
   BLOCKING_BOOKING_STATUSES,
   isAssignableBookingPaymentStatus,
@@ -268,11 +269,20 @@ export class BookingUpdateService {
       input,
     );
     this.validateUpdatedDates(currentBooking, newStartDate, newEndDate);
-    await this.validateAirportLocationUpdate(currentBooking, input, newReturnLocation);
+    const airportNewEndDate = await this.validateAndResolveAirportLocationUpdate(
+      currentBooking,
+      input,
+      newPickupLocation,
+      newReturnLocation,
+    );
+    const effectiveNewEndDate = newEndDate ?? airportNewEndDate;
+    const hasScheduleChange = Boolean(newStartDate || effectiveNewEndDate);
+    const scheduleStartDate = newStartDate ?? currentBooking.startDate;
+    const scheduleEndDate = effectiveNewEndDate ?? currentBooking.endDate;
 
     const updateData = {
       ...(newStartDate ? { startDate: newStartDate } : {}),
-      ...(newEndDate ? { endDate: newEndDate } : {}),
+      ...(effectiveNewEndDate ? { endDate: effectiveNewEndDate } : {}),
       ...(newPickupLocation ? { pickupLocation: newPickupLocation } : {}),
       ...(newReturnLocation ? { returnLocation: newReturnLocation } : {}),
     };
@@ -286,10 +296,9 @@ export class BookingUpdateService {
 
     try {
       return await this.databaseService.$transaction(async (tx) => {
-        const scheduleTargetOwner =
-          newStartDate && newEndDate
-            ? await this.lockCarAndOwnerForScheduleChange(tx, currentBooking.carId)
-            : null;
+        const scheduleTargetOwner = hasScheduleChange
+          ? await this.lockCarAndOwnerForScheduleChange(tx, currentBooking.carId)
+          : null;
 
         const lockedBooking = await this.lockEditableBookingState(
           tx,
@@ -304,7 +313,7 @@ export class BookingUpdateService {
             "Booking state changed during the update. Please retry",
           );
         }
-        if (newStartDate || newEndDate) {
+        if (hasScheduleChange) {
           const pendingExtensionLegId = await findPendingExtensionLegId(tx, bookingId);
           if (pendingExtensionLegId) {
             throw new ExtensionPaymentPendingException(pendingExtensionLegId);
@@ -316,13 +325,13 @@ export class BookingUpdateService {
         if (newStartDate) {
           this.bookingModificationPolicyService.assertWithinWindow(newStartDate, policyNow);
         }
-        if (newStartDate && newEndDate && scheduleTargetOwner) {
+        if (hasScheduleChange && scheduleTargetOwner) {
           await this.validateScheduleChangeAvailability(
             tx,
             { ...currentBooking, chauffeurId: lockedBooking.chauffeurId },
             scheduleTargetOwner,
-            newStartDate,
-            newEndDate,
+            scheduleStartDate,
+            scheduleEndDate,
           );
         }
 
@@ -339,7 +348,7 @@ export class BookingUpdateService {
           currentEndDate: currentBooking.endDate,
           modificationCutoffAt,
           newStartDate,
-          newEndDate,
+          newEndDate: effectiveNewEndDate,
           newPickupLocation,
           newReturnLocation,
         });
@@ -377,6 +386,13 @@ export class BookingUpdateService {
                 AND "paymentStatus" = ${PaymentStatus.PAID}::"PaymentStatus"
             `;
           }
+        } else if (effectiveNewEndDate) {
+          await tx.$executeRaw`
+            UPDATE "BookingLeg"
+            SET "legEndTime" = ${effectiveNewEndDate},
+                "updatedAt" = timezone('UTC', clock_timestamp())
+            WHERE "bookingId" = ${bookingId}
+          `;
         }
 
         const updatedBooking = await tx.booking.findUniqueOrThrow({
@@ -652,13 +668,22 @@ export class BookingUpdateService {
     return input.dropOffAddress ?? currentReturnLocation;
   }
 
-  private async validateAirportLocationUpdate(
+  private async validateAndResolveAirportLocationUpdate(
     currentBooking: CurrentBookingRecord,
     input: UpdateBookingBodyDto,
+    newPickupLocation?: string,
     newReturnLocation?: string,
-  ): Promise<void> {
+  ): Promise<Date | undefined> {
     if (currentBooking.type !== "AIRPORT_PICKUP") {
-      return;
+      return undefined;
+    }
+    if (newPickupLocation !== undefined) {
+      throw new BookingValidationException([
+        {
+          field: "pickupAddress",
+          message: "Pickup address cannot be changed for airport pickup bookings",
+        },
+      ]);
     }
     if (input.sameLocation === true) {
       throw new BookingValidationException([
@@ -669,11 +694,23 @@ export class BookingUpdateService {
       ]);
     }
     if (!newReturnLocation) {
-      return;
+      return undefined;
     }
 
     const driveTimeResult = await this.mapsService.calculateAirportTripDuration(newReturnLocation);
     this.bookingValidationService.validateAirportDropOff(driveTimeResult);
+
+    const bufferedDriveMinutes = Math.max(
+      1,
+      Math.ceil(driveTimeResult.durationMinutes * AIRPORT_PICKUP_DRIVE_TIME_MULTIPLIER),
+    );
+    const recomputedEndDate = new Date(
+      currentBooking.startDate.getTime() + bufferedDriveMinutes * 60 * 1000,
+    );
+
+    return recomputedEndDate.getTime() !== currentBooking.endDate.getTime()
+      ? recomputedEndDate
+      : undefined;
   }
 
   private validateUpdatedDates(

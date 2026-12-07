@@ -626,7 +626,36 @@ export class FlightAwareWebhookService {
       if (booking.status !== BookingStatus.CONFIRMED || booking.legs?.length !== 1) {
         continue;
       }
-      const [leg] = booking.legs;
+
+      await lockCarRow(tx, booking.carId);
+
+      // Re-read the booking and its leg after locking the car so a concurrent
+      // PATCH that expanded airport drop-off drive time is never overwritten.
+      const freshBooking = await tx.booking.findUnique({
+        where: { id: booking.id },
+        select: {
+          id: true,
+          status: true,
+          deletedAt: true,
+          legs: {
+            select: {
+              id: true,
+              legStartTime: true,
+              legEndTime: true,
+            },
+          },
+        },
+      });
+      if (
+        !freshBooking ||
+        freshBooking.deletedAt !== null ||
+        freshBooking.status !== BookingStatus.CONFIRMED ||
+        freshBooking.legs.length !== 1
+      ) {
+        continue;
+      }
+
+      const [leg] = freshBooking.legs;
       if (!leg) continue;
 
       const durationMs = leg.legEndTime.getTime() - leg.legStartTime.getTime();
@@ -637,7 +666,6 @@ export class FlightAwareWebhookService {
       const endDate = new Date(startDate.getTime() + durationMs);
       const turnaroundEndDate = new Date(endDate.getTime() + 2 * 60 * 60 * 1000);
       const bufferedStartDate = new Date(startDate.getTime() - 2 * 60 * 60 * 1000);
-      await lockCarRow(tx, booking.carId);
       const conflict = await tx.booking.findFirst({
         where: {
           id: { not: booking.id },
