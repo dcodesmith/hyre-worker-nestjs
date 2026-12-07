@@ -120,12 +120,22 @@ describe("Admin referral programme E2E Tests", () => {
     expect(persisted?.status).toBe("ACTIVE");
   });
 
-  it("POST /api/admin/referral-program is allowed for staff", async () => {
-    const response = await postProgram(staffCookie);
-    expect([HttpStatus.CREATED, HttpStatus.CONFLICT]).toContain(response.status);
-    if (response.status === HttpStatus.CREATED) {
-      expect(response.body.status).toBe("ACTIVE");
-    }
+  it("POST and PATCH /api/admin/referral-program reject staff while keeping reads accessible", async () => {
+    await ensureProgram();
+
+    const createResponse = await postProgram(staffCookie);
+    expect(createResponse.status).toBe(HttpStatus.FORBIDDEN);
+
+    const updateResponse = await request(app.getHttpServer())
+      .patch("/api/admin/referral-program")
+      .set("Cookie", staffCookie)
+      .send({ status: "PAUSED" });
+    expect(updateResponse.status).toBe(HttpStatus.FORBIDDEN);
+
+    const historyResponse = await request(app.getHttpServer())
+      .get("/api/admin/referral-program/history")
+      .set("Cookie", staffCookie);
+    expect(historyResponse.status).toBe(HttpStatus.OK);
   });
 
   it("GET /api/admin/referral-program returns the configured programme", async () => {
@@ -165,7 +175,7 @@ describe("Admin referral programme E2E Tests", () => {
 
     const resumed = await request(app.getHttpServer())
       .patch("/api/admin/referral-program")
-      .set("Cookie", staffCookie)
+      .set("Cookie", adminCookie)
       .send({ status: "ACTIVE", minimumBookingAmount: 25000 });
     expect(resumed.status).toBe(HttpStatus.OK);
     expect(resumed.body.status).toBe("ACTIVE");

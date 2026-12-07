@@ -226,7 +226,15 @@ describe("Add-ons E2E", () => {
       expect(alreadyEnded.body.errorCode).toBe("ADDON_PRICE_CANNOT_END");
     });
 
-    it("lets staff list and mutate add-ons", async () => {
+    it("lets staff list add-ons but rejects staff mutations", async () => {
+      const addon = await factory.createAddon(adminUserId, {
+        code: `STAFF_READONLY_${Date.now()}`,
+        amount: 8000,
+      });
+      const existingPrice = await databaseService.addonPrice.findFirstOrThrow({
+        where: { addonId: addon.id },
+      });
+
       const listed = await request(app.getHttpServer())
         .get("/api/admin/addons")
         .set("Cookie", staffCookie);
@@ -243,7 +251,24 @@ describe("Add-ons E2E", () => {
           pricingUnit: "PER_BOOKING",
           financialTreatment: "PLATFORM",
         });
-      expect(created.status).toBe(HttpStatus.CREATED);
+      expect(created.status).toBe(HttpStatus.FORBIDDEN);
+
+      const updated = await request(app.getHttpServer())
+        .patch(`/api/admin/addons/${addon.id}`)
+        .set("Cookie", staffCookie)
+        .send({ name: "Staff Rename" });
+      expect(updated.status).toBe(HttpStatus.FORBIDDEN);
+
+      const priced = await request(app.getHttpServer())
+        .post(`/api/admin/addons/${addon.id}/prices`)
+        .set("Cookie", staffCookie)
+        .send({ amount: 1, effectiveSince: "2027-01-01T00:00:00.000Z" });
+      expect(priced.status).toBe(HttpStatus.FORBIDDEN);
+
+      const ended = await request(app.getHttpServer())
+        .patch(`/api/admin/addons/${addon.id}/prices/${existingPrice.id}/end`)
+        .set("Cookie", staffCookie);
+      expect(ended.status).toBe(HttpStatus.FORBIDDEN);
     });
 
     it("rejects ending a future price", async () => {
