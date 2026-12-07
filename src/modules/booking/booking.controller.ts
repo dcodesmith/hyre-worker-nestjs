@@ -15,10 +15,8 @@ import {
 import { ConfigService } from "@nestjs/config";
 import { Throttle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
-import { PinoLogger } from "nestjs-pino";
 import { readClientRequest } from "../../common/client-request";
 import { ZodBody, ZodParam, ZodQuery } from "../../common/decorators/zod-validation.decorator";
-import { classifyAgentTraffic } from "../../common/observability/agent-traffic.helper";
 import { ClientIpThrottlerGuard } from "../../common/throttling/client-ip-throttler.guard";
 import type { EnvConfig } from "../../config/env.config";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
@@ -97,10 +95,7 @@ export class BookingController {
     private readonly guestBookingAccessService: GuestBookingAccessService,
     private readonly phoneVerificationService: PhoneVerificationService,
     private readonly configService: ConfigService<EnvConfig, true>,
-    private readonly logger: PinoLogger,
-  ) {
-    this.logger.setContext(BookingController.name);
-  }
+  ) {}
 
   @Post("guest-phone-verifications")
   @Header("Cache-Control", "no-store")
@@ -222,20 +217,7 @@ export class BookingController {
   async getPricingPreview(
     @ZodBody(pricingPreviewBodySchema) body: PricingPreviewBodyDto,
     @CurrentUser() sessionUser: AuthSession["user"] | null,
-    @Req() request?: Pick<Request, "headers">,
   ) {
-    const traffic = classifyAgentTraffic(request?.headers?.["user-agent"]);
-    if (!sessionUser && traffic.category !== "browser" && traffic.category !== "unknown") {
-      this.logger.info(
-        {
-          event: "public_discovery.pricing_preview",
-          trafficCategory: traffic.category,
-          agentName: traffic.agentName,
-          bookingType: body.bookingType,
-        },
-        "Anonymous pricing preview request from automated client",
-      );
-    }
     return this.bookingPricingPreviewService.preview(body, sessionUser);
   }
 

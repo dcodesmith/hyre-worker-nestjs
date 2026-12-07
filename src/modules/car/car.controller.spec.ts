@@ -2,7 +2,6 @@ import { GUARDS_METADATA, HEADERS_METADATA } from "@nestjs/common/constants";
 import { Test, type TestingModule } from "@nestjs/testing";
 import type { Request, Response } from "express";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import { ClientIpThrottlerGuard } from "../../common/throttling/client-ip-throttler.guard";
 import { AnalyticsChannel } from "../analytics/analytics-event.schema";
 import { CarController } from "./car.controller";
@@ -31,7 +30,6 @@ describe("CarController", () => {
       })
         .overrideGuard(ClientIpThrottlerGuard)
         .useValue({ canActivate: () => true })
-        .useMocker(mockPinoLoggerToken)
         .compile();
 
       controller = module.get(CarController);

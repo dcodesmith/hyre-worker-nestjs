@@ -432,6 +432,15 @@ describe("BookingController", () => {
 
       expect(guards).toEqual([ClientIpThrottlerGuard, OptionalSessionGuard]);
     });
+
+    it("protects getPricingPreview with OptionalSessionGuard and ClientIpThrottlerGuard", () => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        BookingController.prototype.getPricingPreview,
+      );
+
+      expect(guards).toEqual([OptionalSessionGuard, ClientIpThrottlerGuard]);
+    });
   });
 
   describe("cancelBooking", () => {

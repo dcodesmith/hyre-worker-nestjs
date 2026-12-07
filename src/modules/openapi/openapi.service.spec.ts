@@ -57,7 +57,7 @@ describe("OpenApiService", () => {
       { GuestPhoneVerification: [] },
     ]);
     expect(doc.paths["/api/bookings/{bookingId}"].patch?.security).toEqual([{ SessionCookie: [] }]);
-    expect(doc.paths["/api/bookings/{bookingId}/cancel"].post?.security).toEqual([
+    expect(doc.paths["/api/bookings/{bookingId}/cancel"].patch?.security).toEqual([
       { SessionCookie: [] },
     ]);
   });

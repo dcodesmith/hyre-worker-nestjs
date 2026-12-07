@@ -4,6 +4,7 @@ import { LoggerModule } from "nestjs-pino";
 import { stripQueryString } from "../../../common/http/request-url.helper";
 import { serializeErrorForLog } from "../../../common/logging/error-logging.helper";
 import { RequestIdMiddleware } from "../../../common/middlewares/request-id.middleware";
+import { classifyAgentTraffic } from "../../../common/observability/agent-traffic.helper";
 import { type EnvConfig } from "../../../config/env.config";
 import { parseOtlpHeaders } from "../../../config/tracing.config";
 import { PINO_REDACT_PATHS } from "./pino-redact.const";
@@ -82,9 +83,14 @@ import { TelemetryLifecycleService } from "./telemetry-lifecycle.service";
             autoLogging: {
               ignore: (req) => req.url === "/health" || req.url?.startsWith("/queues"),
             },
-            customProps: (req) => ({
-              requestId: req.headers["x-request-id"],
-            }),
+            customProps: (req) => {
+              const traffic = classifyAgentTraffic(req.headers["user-agent"]);
+              return {
+                requestId: req.headers["x-request-id"],
+                trafficCategory: traffic.category,
+                ...(traffic.agentName ? { agentName: traffic.agentName } : {}),
+              };
+            },
             serializers: {
               err: serializeErrorForLog,
               req: (req) => ({

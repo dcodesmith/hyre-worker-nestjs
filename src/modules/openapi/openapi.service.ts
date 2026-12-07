@@ -57,7 +57,7 @@ export class OpenApiService {
           "Public discovery, authoritative pricing preview, and booking API for Tripdly — a chauffeur-driven car hire and Murtala Muhammed International Airport (MMIA) pickup platform in Lagos, Nigeria.",
           "",
           "**Key domain conventions:**",
-          "- **Service area:** Lagos, Nigeria (including MMIA Terminal 1 & MMA2, Ikoyi, Victoria Island, Lekki, Ajah, Ikeja, Yaba, Surulere, Festac, Lagos Island).",
+          "- **Service area:** All of Lagos State, Nigeria (mainland and island — including MMIA Terminal 1 & MMA2, Ikeja, Ikoyi, Victoria Island, Lekki, Ajah, Surulere, Yaba, Festac, Ikorodu, Badagry, and Epe).",
           "- **Timezone:** All booking windows and cutoffs use `Africa/Lagos` (WAT, UTC+1).",
           `- **Booking types:** \`DAY\` (${DAY_BOOKING_DURATION_HOURS}h, starts 7:00 AM–11:00 AM; same-day cutoff ${SAME_DAY_BOOKING_CUTOFF_HOUR}:00 AM Lagos time), \`NIGHT\` (6h, 11:00 PM–5:00 AM), \`FULL_DAY\` (${FULL_DAY_DURATION_HOURS}h, starts 6:00 AM–11:00 PM), \`AIRPORT_PICKUP\` (MMIA pickup with real-time flight tracking, minimum 1h advance notice, ${AIRPORT_PICKUP_BUFFER_MINUTES}-minute post-landing pickup buffer, Lagos drop-off only).`,
           "- **Currency:** All monetary amounts are in Nigerian Naira (`NGN`) major units (not kobo). Catalogue rates on search results are indicative base rates; use `POST /api/bookings/pricing-preview` for the authoritative total including promotions, add-ons, fuel upgrade, platform fee, and VAT.",
@@ -437,7 +437,7 @@ export class OpenApiService {
           },
         },
         "/api/bookings/{bookingId}/cancel": {
-          post: {
+          patch: {
             operationId: "cancelBooking",
             summary: "Cancel a confirmed paid booking",
             description: `Cancels a confirmed paid booking up to ${modificationCutoffHours} hours before pickup. Requires an authenticated session owning the booking.`,

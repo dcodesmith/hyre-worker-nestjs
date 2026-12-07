@@ -1,9 +1,7 @@
 import { Controller, Get, Header, Req, Res, UseGuards } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
-import { PinoLogger } from "nestjs-pino";
 import { ZodParam, ZodQuery } from "../../common/decorators/zod-validation.decorator";
-import { classifyAgentTraffic } from "../../common/observability/agent-traffic.helper";
 import { ClientIpThrottlerGuard } from "../../common/throttling/client-ip-throttler.guard";
 import { resolveHttpAnalyticsChannel } from "../analytics/analytics-channel.helper";
 import { CarCategoriesService } from "./car-categories.service";
@@ -23,10 +21,7 @@ export class CarController {
   constructor(
     private readonly carCategoriesService: CarCategoriesService,
     private readonly carSearchService: CarSearchService,
-    private readonly logger: PinoLogger,
-  ) {
-    this.logger.setContext(CarController.name);
-  }
+  ) {}
 
   @Get("categories")
   @UseGuards(ClientIpThrottlerGuard)
@@ -49,18 +44,6 @@ export class CarController {
       const value = request.headers[name];
       return typeof value === "string" ? value : undefined;
     };
-    const traffic = classifyAgentTraffic(request.headers["user-agent"]);
-    if (traffic.category !== "browser" && traffic.category !== "unknown") {
-      this.logger.info(
-        {
-          event: "public_discovery.car_search",
-          trafficCategory: traffic.category,
-          agentName: traffic.agentName,
-          bookingType: query.bookingType,
-        },
-        "Public car search request from automated client",
-      );
-    }
     const result = await this.carSearchService.searchCars(query, {
       channel: resolveHttpAnalyticsChannel(request.headers),
       searchId: header("x-search-id"),

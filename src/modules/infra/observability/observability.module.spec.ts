@@ -15,6 +15,9 @@ vi.mock("../../../tracing", () => ({
 type PinoHttpParams = {
   pinoHttp: {
     level?: string;
+    customProps?: (req: {
+      headers: Record<string, string | string[] | undefined>;
+    }) => Record<string, unknown>;
     transport?: {
       targets?: Array<{
         target: string;
@@ -112,5 +115,38 @@ describe("ObservabilityModule OTLP logs", () => {
         }),
       ]),
     );
+  });
+
+  it("enriches HTTP access logs with agent traffic classification in customProps", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+
+    const params = await loadPinoParams();
+    const customProps = params.pinoHttp.customProps;
+    expect(customProps).toBeTypeOf("function");
+
+    expect(
+      customProps?.({
+        headers: {
+          "x-request-id": "req-1",
+          "user-agent": "ChatGPT-User/1.0",
+        },
+      }),
+    ).toEqual({
+      requestId: "req-1",
+      trafficCategory: "ai_assistant_bot",
+      agentName: "ChatGPT-User",
+    });
+
+    expect(
+      customProps?.({
+        headers: {
+          "x-request-id": "req-2",
+          "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X)",
+        },
+      }),
+    ).toEqual({
+      requestId: "req-2",
+      trafficCategory: "browser",
+    });
   });
 });
