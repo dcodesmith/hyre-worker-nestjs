@@ -174,6 +174,38 @@ describe("MapsService", () => {
         expect(result.isEstimate).toBe(true);
         expect(result.routeFound).toBeUndefined();
       });
+
+      it.each([HttpStatus.BAD_REQUEST, HttpStatus.FORBIDDEN])(
+        "should mark routeFound=false on permanent %i provider errors",
+        async (status) => {
+          const axiosError = createAxiosErrorWithResponse(status, {
+            message: "Permanent client/provider error",
+          });
+          mockHttpClient.post.mockRejectedValueOnce(axiosError);
+
+          const result = await service.calculateAirportTripDuration("Invalid Destination");
+
+          expect(result.durationMinutes).toBe(180);
+          expect(result.isEstimate).toBe(true);
+          expect(result.routeFound).toBe(false);
+        },
+      );
+
+      it.each([HttpStatus.REQUEST_TIMEOUT, HttpStatus.TOO_MANY_REQUESTS])(
+        "should allow outage fallback on transient %i errors",
+        async (status) => {
+          const axiosError = createAxiosErrorWithResponse(status, {
+            message: "Transient error",
+          });
+          mockHttpClient.post.mockRejectedValueOnce(axiosError);
+
+          const result = await service.calculateAirportTripDuration("Victoria Island, Lagos");
+
+          expect(result.durationMinutes).toBe(180);
+          expect(result.isEstimate).toBe(true);
+          expect(result.routeFound).toBeUndefined();
+        },
+      );
     });
   });
 });

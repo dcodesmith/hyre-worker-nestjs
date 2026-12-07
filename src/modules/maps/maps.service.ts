@@ -1,9 +1,9 @@
-import { Injectable } from "@nestjs/common";
+import { HttpStatus, Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { AxiosInstance } from "axios";
 import { PinoLogger } from "nestjs-pino";
 import { EnvConfig } from "src/config/env.config";
-import { HttpClientService } from "../http-client/http-client.service";
+import { type ErrorInfo, HttpClientService } from "../http-client/http-client.service";
 import { FALLBACK_DURATION_MINUTES, LAGOS_AIRPORT_COORDS } from "./maps.const";
 import type { DriveTimeResult, GoogleRoutesOrigin, GoogleRoutesResponse } from "./maps.interface";
 
@@ -107,8 +107,23 @@ export class MapsService {
         "Google Routes API error",
       );
 
-      return { durationMinutes: FALLBACK_DURATION_MINUTES, distanceMeters: 0, isEstimate: true };
+      return {
+        durationMinutes: FALLBACK_DURATION_MINUTES,
+        distanceMeters: 0,
+        isEstimate: true,
+        ...(this.isTransientProviderError(errorInfo) ? {} : { routeFound: false }),
+      };
     }
+  }
+
+  private isTransientProviderError(errorInfo: ErrorInfo): boolean {
+    return (
+      errorInfo.isNetworkError ||
+      errorInfo.status === undefined ||
+      errorInfo.status === HttpStatus.REQUEST_TIMEOUT ||
+      errorInfo.status === HttpStatus.TOO_MANY_REQUESTS ||
+      errorInfo.status >= HttpStatus.INTERNAL_SERVER_ERROR
+    );
   }
 
   /**
