@@ -43,6 +43,10 @@ type FleetChauffeurCapacity = {
   occupiedSlotCount: number;
 };
 
+type FleetChauffeurCapacityOptions = {
+  excludeBookingId?: string;
+};
+
 /**
  * Chauffeur supply and overlapping trip demand for one fleet that does not
  * drive itself. Each unassigned booking holds one anonymous slot, while
@@ -51,12 +55,18 @@ type FleetChauffeurCapacity = {
 export function fleetChauffeurCapacityQuery(
   ownerId: string,
   interval: { startDate: Date; endDate: Date },
+  options?: FleetChauffeurCapacityOptions,
 ): Prisma.Sql {
   const { bufferedStart, bufferedEnd } = buildBookingConflictQueryInterval(interval);
   return Prisma.sql`
     SELECT
       (${approvedFleetChauffeurCountSql(Prisma.sql`${ownerId}`)}) AS "chauffeurCount",
-      (${overlappingFleetOccupiedSlotCountSql(Prisma.sql`${ownerId}`, bufferedStart, bufferedEnd)}) AS "occupiedSlotCount"
+      (${overlappingFleetOccupiedSlotCountSql(
+        Prisma.sql`${ownerId}`,
+        bufferedStart,
+        bufferedEnd,
+        options?.excludeBookingId,
+      )}) AS "occupiedSlotCount"
   `;
 }
 
@@ -106,10 +116,14 @@ function overlappingFleetOccupiedSlotCountSql(
   ownerId: Prisma.Sql,
   bufferedStart: Date,
   bufferedEnd: Date,
+  excludeBookingId?: string,
 ): Prisma.Sql {
   const statuses = Prisma.raw(
     BLOCKING_BOOKING_STATUSES.map((status) => `'${status}'::"BookingStatus"`).join(", "),
   );
+  const excludeClause = excludeBookingId
+    ? Prisma.sql`AND booking."id" <> ${excludeBookingId}`
+    : Prisma.empty;
   return Prisma.sql`
     SELECT (
       COUNT(*) FILTER (WHERE booking."chauffeurId" IS NULL)
@@ -121,6 +135,7 @@ function overlappingFleetOccupiedSlotCountSql(
     WHERE car."ownerId" = ${ownerId}
       AND booking."deletedAt" IS NULL
       AND booking.status IN (${statuses})
+      ${excludeClause}
       AND booking."startDate" < ${bufferedEnd}
       AND booking."endDate" > ${bufferedStart}
   `;

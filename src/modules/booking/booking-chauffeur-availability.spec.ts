@@ -107,7 +107,27 @@ describe("availableFleetChauffeurWhere", () => {
     expect(text).toContain(`'CONFIRMED'::"BookingStatus"`);
     expect(text).toContain(`'ACTIVE'::"BookingStatus"`);
     expect(text).toContain(`chauffeur."chauffeurDisabledAt" IS NULL`);
+    expect(text).not.toContain(`booking."id" <>`);
     expect(values).toEqual(expect.arrayContaining(["owner-1", bufferedEnd, bufferedStart]));
+  });
+
+  it("excludes the booking being updated when excludeBookingId is provided", () => {
+    const { bufferedStart, bufferedEnd } = buildBookingConflictQueryInterval({
+      startDate,
+      endDate,
+    });
+    const { text, values } = flattenSql(
+      fleetChauffeurCapacityQuery(
+        "owner-1",
+        { startDate, endDate },
+        { excludeBookingId: "booking-1" },
+      ),
+    );
+
+    expect(text).toContain(`booking."id" <>`);
+    expect(values).toEqual(
+      expect.arrayContaining(["owner-1", "booking-1", bufferedEnd, bufferedStart]),
+    );
   });
 
   it("finds non-driving fleets with no chauffeur capacity left", () => {
