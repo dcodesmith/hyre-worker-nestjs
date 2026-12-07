@@ -419,6 +419,7 @@ export class TestDataFactory {
         bookingReference:
           options.bookingReference ??
           `BOOK-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        ...(options.type && { type: options.type }),
         ...(options.chauffeurId && { chauffeurId: options.chauffeurId }),
         ...(options.paymentIntent && { paymentIntent: options.paymentIntent }),
       },

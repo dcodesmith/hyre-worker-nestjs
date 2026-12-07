@@ -1041,6 +1041,143 @@ describe("Bookings E2E Tests", () => {
 
       expect(response.status).toBe(HttpStatus.NOT_FOUND);
     });
+
+    it("recomputes endDate and legEndTime when updating an AIRPORT_PICKUP drop-off address", async () => {
+      const futureStart = new Date(Date.now() + 86400000 * 3);
+      futureStart.setUTCMinutes(0, 0, 0);
+      const initialEnd = new Date(futureStart.getTime() + 24 * 60 * 1000);
+
+      const booking = await factory.createBooking(testUserId, testCarId, {
+        type: "AIRPORT_PICKUP",
+        status: "CONFIRMED",
+        paymentStatus: "PAID",
+        startDate: futureStart,
+        endDate: initialEnd,
+        pickupLocation: "Murtala Muhammed International Airport, Lagos",
+        returnLocation: "Ikeja GRA, Lagos",
+      });
+      const leg = await factory.createBookingLeg(booking.id, {
+        legDate: futureStart,
+        legStartTime: futureStart,
+        legEndTime: initialEnd,
+      });
+
+      vi.spyOn(mapsService, "calculateAirportTripDuration").mockResolvedValueOnce({
+        durationMinutes: 120,
+        distanceMeters: 45_000,
+        isEstimate: false,
+        routeFound: true,
+        destinationCoords: { latitude: 6.4698, longitude: 3.5852 },
+      });
+
+      const response = await request(app.getHttpServer())
+        .patch(`/api/bookings/${booking.id}`)
+        .set("Cookie", testUserCookie)
+        .send({ dropOffAddress: "Ajah, Lagos" });
+
+      const expectedEnd = new Date(futureStart.getTime() + Math.ceil(120 * 1.2) * 60 * 1000);
+
+      expect(response.status).toBe(HttpStatus.OK);
+      expect(response.body.returnLocation).toBe("Ajah, Lagos");
+      expect(new Date(response.body.endDate).toISOString()).toBe(expectedEnd.toISOString());
+
+      const updatedBooking = await databaseService.booking.findUniqueOrThrow({
+        where: { id: booking.id },
+        include: { legs: true },
+      });
+      expect(updatedBooking.endDate.toISOString()).toBe(expectedEnd.toISOString());
+      expect(updatedBooking.returnLocation).toBe("Ajah, Lagos");
+      expect(updatedBooking.legs.find((l) => l.id === leg.id)?.legEndTime.toISOString()).toBe(
+        expectedEnd.toISOString(),
+      );
+    });
+
+    it("rejects AIRPORT_PICKUP drop-off expansion when recomputed drive time overlaps another booking", async () => {
+      const futureStart = new Date(Date.now() + 86400000 * 4);
+      futureStart.setUTCMinutes(0, 0, 0);
+      const initialEnd = new Date(futureStart.getTime() + 24 * 60 * 1000);
+
+      const airportBooking = await factory.createBooking(testUserId, testCarId, {
+        type: "AIRPORT_PICKUP",
+        status: "CONFIRMED",
+        paymentStatus: "PAID",
+        startDate: futureStart,
+        endDate: initialEnd,
+        pickupLocation: "Murtala Muhammed International Airport, Lagos",
+        returnLocation: "Ikeja GRA, Lagos",
+      });
+      const airportLeg = await factory.createBookingLeg(airportBooking.id, {
+        legDate: futureStart,
+        legStartTime: futureStart,
+        legEndTime: initialEnd,
+      });
+
+      const otherUser = await factory.createUser();
+      const nextBookingStart = new Date(futureStart.getTime() + 3 * 60 * 60 * 1000);
+      const nextBookingEnd = new Date(nextBookingStart.getTime() + 12 * 60 * 60 * 1000);
+      await factory.createBooking(otherUser.id, testCarId, {
+        type: "DAY",
+        status: "CONFIRMED",
+        paymentStatus: "PAID",
+        startDate: nextBookingStart,
+        endDate: nextBookingEnd,
+      });
+
+      vi.spyOn(mapsService, "calculateAirportTripDuration").mockResolvedValueOnce({
+        durationMinutes: 165,
+        distanceMeters: 62_000,
+        isEstimate: false,
+        routeFound: true,
+        destinationCoords: { latitude: 6.467, longitude: 3.572 },
+      });
+
+      const response = await request(app.getHttpServer())
+        .patch(`/api/bookings/${airportBooking.id}`)
+        .set("Cookie", testUserCookie)
+        .send({ dropOffAddress: "Sangotedo, Ajah, Lagos" });
+
+      expect(response.status).toBe(HttpStatus.CONFLICT);
+      expect(response.body.errorCode).toBe("CAR_NOT_AVAILABLE");
+
+      const persisted = await databaseService.booking.findUniqueOrThrow({
+        where: { id: airportBooking.id },
+        include: { legs: true },
+      });
+      expect(persisted.returnLocation).toBe("Ikeja GRA, Lagos");
+      expect(persisted.endDate.toISOString()).toBe(initialEnd.toISOString());
+      expect(persisted.legs.find((l) => l.id === airportLeg.id)?.legEndTime.toISOString()).toBe(
+        initialEnd.toISOString(),
+      );
+    });
+
+    it("rejects changing pickupAddress on an AIRPORT_PICKUP booking", async () => {
+      const futureStart = new Date(Date.now() + 86400000 * 5);
+      futureStart.setUTCMinutes(0, 0, 0);
+      const initialEnd = new Date(futureStart.getTime() + 60 * 60 * 1000);
+
+      const airportBooking = await factory.createBooking(testUserId, testCarId, {
+        type: "AIRPORT_PICKUP",
+        status: "CONFIRMED",
+        paymentStatus: "PAID",
+        startDate: futureStart,
+        endDate: initialEnd,
+        pickupLocation: "Murtala Muhammed International Airport, Lagos",
+        returnLocation: "Ikeja GRA, Lagos",
+      });
+
+      const response = await request(app.getHttpServer())
+        .patch(`/api/bookings/${airportBooking.id}`)
+        .set("Cookie", testUserCookie)
+        .send({ pickupAddress: "Lekki Phase 1, Lagos" });
+
+      expect(response.status).toBe(HttpStatus.BAD_REQUEST);
+      expect(response.body.errorCode).toBe("VALIDATION_ERROR");
+
+      const persisted = await databaseService.booking.findUniqueOrThrow({
+        where: { id: airportBooking.id },
+      });
+      expect(persisted.pickupLocation).toBe("Murtala Muhammed International Airport, Lagos");
+    });
   });
 
   describe("PATCH /api/bookings/:bookingId/cancel", () => {

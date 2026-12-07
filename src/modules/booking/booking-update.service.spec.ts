@@ -1380,9 +1380,7 @@ describe("BookingUpdateService", () => {
       expect(databaseServiceMock.$transaction).not.toHaveBeenCalled();
     });
 
-    it("allows in-Lagos dropOffAddress update on AIRPORT_PICKUP", async () => {
-      const policyNow = new Date("2026-08-01T23:59:58.000Z");
-      const responseNow = new Date("2026-08-01T23:59:59.000Z");
+    it("rejects pickupAddress change on AIRPORT_PICKUP before calling Maps or transaction", async () => {
       databaseServiceMock.booking.findFirst.mockResolvedValueOnce({
         id: "booking-1",
         userId: "user-1",
@@ -1391,6 +1389,33 @@ describe("BookingUpdateService", () => {
         status: BookingStatus.CONFIRMED,
         startDate: new Date(Date.now() + 24 * 60 * 60 * 1000),
         endDate: new Date(Date.now() + 26 * 60 * 60 * 1000),
+        pickupLocation: "Murtala Muhammed Airport",
+        returnLocation: "Victoria Island, Lagos",
+      });
+
+      await expect(
+        service.updateBooking("booking-1", "user-1", {
+          pickupAddress: "Lekki Phase 1, Lagos",
+        }),
+      ).rejects.toThrow(BookingValidationException);
+
+      expect(mapsServiceMock.calculateAirportTripDuration).not.toHaveBeenCalled();
+      expect(databaseServiceMock.$transaction).not.toHaveBeenCalled();
+    });
+
+    it("allows in-Lagos dropOffAddress update on AIRPORT_PICKUP, checks availability, and updates legEndTime", async () => {
+      const startDate = new Date("2026-08-03T10:00:00.000Z");
+      const endDate = new Date("2026-08-03T12:00:00.000Z");
+      const policyNow = new Date("2026-08-01T23:59:58.000Z");
+      const responseNow = new Date("2026-08-01T23:59:59.000Z");
+      databaseServiceMock.booking.findFirst.mockResolvedValueOnce({
+        id: "booking-1",
+        userId: "user-1",
+        carId: "car-1",
+        type: "AIRPORT_PICKUP",
+        status: BookingStatus.CONFIRMED,
+        startDate,
+        endDate,
         pickupLocation: "Murtala Muhammed Airport",
         returnLocation: "Victoria Island, Lagos",
       });
@@ -1413,12 +1438,23 @@ describe("BookingUpdateService", () => {
         dropOffAddress: "Lekki Phase 1, Lagos",
       });
 
+      const expectedEndDate = new Date(startDate.getTime() + Math.ceil(45 * 1.2) * 60 * 1000);
       expect(mapsServiceMock.calculateAirportTripDuration).toHaveBeenCalledWith(
         "Lekki Phase 1, Lagos",
       );
       expect(bookingValidationServiceMock.validateAirportDropOff).toHaveBeenCalledWith(
         inLagosResult,
       );
+      expect(bookingValidationServiceMock.checkCarAvailability).toHaveBeenCalledWith(
+        {
+          carId: "car-1",
+          startDate,
+          endDate: expectedEndDate,
+          excludeBookingId: "booking-1",
+        },
+        expect.anything(),
+      );
+      expect(databaseServiceMock.$executeRaw).toHaveBeenCalledTimes(1);
       expect(databaseServiceMock.$transaction).toHaveBeenCalledTimes(1);
     });
 
