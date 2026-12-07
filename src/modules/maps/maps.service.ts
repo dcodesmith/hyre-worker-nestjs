@@ -25,7 +25,7 @@ export class MapsService {
       headers: {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": this.apiKey,
-        "X-Goog-FieldMask": "routes.duration,routes.distanceMeters",
+        "X-Goog-FieldMask": "routes.duration,routes.distanceMeters,routes.legs.endLocation",
       },
       serviceName: "GoogleMaps",
     });
@@ -66,12 +66,18 @@ export class MapsService {
 
       if (!data.routes || data.routes.length === 0) {
         this.logger.warn({ destinationLength: destinationAddress.length }, "No routes found");
-        return { durationMinutes: FALLBACK_DURATION_MINUTES, distanceMeters: 0, isEstimate: true };
+        return {
+          durationMinutes: FALLBACK_DURATION_MINUTES,
+          distanceMeters: 0,
+          isEstimate: true,
+          routeFound: false,
+        };
       }
 
       const route = data.routes[0];
       const durationSeconds = Number.parseInt(route.duration.replace("s", ""), 10);
       const durationMinutes = Math.ceil(durationSeconds / 60);
+      const destinationCoords = route.legs?.[route.legs.length - 1]?.endLocation?.latLng;
 
       this.logger.debug(
         {
@@ -86,6 +92,8 @@ export class MapsService {
         durationMinutes,
         distanceMeters: route.distanceMeters,
         isEstimate: false,
+        routeFound: true,
+        ...(destinationCoords ? { destinationCoords } : {}),
       };
     } catch (error) {
       const errorInfo = this.httpClientService.handleError(error, methodName, "GoogleMaps");

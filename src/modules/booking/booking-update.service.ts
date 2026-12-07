@@ -9,6 +9,7 @@ import {
 import { PinoLogger } from "nestjs-pino";
 import { buildBookingConflictQueryInterval } from "../../shared/availability-buffer.helper";
 import { DatabaseService, lockCarRow, lockUserRow } from "../database/database.service";
+import { MapsService } from "../maps/maps.service";
 import { BookingUpdatedHandler } from "../notification/handlers/booking-updated.handler";
 import { ChauffeurAssignedHandler } from "../notification/handlers/chauffeur-assigned.handler";
 import { NotificationOutboxService } from "../notification/notification-outbox.service";
@@ -87,6 +88,7 @@ export class BookingUpdateService {
     private readonly bookingModificationPolicyService: BookingModificationPolicyService,
     private readonly bookingReservationService: BookingReservationService,
     private readonly databaseService: DatabaseService,
+    private readonly mapsService: MapsService,
     private readonly notificationOutboxService: NotificationOutboxService,
     private readonly chauffeurAssignedHandler: ChauffeurAssignedHandler,
     private readonly bookingUpdatedHandler: BookingUpdatedHandler,
@@ -266,6 +268,7 @@ export class BookingUpdateService {
       input,
     );
     this.validateUpdatedDates(currentBooking, newStartDate, newEndDate);
+    await this.validateAirportLocationUpdate(currentBooking, input, newReturnLocation);
 
     const updateData = {
       ...(newStartDate ? { startDate: newStartDate } : {}),
@@ -647,6 +650,30 @@ export class BookingUpdateService {
       return input.dropOffAddress;
     }
     return input.dropOffAddress ?? currentReturnLocation;
+  }
+
+  private async validateAirportLocationUpdate(
+    currentBooking: CurrentBookingRecord,
+    input: UpdateBookingBodyDto,
+    newReturnLocation?: string,
+  ): Promise<void> {
+    if (currentBooking.type !== "AIRPORT_PICKUP") {
+      return;
+    }
+    if (input.sameLocation === true) {
+      throw new BookingValidationException([
+        {
+          field: "sameLocation",
+          message: "Airport pickup bookings require a different drop-off location",
+        },
+      ]);
+    }
+    if (!newReturnLocation) {
+      return;
+    }
+
+    const driveTimeResult = await this.mapsService.calculateAirportTripDuration(newReturnLocation);
+    this.bookingValidationService.validateAirportDropOff(driveTimeResult);
   }
 
   private validateUpdatedDates(

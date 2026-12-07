@@ -25,3 +25,8 @@ export const LAGOS_VIEWPORT_BOUNDS = {
  * Default fallback duration when API fails (3 hours)
  */
 export const FALLBACK_DURATION_MINUTES = 180;
+
+/**
+ * Maximum allowed drive time for an AIRPORT_PICKUP drop-off within Lagos (3 hours)
+ */
+export const MAX_AIRPORT_PICKUP_DRIVE_TIME_MINUTES = FALLBACK_DURATION_MINUTES;

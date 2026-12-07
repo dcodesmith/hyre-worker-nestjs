@@ -1,17 +1,34 @@
+export interface LatLng {
+  latitude: number;
+  longitude: number;
+}
+
+export interface GoogleRoutesLeg {
+  endLocation?: {
+    latLng?: LatLng;
+  };
+}
+
 export interface GoogleRoutesResponse {
   routes: Array<{
     duration: string; // e.g., "3600s"
     distanceMeters: number;
+    legs?: GoogleRoutesLeg[];
     polyline?: {
       encodedPolyline: string;
     };
   }>;
 }
 
-export interface DriveTimeResult {
+export interface CalculateTripDurationResponse {
   durationMinutes: number;
   distanceMeters: number;
   isEstimate: boolean;
+}
+
+export interface DriveTimeResult extends CalculateTripDurationResponse {
+  destinationCoords?: LatLng;
+  routeFound?: boolean;
 }
 
 export interface PlaceSuggestion {
@@ -45,9 +62,9 @@ export interface AddressLookupResult {
 
 export type ValidatePlaceResponse = AddressLookupResult;
 
-export type GoogleRoutesOrigin = {
-  location: { latLng: { latitude: number; longitude: number } };
-};
+export interface GoogleRoutesOrigin {
+  location: { latLng: LatLng };
+}
 
 export type PlacesAutocompleteNewResponse = {
   suggestions?: Array<{

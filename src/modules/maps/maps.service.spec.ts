@@ -17,6 +17,7 @@ describe("MapsService", () => {
   let service: MapsService;
   let logger: PinoLogger;
   let mockHttpClient: ReturnType<typeof createMockAxiosInstance>;
+  let mockHttpClientService: ReturnType<typeof createMockHttpClientService>;
 
   const createService = async (apiKey: string | undefined) => {
     const mockConfigService = {
@@ -27,7 +28,7 @@ describe("MapsService", () => {
     };
 
     mockHttpClient = createMockAxiosInstance();
-    const mockHttpClientService = createMockHttpClientService(mockHttpClient);
+    mockHttpClientService = createMockHttpClientService(mockHttpClient);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -54,13 +55,30 @@ describe("MapsService", () => {
     });
 
     describe("calculateAirportTripDuration", () => {
-      it("should calculate drive time from airport to destination", async () => {
+      it("requests routes.legs.endLocation in X-Goog-FieldMask", () => {
+        expect(mockHttpClientService.createClient).toHaveBeenCalledWith(
+          expect.objectContaining({
+            headers: expect.objectContaining({
+              "X-Goog-FieldMask": "routes.duration,routes.distanceMeters,routes.legs.endLocation",
+            }),
+          }),
+        );
+      });
+
+      it("should calculate drive time from airport to destination and extract destinationCoords", async () => {
         mockHttpClient.post.mockResolvedValueOnce({
           data: {
             routes: [
               {
                 duration: "3600s",
                 distanceMeters: 25000,
+                legs: [
+                  {
+                    endLocation: {
+                      latLng: { latitude: 6.4281, longitude: 3.4219 },
+                    },
+                  },
+                ],
               },
             ],
           },
@@ -71,6 +89,8 @@ describe("MapsService", () => {
         expect(result.durationMinutes).toBe(60);
         expect(result.distanceMeters).toBe(25000);
         expect(result.isEstimate).toBe(false);
+        expect(result.routeFound).toBe(true);
+        expect(result.destinationCoords).toEqual({ latitude: 6.4281, longitude: 3.4219 });
         expect(logger.debug).toHaveBeenCalledWith(
           expect.objectContaining({ destinationLength: "Victoria Island, Lagos".length }),
           "Drive time calculated",
@@ -114,7 +134,7 @@ describe("MapsService", () => {
         expect(result.durationMinutes).toBe(61);
       });
 
-      it("should return fallback on API error", async () => {
+      it("should return fallback on API error without marking routeFound false", async () => {
         const axiosError = createAxiosErrorWithResponse(HttpStatus.INTERNAL_SERVER_ERROR, {
           message: "Internal server error",
         });
@@ -124,9 +144,11 @@ describe("MapsService", () => {
 
         expect(result.durationMinutes).toBe(180);
         expect(result.isEstimate).toBe(true);
+        expect(result.routeFound).toBeUndefined();
+        expect(result.destinationCoords).toBeUndefined();
       });
 
-      it("should return fallback when no routes found", async () => {
+      it("should return fallback with routeFound=false when no routes found", async () => {
         mockHttpClient.post.mockResolvedValueOnce({
           data: { routes: [] },
         });
@@ -135,13 +157,14 @@ describe("MapsService", () => {
 
         expect(result.durationMinutes).toBe(180);
         expect(result.isEstimate).toBe(true);
+        expect(result.routeFound).toBe(false);
         expect(logger.warn).toHaveBeenCalledWith(
           { destinationLength: "Invalid Address".length },
           "No routes found",
         );
       });
 
-      it("should return fallback on network error", async () => {
+      it("should return fallback on network error without marking routeFound false", async () => {
         const axiosError = createAxiosErrorWithRequest("Network error");
         mockHttpClient.post.mockRejectedValueOnce(axiosError);
 
@@ -149,6 +172,7 @@ describe("MapsService", () => {
 
         expect(result.durationMinutes).toBe(180);
         expect(result.isEstimate).toBe(true);
+        expect(result.routeFound).toBeUndefined();
       });
     });
   });

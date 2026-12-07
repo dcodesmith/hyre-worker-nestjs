@@ -33,7 +33,11 @@ const coreBookingFields = z
     searchId: z.uuid("Search ID must be a valid UUID").optional(),
     startDate: z.coerce.date("Invalid start date format"),
     endDate: z.coerce.date("Invalid end date format"),
-    pickupAddress: z.string().min(1, "Pickup address is required"),
+    pickupAddress: z
+      .string()
+      .trim()
+      .min(1, "Pickup address is required")
+      .max(500, "Pickup address must be at most 500 characters"),
     callbackUrl: callbackUrlSchema.optional(),
     bookingType: z.enum(BOOKING_TYPES, {
       message: "Booking type must be DAY, NIGHT, FULL_DAY, or AIRPORT_PICKUP",
@@ -55,7 +59,11 @@ const coreBookingFields = z
  * Drop-off address schema (required when sameLocation is false)
  */
 const dropOffSchema = z.object({
-  dropOffAddress: z.string().min(1, "Drop-off address is required"),
+  dropOffAddress: z
+    .string()
+    .trim()
+    .min(1, "Drop-off address is required")
+    .max(500, "Drop-off address must be at most 500 characters"),
 });
 
 /**
