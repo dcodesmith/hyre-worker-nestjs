@@ -1,18 +1,23 @@
-# Runs from the base branch so cleanup still happens after the PR branch is deleted.
-# pull_request_target is safe here: we only destroy apps named after the PR number
-# and never check out or execute untrusted PR code beyond this workflow file on main.
+# Checks out the base branch so cleanup still succeeds after a PR branch is deleted.
+# Fork PRs cannot run previews or access secrets, so cleanup is gated to same-repo PRs.
 name: Preview Cleanup (Neon + Fly)
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - closed
+  workflow_dispatch:
+    inputs:
+      pr_numbers:
+        description: "Space- or comma-separated closed PR numbers to clean up"
+        required: true
+        type: string
 
 concurrency:
   # Match fly-preview.yml so closing a PR cancels any in-flight deployment
   # before teardown starts.
-  group: preview-pr-${{ github.event.number }}
-  cancel-in-progress: true
+  group: preview-pr-${{ github.event.number || 'backlog-cleanup' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -20,6 +25,7 @@ permissions:
 jobs:
   cleanup:
     name: Delete preview resources
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     env:
       FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
@@ -31,9 +37,11 @@ jobs:
     steps:
       - name: Checkout base branch
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
 
       - name: Setup Fly.io CLI
-        uses: superfly/flyctl-actions/setup-flyctl@v1.4
+        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -62,3 +70,66 @@ jobs:
       - name: Destroy preview resources
         if: always()
         run: bash scripts/cleanup-preview-resources.sh
+
+  cleanup_backlog:
+    name: Delete backlog preview resources
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+      NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+      R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_IMAGES_BUCKET_NAME: hyre-assets-images-development
+      R2_DOCS_BUCKET_NAME: hyre-assets-docs-development
+    steps:
+      - name: Checkout base branch
+        uses: actions/checkout@v7
+
+      - name: Setup Fly.io CLI
+        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install rclone
+        run: sudo apt-get update && sudo apt-get install -y rclone
+
+      - name: Install neonctl
+        run: npm i -g neonctl@v2
+
+      - name: Destroy backlog preview resources
+        env:
+          PR_NUMBERS: ${{ inputs.pr_numbers }}
+        run: |
+          set -u
+          tokens="$(printf '%s' "$PR_NUMBERS" | tr ',' ' ')"
+          pr_list=()
+          for token in $tokens; do
+            if ! printf '%s' "$token" | grep -Eq '^[1-9][0-9]*$'; then
+              echo "Invalid PR number: $token" >&2
+              exit 1
+            fi
+            pr_list+=("$token")
+          done
+
+          if [ "${#pr_list[@]}" -eq 0 ]; then
+            echo "At least one PR number is required." >&2
+            exit 1
+          fi
+
+          failed=0
+          for pr in "${pr_list[@]}"; do
+            echo "::group::Cleaning up preview resources for PR #${pr}"
+            PREVIEW_PREFIX="previews/pr-${pr}/" bash scripts/cleanup-preview-r2-objects.sh || failed=1
+            NEON_BRANCH="preview/pr-${pr}" \
+              PREVIEW_APP="hyre-worker-nestjs-pr-${pr}" \
+              REDIS_APP="hyre-worker-redis-pr-${pr}" \
+              bash scripts/cleanup-preview-resources.sh || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"

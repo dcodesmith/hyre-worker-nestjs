@@ -130,6 +130,20 @@ describe("deployment environment configuration", () => {
     expect(workflow).toContain("- name: Delete preview R2 objects\n        if: always()");
   });
 
+  it("triggers preview cleanup on pull_request closed and guards manual backlog sweeps", () => {
+    const workflow = readRepositoryFile(".github/workflows/fly-preview-cleanup.yml");
+
+    expect(workflow).toContain("\n  pull_request:\n");
+    expect(workflow).not.toContain("pull_request_target");
+    expect(workflow).toContain(`ref: ${githubExpression("github.event.pull_request.base.ref")}`);
+    expect(workflow).toContain(
+      "uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1",
+    );
+    expect(workflow).toContain("workflow_dispatch:");
+    expect(workflow).toContain("pr_numbers:");
+    expect(workflow).toContain("github.ref == 'refs/heads/main'");
+  });
+
   it("only deploys production through an approved manual workflow", () => {
     const workflow = readRepositoryFile(".github/workflows/fly-production.yml");
 
