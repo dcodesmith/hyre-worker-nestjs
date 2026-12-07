@@ -26,6 +26,7 @@ type TransactionClient = {
   booking: {
     findMany: ReturnType<typeof vi.fn>;
     findFirst: ReturnType<typeof vi.fn>;
+    findUnique: ReturnType<typeof vi.fn>;
     count: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
   };
@@ -108,6 +109,7 @@ describe("FlightAwareWebhookService", () => {
       booking: {
         count: vi.fn().mockResolvedValue(1),
         findFirst: vi.fn().mockResolvedValue(null),
+        findUnique: vi.fn().mockResolvedValue(null),
         findMany: vi.fn().mockResolvedValue([
           {
             id: "booking-1",
@@ -302,21 +304,22 @@ describe("FlightAwareWebhookService", () => {
       ...flightRecord,
       status: FlightStatus.EN_ROUTE,
     });
-    transactionClient.booking.findMany.mockResolvedValueOnce([
-      {
-        id: "booking-1",
-        carId: "car-1",
-        userId: "customer-1",
-        status: BookingStatus.CONFIRMED,
-        legs: [
-          {
-            id: "leg-1",
-            legStartTime: new Date("2030-01-01T10:40:00.000Z"),
-            legEndTime: new Date("2030-01-01T12:40:00.000Z"),
-          },
-        ],
-      },
-    ]);
+    const confirmedBooking = {
+      id: "booking-1",
+      carId: "car-1",
+      userId: "customer-1",
+      status: BookingStatus.CONFIRMED,
+      deletedAt: null,
+      legs: [
+        {
+          id: "leg-1",
+          legStartTime: new Date("2030-01-01T10:40:00.000Z"),
+          legEndTime: new Date("2030-01-01T12:40:00.000Z"),
+        },
+      ],
+    };
+    transactionClient.booking.findMany.mockResolvedValueOnce([confirmedBooking]);
+    transactionClient.booking.findUnique.mockResolvedValueOnce(confirmedBooking);
 
     await handleWebhook(
       createPayload({
@@ -343,11 +346,12 @@ describe("FlightAwareWebhookService", () => {
     });
   });
 
-  it("preserves the existing window and raises an operational conflict notification", async () => {
+  it("uses the fresh post-lock leg duration when a concurrent PATCH extends airport drop-off time", async () => {
     transactionClient.flight.findUniqueOrThrow.mockResolvedValueOnce({
       ...flightRecord,
       status: FlightStatus.EN_ROUTE,
     });
+    // Pre-lock snapshot has stale 24-minute duration
     transactionClient.booking.findMany.mockResolvedValueOnce([
       {
         id: "booking-1",
@@ -358,11 +362,74 @@ describe("FlightAwareWebhookService", () => {
           {
             id: "leg-1",
             legStartTime: new Date("2030-01-01T10:40:00.000Z"),
-            legEndTime: new Date("2030-01-01T12:40:00.000Z"),
+            legEndTime: new Date("2030-01-01T11:04:00.000Z"),
           },
         ],
       },
     ]);
+    // Post-lock fresh read reflects PATCH's newer 144-minute duration
+    transactionClient.booking.findUnique.mockResolvedValueOnce({
+      id: "booking-1",
+      status: BookingStatus.CONFIRMED,
+      deletedAt: null,
+      legs: [
+        {
+          id: "leg-1",
+          legStartTime: new Date("2030-01-01T10:40:00.000Z"),
+          legEndTime: new Date("2030-01-01T13:04:00.000Z"),
+        },
+      ],
+    });
+
+    await handleWebhook(
+      createPayload({
+        event_code: "change",
+        flight: { estimated_in: "2030-01-01T10:45:00.000Z" },
+      }),
+    );
+
+    expect(transactionClient.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      transactionClient.booking.findUnique.mock.invocationCallOrder[0],
+    );
+    expect(transactionClient.booking.update).toHaveBeenCalledWith({
+      where: { id: "booking-1" },
+      data: {
+        startDate: new Date("2030-01-01T11:25:00.000Z"),
+        endDate: new Date("2030-01-01T13:49:00.000Z"),
+        airportScheduleConflictAt: null,
+      },
+    });
+    expect(transactionClient.bookingLeg.update).toHaveBeenCalledWith({
+      where: { id: "leg-1" },
+      data: {
+        legDate: new Date("2030-01-01T00:00:00.000Z"),
+        legStartTime: new Date("2030-01-01T11:25:00.000Z"),
+        legEndTime: new Date("2030-01-01T13:49:00.000Z"),
+      },
+    });
+  });
+
+  it("preserves the existing window and raises an operational conflict notification", async () => {
+    transactionClient.flight.findUniqueOrThrow.mockResolvedValueOnce({
+      ...flightRecord,
+      status: FlightStatus.EN_ROUTE,
+    });
+    const confirmedBooking = {
+      id: "booking-1",
+      carId: "car-1",
+      userId: "customer-1",
+      status: BookingStatus.CONFIRMED,
+      deletedAt: null,
+      legs: [
+        {
+          id: "leg-1",
+          legStartTime: new Date("2030-01-01T10:40:00.000Z"),
+          legEndTime: new Date("2030-01-01T12:40:00.000Z"),
+        },
+      ],
+    };
+    transactionClient.booking.findMany.mockResolvedValueOnce([confirmedBooking]);
+    transactionClient.booking.findUnique.mockResolvedValueOnce(confirmedBooking);
     transactionClient.booking.findFirst.mockResolvedValueOnce({ id: "booking-2" });
 
     await handleWebhook(
