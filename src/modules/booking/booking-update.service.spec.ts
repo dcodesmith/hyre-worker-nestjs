@@ -70,6 +70,7 @@ describe("BookingUpdateService", () => {
     },
     user: {
       findFirst: vi.fn(),
+      findUnique: vi.fn(),
     },
     extension: {
       findFirst: vi.fn(),
@@ -81,6 +82,7 @@ describe("BookingUpdateService", () => {
   const transactionMock = {
     booking: databaseServiceMock.booking,
     car: databaseServiceMock.car,
+    user: databaseServiceMock.user,
     extension: databaseServiceMock.extension,
     $executeRaw: databaseServiceMock.$executeRaw,
     $queryRaw: databaseServiceMock.$queryRaw,
@@ -127,7 +129,9 @@ describe("BookingUpdateService", () => {
     vi.clearAllMocks();
     databaseServiceMock.car.findUnique.mockResolvedValue({
       ownerId: "owner-1",
-      owner: { isOwnerDriver: false },
+    });
+    databaseServiceMock.user.findUnique.mockResolvedValue({
+      isOwnerDriver: false,
     });
     databaseServiceMock.extension.findFirst.mockResolvedValue(null);
     bookingModificationPolicyServiceMock.assertEditableStatus.mockImplementation(
@@ -167,15 +171,7 @@ describe("BookingUpdateService", () => {
       },
     );
     databaseServiceMock.$transaction.mockImplementation(
-      (
-        callback: (tx: {
-          booking: typeof databaseServiceMock.booking;
-          car: typeof databaseServiceMock.car;
-          extension: typeof databaseServiceMock.extension;
-          $executeRaw: typeof databaseServiceMock.$executeRaw;
-          $queryRaw: typeof databaseServiceMock.$queryRaw;
-        }) => Promise<unknown>,
-      ) => callback(transactionMock),
+      (callback: (trx: typeof transactionMock) => Promise<unknown>) => callback(transactionMock),
     );
     databaseServiceMock.$executeRaw.mockResolvedValue(1);
     databaseServiceMock.$queryRaw.mockImplementation((query: unknown) => {
@@ -460,7 +456,9 @@ describe("BookingUpdateService", () => {
     const startDate = new Date(Date.now() + 48 * 60 * 60 * 1000);
     databaseServiceMock.car.findUnique.mockResolvedValueOnce({
       ownerId: "owner-driver-1",
-      owner: { isOwnerDriver: true },
+    });
+    databaseServiceMock.user.findUnique.mockResolvedValueOnce({
+      isOwnerDriver: true,
     });
     databaseServiceMock.booking.findFirst.mockResolvedValueOnce({
       id: "booking-od",
@@ -477,6 +475,17 @@ describe("BookingUpdateService", () => {
     databaseServiceMock.booking.findUniqueOrThrow.mockResolvedValueOnce({ id: "booking-od" });
 
     await service.updateBooking("booking-od", "user-1", { pickupTime: "10:30 AM" });
+    const lockOwnerCallIndex = databaseServiceMock.$queryRaw.mock.calls.findIndex(([q]) =>
+      getQueryText(q).includes('FROM "User"'),
+    );
+    expect(lockOwnerCallIndex).toBeGreaterThanOrEqual(0);
+    expect(databaseServiceMock.user.findUnique).toHaveBeenCalledWith({
+      where: { id: "owner-driver-1" },
+      select: { isOwnerDriver: true },
+    });
+    const lockOrder = databaseServiceMock.$queryRaw.mock.invocationCallOrder[lockOwnerCallIndex];
+    const readOwnerOrder = databaseServiceMock.user.findUnique.mock.invocationCallOrder[0];
+    expect(readOwnerOrder).toBeGreaterThan(lockOrder);
     expect(
       databaseServiceMock.$queryRaw.mock.calls.some(([q]) =>
         getQueryText(q).includes('"chauffeurCount"'),

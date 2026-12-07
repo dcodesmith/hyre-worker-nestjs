@@ -529,14 +529,21 @@ export class BookingUpdateService {
 
     const car = await tx.car.findUnique({
       where: { id: carId },
-      select: { ownerId: true, owner: { select: { isOwnerDriver: true } } },
+      select: { ownerId: true },
     });
     if (!car) {
       throw new CarNotAvailableException(carId);
     }
 
     await lockUserRow(tx, car.ownerId);
-    return { ownerId: car.ownerId, isOwnerDriver: car.owner.isOwnerDriver };
+    const owner = await tx.user.findUnique({
+      where: { id: car.ownerId },
+      select: { isOwnerDriver: true },
+    });
+    if (!owner) {
+      throw new CarNotAvailableException(carId);
+    }
+    return { ownerId: car.ownerId, isOwnerDriver: owner.isOwnerDriver };
   }
 
   private async validateScheduleChangeAvailability(
