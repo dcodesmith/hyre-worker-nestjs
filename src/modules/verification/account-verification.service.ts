@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { ThrottlerException } from "@nestjs/throttler";
 import {
   AccountVerificationStage,
   AccountVerificationStatus,
@@ -92,6 +93,9 @@ const CORPORATE_SUFFIXES = new Set([
 ]);
 const PERSON_TITLES = new Set(["DR", "MISS", "MR", "MRS", "MS"]);
 const PROCESSING_TTL_MS = 15 * 60 * 1000;
+const VERIFICATION_ATTEMPT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_IDENTITY_ATTEMPTS_PER_DAY = 3;
+const MAX_PAYOUT_ATTEMPTS_PER_DAY = 5;
 
 type VerifiedAccountIdentity = {
   identity: MonoNinResult;
@@ -597,6 +601,7 @@ export class AccountVerificationService {
     if (!verification.identityVerifiedAt) {
       throw new AccountVerificationStepIncompleteException("IDENTITY");
     }
+    await this.assertPayoutAttemptLimit(userId);
     const claim = await this.claimStageRequest({
       verificationId: verification.id,
       stage: AccountVerificationStage.PAYOUT,
@@ -623,7 +628,8 @@ export class AccountVerificationService {
         status: bankNameMatch === NameMatchStatus.REVIEW_REQUIRED ? "REVIEW_REQUIRED" : "VERIFIED",
         bank: {
           bankName: input.bankName,
-          accountName: resolvedAccount.accountName,
+          accountName:
+            bankNameMatch === NameMatchStatus.MATCHED ? resolvedAccount.accountName : null,
           accountNumber: this.maskLastFour(resolvedAccount.accountNumber),
           nameMatch: bankNameMatch,
         },
@@ -1187,6 +1193,11 @@ export class AccountVerificationService {
       return { kind: "REPLAYED" as const, response: this.replay(existing, requestHash) };
     }
 
+    const limitedReplay = await this.assertCreateAttemptLimits(userId, idempotencyKey);
+    if (limitedReplay) {
+      return { kind: "REPLAYED" as const, response: this.replay(limitedReplay, requestHash) };
+    }
+
     try {
       const verification = await this.databaseService.fleetOwnerAccountVerification.create({
         data: {
@@ -1231,6 +1242,16 @@ export class AccountVerificationService {
         kind: "REPLAYED" as const,
         response: this.replayIdentityStage(existing, requestHash),
       };
+    }
+
+    if (attempt === 1) {
+      const limitedReplay = await this.assertIdentityAttemptLimit(userId, idempotencyKey);
+      if (limitedReplay) {
+        return {
+          kind: "REPLAYED" as const,
+          response: this.replayIdentityStage(limitedReplay, requestHash),
+        };
+      }
     }
 
     try {
@@ -1305,6 +1326,65 @@ export class AccountVerificationService {
     }
     if (active) throw new VerificationRequestInProgressException();
     throw originalError;
+  }
+
+  private async assertIdentityAttemptLimit(
+    userId: string,
+    idempotencyKey: string,
+  ): Promise<FleetOwnerAccountVerification | null> {
+    const windowStart = new Date(Date.now() - VERIFICATION_ATTEMPT_WINDOW_MS);
+    const identityAttempts = await this.databaseService.fleetOwnerAccountVerification.count({
+      where: { userId, createdAt: { gte: windowStart } },
+    });
+    if (identityAttempts < MAX_IDENTITY_ATTEMPTS_PER_DAY) return null;
+
+    const existing = await this.findVerificationByKey(userId, idempotencyKey);
+    if (existing) return existing;
+    throw new ThrottlerException();
+  }
+
+  private async assertCreateAttemptLimits(
+    userId: string,
+    idempotencyKey: string,
+  ): Promise<FleetOwnerAccountVerification | null> {
+    const windowStart = new Date(Date.now() - VERIFICATION_ATTEMPT_WINDOW_MS);
+    const [identityAttempts, payoutAttempts] = await Promise.all([
+      this.databaseService.fleetOwnerAccountVerification.count({
+        where: { userId, createdAt: { gte: windowStart } },
+      }),
+      this.databaseService.fleetOwnerAccountVerificationStageRequest.count({
+        where: {
+          stage: AccountVerificationStage.PAYOUT,
+          verification: { userId },
+          createdAt: { gte: windowStart },
+        },
+      }),
+    ]);
+    if (
+      identityAttempts < MAX_IDENTITY_ATTEMPTS_PER_DAY &&
+      payoutAttempts < MAX_PAYOUT_ATTEMPTS_PER_DAY
+    ) {
+      return null;
+    }
+
+    const existing = await this.findVerificationByKey(userId, idempotencyKey);
+    if (existing) return existing;
+    throw new ThrottlerException();
+  }
+
+  private async assertPayoutAttemptLimit(userId: string): Promise<void> {
+    const windowStart = new Date(Date.now() - VERIFICATION_ATTEMPT_WINDOW_MS);
+    const payoutAttempts =
+      await this.databaseService.fleetOwnerAccountVerificationStageRequest.count({
+        where: {
+          stage: AccountVerificationStage.PAYOUT,
+          verification: { userId },
+          createdAt: { gte: windowStart },
+        },
+      });
+    if (payoutAttempts >= MAX_PAYOUT_ATTEMPTS_PER_DAY) {
+      throw new ThrottlerException();
+    }
   }
 
   private async findDraft(userId: string) {
@@ -1820,7 +1900,10 @@ export class AccountVerificationService {
       user.bankDetails && progress.payoutComplete
         ? {
             bankName: user.bankDetails.bankName,
-            accountName: user.bankDetails.accountName,
+            accountName:
+              user.bankDetails.isVerified || verification?.bankNameMatch === NameMatchStatus.MATCHED
+                ? user.bankDetails.accountName
+                : null,
             accountNumber: this.maskLastFour(user.bankDetails.accountNumber),
             verified: user.bankDetails.isVerified,
           }
@@ -2318,6 +2401,9 @@ export class AccountVerificationService {
   }
 
   private toResponse(verification: FleetOwnerAccountVerification) {
+    const exposeAccountName =
+      verification.status === AccountVerificationStatus.SUCCEEDED ||
+      verification.bankNameMatch === NameMatchStatus.MATCHED;
     return {
       id: verification.id,
       status: verification.status,
@@ -2328,7 +2414,7 @@ export class AccountVerificationService {
       bank: verification.accountName
         ? {
             bankName: verification.bankName,
-            accountName: verification.accountName,
+            accountName: exposeAccountName ? verification.accountName : null,
             accountNumber: verification.accountNumberLast4
               ? `******${verification.accountNumberLast4}`
               : null,
