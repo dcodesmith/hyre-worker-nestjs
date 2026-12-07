@@ -31,6 +31,7 @@ export class AdminAddonsController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
+  @Roles(ADMIN)
   create(
     @ZodBody(createAddonSchema) dto: CreateAddonDto,
     @CurrentUser() user: AuthSession["user"],
@@ -39,6 +40,7 @@ export class AdminAddonsController {
   }
 
   @Patch(":addonId")
+  @Roles(ADMIN)
   update(
     @ZodParam("addonId", addonIdParamSchema) addonId: string,
     @ZodBody(updateAddonSchema) dto: UpdateAddonDto,
@@ -49,6 +51,7 @@ export class AdminAddonsController {
 
   @Post(":addonId/prices")
   @HttpCode(HttpStatus.CREATED)
+  @Roles(ADMIN)
   createPrice(
     @ZodParam("addonId", addonIdParamSchema) addonId: string,
     @ZodBody(createAddonPriceSchema) dto: CreateAddonPriceDto,
@@ -58,6 +61,7 @@ export class AdminAddonsController {
   }
 
   @Patch(":addonId/prices/:priceId/end")
+  @Roles(ADMIN)
   endPrice(
     @ZodParam("addonId", addonIdParamSchema) addonId: string,
     @ZodParam("priceId", addonPriceIdParamSchema) priceId: string,

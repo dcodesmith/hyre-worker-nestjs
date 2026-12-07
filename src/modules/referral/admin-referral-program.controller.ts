@@ -24,6 +24,7 @@ export class AdminReferralProgramController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
+  @Roles(ADMIN)
   create(
     @ZodBody(createReferralProgramSchema) dto: CreateReferralProgramDto,
     @CurrentUser() user: AuthSession["user"],
@@ -37,6 +38,7 @@ export class AdminReferralProgramController {
   }
 
   @Patch()
+  @Roles(ADMIN)
   update(
     @ZodBody(updateReferralProgramSchema) dto: UpdateReferralProgramDto,
     @CurrentUser() user: AuthSession["user"],
