@@ -1787,6 +1787,12 @@ describe("Fleet-owner account verification E2E Tests", () => {
     const payout = await payoutVerificationRequest(owner.cookie, "stage-review-payout-1");
     expect(payout.status).toBe(HttpStatus.CREATED);
     expect(payout.body.status).toBe("REVIEW_REQUIRED");
+    expect(payout.body.bank).toEqual({
+      bankName: "GTBank",
+      accountName: null,
+      accountNumber: "******6789",
+      nameMatch: "REVIEW_REQUIRED",
+    });
 
     const afterPayout = await http("get", "/api/fleet-owner/onboarding").set(
       "Cookie",
@@ -1794,12 +1800,24 @@ describe("Fleet-owner account verification E2E Tests", () => {
     );
     expect(afterPayout.body).toMatchObject({
       nextAction: "SUBMIT_ACCOUNT",
+      bank: {
+        bankName: "GTBank",
+        accountName: null,
+        accountNumber: "******6789",
+        verified: false,
+      },
       steps: { payout: "REVIEW_REQUIRED", driving: "SKIPPED", submission: "PENDING" },
     });
 
     const submitted = await submitRequest(owner.cookie, "stage-review-submit-1");
     expect(submitted.status).toBe(HttpStatus.CREATED);
     expect(submitted.body.status).toBe("REVIEW_REQUIRED");
+    expect(submitted.body.bank).toEqual({
+      bankName: "GTBank",
+      accountName: null,
+      accountNumber: "******6789",
+      nameMatch: "REVIEW_REQUIRED",
+    });
 
     const afterSubmit = await http("get", "/api/fleet-owner/onboarding").set(
       "Cookie",
@@ -1888,5 +1906,55 @@ describe("Fleet-owner account verification E2E Tests", () => {
     expect(payout.status).toBe(HttpStatus.CONFLICT);
     expect(payout.body.errorCode).toBe("ACCOUNT_VERIFICATION_CHANGED");
     expect(bankAccountLookupService.resolveBankAccount).not.toHaveBeenCalled();
+  });
+
+  it("caps payout and identity lookups per user within 24 hours while allowing idempotent replays", async () => {
+    const owner = await readyOwner("acct-stage-user-cap");
+    const firstIdentity = await identityVerificationRequest(owner.cookie, "stage-user-cap-id-1");
+    expect(firstIdentity.status).toBe(HttpStatus.CREATED);
+
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      bankAccountLookupService.resolveBankAccount.mockResolvedValueOnce({
+        accountNumber: `012345678${attempt}`,
+        accountName: "JANE SMITH",
+        bankCode: "058",
+      });
+      const attemptResponse = await payoutVerificationRequest(
+        owner.cookie,
+        `stage-user-cap-payout-${attempt}`,
+        {
+          bankName: "GTBank",
+          bankCode: "058",
+          accountNumber: `012345678${attempt}`,
+        },
+      );
+      expect(attemptResponse.status).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+
+    const cappedPayout = await payoutVerificationRequest(owner.cookie, "stage-user-cap-payout-6");
+    expect(cappedPayout.status).toBe(HttpStatus.TOO_MANY_REQUESTS);
+    expect(bankAccountLookupService.resolveBankAccount).toHaveBeenCalledTimes(5);
+
+    const replayedPayout = await payoutVerificationRequest(
+      owner.cookie,
+      "stage-user-cap-payout-1",
+      { bankName: "GTBank", bankCode: "058", accountNumber: "0123456781" },
+    );
+    expect(replayedPayout.status).toBe(HttpStatus.UNPROCESSABLE_ENTITY);
+
+    for (let attempt = 2; attempt <= 3; attempt += 1) {
+      const nextIdentity = await identityVerificationRequest(
+        owner.cookie,
+        `stage-user-cap-id-${attempt}`,
+      );
+      expect(nextIdentity.status).toBe(HttpStatus.CREATED);
+    }
+
+    const cappedIdentity = await identityVerificationRequest(owner.cookie, "stage-user-cap-id-4");
+    expect(cappedIdentity.status).toBe(HttpStatus.TOO_MANY_REQUESTS);
+    expect(monoService.verifyNin).toHaveBeenCalledTimes(3);
+
+    const replayedIdentity = await identityVerificationRequest(owner.cookie, "stage-user-cap-id-3");
+    expect(replayedIdentity.status).toBe(HttpStatus.CREATED);
   });
 });

@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { ConfigService } from "@nestjs/config";
 import { Test, type TestingModule } from "@nestjs/testing";
+import { ThrottlerException } from "@nestjs/throttler";
 import {
   AccountVerificationStage,
   AccountVerificationStatus,
@@ -387,6 +388,7 @@ describe("AccountVerificationService", () => {
     };
     fleetOwnerAccountVerification: {
       create: ReturnType<typeof vi.fn>;
+      count: ReturnType<typeof vi.fn>;
       findUnique: ReturnType<typeof vi.fn>;
       findFirst: ReturnType<typeof vi.fn>;
       update: ReturnType<typeof vi.fn>;
@@ -394,6 +396,7 @@ describe("AccountVerificationService", () => {
     };
     fleetOwnerAccountVerificationStageRequest: {
       create: ReturnType<typeof vi.fn>;
+      count: ReturnType<typeof vi.fn>;
       findFirst: ReturnType<typeof vi.fn>;
       findUnique: ReturnType<typeof vi.fn>;
       update: ReturnType<typeof vi.fn>;
@@ -448,6 +451,7 @@ describe("AccountVerificationService", () => {
       },
       fleetOwnerAccountVerification: {
         create: vi.fn().mockResolvedValue(processingRecord()),
+        count: vi.fn().mockResolvedValue(0),
         findUnique: vi.fn(),
         findFirst: vi.fn(),
         update: vi.fn().mockResolvedValue(succeededRecord()),
@@ -455,6 +459,7 @@ describe("AccountVerificationService", () => {
       },
       fleetOwnerAccountVerificationStageRequest: {
         create: vi.fn().mockResolvedValue({ id: STAGE_REQUEST_ID }),
+        count: vi.fn().mockResolvedValue(0),
         findFirst: vi.fn().mockResolvedValue(null),
         findUnique: vi.fn(),
         update: vi.fn(),
@@ -1123,6 +1128,12 @@ describe("AccountVerificationService", () => {
       });
 
       expect(result.status).toBe(AccountVerificationStatus.REVIEW_REQUIRED);
+      expect(result.bank).toEqual({
+        bankName: "GTBank",
+        accountName: null,
+        accountNumber: "******6789",
+        nameMatch: NameMatchStatus.REVIEW_REQUIRED,
+      });
       expect(databaseService.user.update).toHaveBeenCalledWith({
         where: { id: USER_ID },
         data: expect.objectContaining({ fleetOwnerStatus: FleetOwnerStatus.PROCESSING }),
@@ -1438,7 +1449,57 @@ describe("AccountVerificationService", () => {
       ).resolves.toMatchObject({
         id: VERIFICATION_ID,
         status: AccountVerificationStatus.SUCCEEDED,
+        bank: { accountName: "JOHN DOE" },
       });
+    });
+
+    it("rate-limits combined account verification once identity or payout cap is reached", async () => {
+      databaseService.fleetOwnerAccountVerification.count.mockResolvedValueOnce(3);
+      databaseService.fleetOwnerAccountVerification.findUnique.mockResolvedValueOnce(null);
+
+      await expect(
+        service.create({
+          userId: USER_ID,
+          idempotencyKey: IDEMPOTENCY_KEY,
+          input: individualInput(),
+          documents: {},
+        }),
+      ).rejects.toBeInstanceOf(ThrottlerException);
+      expect(monoService.verifyNin).not.toHaveBeenCalled();
+
+      databaseService.fleetOwnerAccountVerification.count.mockResolvedValueOnce(1);
+      databaseService.fleetOwnerAccountVerificationStageRequest.count.mockResolvedValueOnce(5);
+      databaseService.fleetOwnerAccountVerification.findUnique.mockResolvedValueOnce(null);
+
+      await expect(
+        service.create({
+          userId: USER_ID,
+          idempotencyKey: "other-key",
+          input: individualInput(),
+          documents: {},
+        }),
+      ).rejects.toBeInstanceOf(ThrottlerException);
+      expect(monoService.verifyNin).not.toHaveBeenCalled();
+    });
+
+    it("still replays an existing key on create after reaching attempt limits", async () => {
+      databaseService.fleetOwnerAccountVerification.count.mockResolvedValueOnce(3);
+      databaseService.fleetOwnerAccountVerification.findUnique.mockResolvedValueOnce(
+        succeededRecord(),
+      );
+
+      await expect(
+        service.create({
+          userId: USER_ID,
+          idempotencyKey: IDEMPOTENCY_KEY,
+          input: individualInput(),
+          documents: {},
+        }),
+      ).resolves.toMatchObject({
+        id: VERIFICATION_ID,
+        status: AccountVerificationStatus.SUCCEEDED,
+      });
+      expect(monoService.verifyNin).not.toHaveBeenCalled();
     });
 
     it("falls back to Prembly when Mono cannot look up an NIN", async () => {
@@ -1956,6 +2017,32 @@ describe("AccountVerificationService", () => {
         service.verifyIdentityStage(USER_ID, IDEMPOTENCY_KEY, individualIdentity()),
       ).rejects.toBeInstanceOf(VerificationRequestInProgressException);
     });
+
+    it("rate-limits new identity attempts after 3 lookups in 24h without superseding draft", async () => {
+      databaseService.fleetOwnerAccountVerification.count.mockResolvedValueOnce(3);
+      databaseService.fleetOwnerAccountVerification.findUnique.mockResolvedValueOnce(null);
+
+      await expect(
+        service.verifyIdentityStage(USER_ID, IDEMPOTENCY_KEY, individualIdentity()),
+      ).rejects.toBeInstanceOf(ThrottlerException);
+      expect(monoService.verifyNin).not.toHaveBeenCalled();
+      expect(databaseService.fleetOwnerAccountVerification.create).not.toHaveBeenCalled();
+      expect(databaseService.fleetOwnerAccountVerification.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ status: AccountVerificationStatus.DRAFT }),
+        }),
+      );
+    });
+
+    it("still replays an existing identity key after reaching the 24h limit", async () => {
+      databaseService.fleetOwnerAccountVerification.count.mockResolvedValueOnce(3);
+      databaseService.fleetOwnerAccountVerification.findUnique.mockResolvedValueOnce(draftRecord());
+
+      await expect(
+        service.verifyIdentityStage(USER_ID, IDEMPOTENCY_KEY, individualIdentity()),
+      ).resolves.toMatchObject({ id: VERIFICATION_ID, status: "VERIFIED" });
+      expect(monoService.verifyNin).not.toHaveBeenCalled();
+    });
   });
 
   describe("verifyPayoutStage", () => {
@@ -2144,6 +2231,64 @@ describe("AccountVerificationService", () => {
       expect(
         databaseService.fleetOwnerAccountVerificationStageRequest.create,
       ).not.toHaveBeenCalled();
+    });
+
+    it("redacts bank.accountName on partial-match REVIEW_REQUIRED while persisting it for staff", async () => {
+      bankAccountLookupService.resolveBankAccount.mockResolvedValueOnce({
+        ...resolvedAccount,
+        accountName: "JOHN SMITH",
+      });
+
+      await expect(
+        service.verifyPayoutStage(USER_ID, IDEMPOTENCY_KEY, payoutInput()),
+      ).resolves.toEqual({
+        status: "REVIEW_REQUIRED",
+        bank: {
+          bankName: "GTBank",
+          accountName: null,
+          accountNumber: "******6789",
+          nameMatch: NameMatchStatus.REVIEW_REQUIRED,
+        },
+      });
+      expect(databaseService.bankDetails.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({ accountName: "JOHN SMITH", isVerified: false }),
+        }),
+      );
+      expect(databaseService.fleetOwnerAccountVerification.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: VERIFICATION_ID, status: AccountVerificationStatus.DRAFT },
+          data: expect.objectContaining({
+            accountName: "JOHN SMITH",
+            bankNameMatch: NameMatchStatus.REVIEW_REQUIRED,
+          }),
+        }),
+      );
+    });
+
+    it("rate-limits new payout attempts after 5 lookups in 24h before resolving", async () => {
+      databaseService.fleetOwnerAccountVerificationStageRequest.count.mockResolvedValueOnce(5);
+
+      await expect(
+        service.verifyPayoutStage(USER_ID, IDEMPOTENCY_KEY, payoutInput()),
+      ).rejects.toBeInstanceOf(ThrottlerException);
+      expect(bankAccountLookupService.resolveBankAccount).not.toHaveBeenCalled();
+    });
+
+    it("still replays an existing payout key after reaching the 24h limit", async () => {
+      const replay = stageRequest();
+      databaseService.fleetOwnerAccountVerification.findFirst.mockResolvedValueOnce({
+        id: VERIFICATION_ID,
+      });
+      databaseService.fleetOwnerAccountVerificationStageRequest.findUnique.mockResolvedValueOnce(
+        replay,
+      );
+      databaseService.fleetOwnerAccountVerificationStageRequest.count.mockResolvedValueOnce(5);
+
+      await expect(
+        service.verifyPayoutStage(USER_ID, IDEMPOTENCY_KEY, payoutInput()),
+      ).resolves.toEqual(replay.response);
+      expect(bankAccountLookupService.resolveBankAccount).not.toHaveBeenCalled();
     });
 
     it("rejects the same payout idempotency key used with a different payload", async () => {
@@ -3924,11 +4069,51 @@ describe("AccountVerificationService", () => {
       await expect(service.getStatus(USER_ID)).resolves.toMatchObject({
         nextAction: "SUBMIT_ACCOUNT",
         identity: { status: AccountVerificationStatus.REVIEW_REQUIRED },
+        bank: {
+          bankName: "GTBank",
+          accountName: null,
+          accountNumber: "******6789",
+          verified: false,
+        },
         steps: {
           identity: "REVIEW_REQUIRED",
           payout: "REVIEW_REQUIRED",
           driving: "COMPLETED",
           submission: "PENDING",
+        },
+      });
+    });
+
+    it("exposes bank.accountName once admin verification approves bankDetails", async () => {
+      databaseService.user.findUnique.mockResolvedValueOnce(
+        readyStatusUser({
+          hasOnboarded: true,
+          fleetOwnerStatus: FleetOwnerStatus.APPROVED,
+          bankDetails: {
+            bankName: "GTBank",
+            accountName: "JOHN SMITH",
+            accountNumber: "0123456789",
+            isVerified: true,
+          },
+          accountVerifications: [
+            succeededRecord({
+              bankNameMatch: NameMatchStatus.REVIEW_REQUIRED,
+              accountName: "JOHN SMITH",
+              identityVerifiedAt: new Date("2026-01-01T00:05:00Z"),
+              payoutVerifiedAt: new Date("2026-01-01T00:10:00Z"),
+              drivingCompletedAt: new Date("2026-01-01T00:12:00Z"),
+              submittedAt: new Date("2026-01-01T00:15:00Z"),
+            }),
+          ],
+        }),
+      );
+
+      await expect(service.getStatus(USER_ID)).resolves.toMatchObject({
+        bank: {
+          bankName: "GTBank",
+          accountName: "JOHN SMITH",
+          accountNumber: "******6789",
+          verified: true,
         },
       });
     });
