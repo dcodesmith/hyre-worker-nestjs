@@ -7,7 +7,7 @@ export type TripCardData = {
   readonly startDate: string;
   readonly endDate: string;
   readonly carName: string;
-  readonly totalAmount: string;
+  readonly totalAmount?: string;
 };
 
 function BookingRouteBlock({ trip }: { readonly trip: TripCardData }) {
@@ -104,6 +104,9 @@ export function BookingTripCard({
   amountLabel = "Total",
   extraSection,
 }: BookingTripCardProps) {
+  const trimmedAmount = trip.totalAmount?.trim();
+  const showAmount = Boolean(trimmedAmount && trimmedAmount !== "—" && trimmedAmount !== "-");
+
   return (
     <Section className="mt-6 border border-solid border-[#E6E6E8] rounded-[14px] overflow-hidden">
       <Section className="px-5 pt-5 pb-4">
@@ -145,19 +148,21 @@ export function BookingTripCard({
       <Section className="px-5 py-4 bg-[#FAFAFB]">
         <table width="100%" cellPadding={0} cellSpacing={0} role="presentation">
           <tbody>
+            {showAmount && (
+              <tr>
+                <td>
+                  <Text className="text-[13px] text-[#6A6A71] m-0">{amountLabel}</Text>
+                </td>
+                <td align="right">
+                  <Text className="text-[16px] font-extrabold text-[#0B0B0F] m-0">
+                    {trimmedAmount}
+                  </Text>
+                </td>
+              </tr>
+            )}
             <tr>
               <td>
-                <Text className="text-[13px] text-[#6A6A71] m-0">{amountLabel}</Text>
-              </td>
-              <td align="right">
-                <Text className="text-[16px] font-extrabold text-[#0B0B0F] m-0">
-                  {trip.totalAmount}
-                </Text>
-              </td>
-            </tr>
-            <tr>
-              <td>
-                <Text className="text-[11px] text-[#9A9A9F] m-0 mt-1">
+                <Text className={`text-[11px] text-[#9A9A9F] m-0 ${showAmount ? "mt-1" : ""}`}>
                   Ref {trip.bookingReference}
                 </Text>
               </td>

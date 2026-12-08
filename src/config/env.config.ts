@@ -145,6 +145,7 @@ export const envSchema = z
     ),
 
     EMAIL_PROVIDER: z.enum(["resend", "smtp"]).optional(),
+    EMAIL_BRAND_NAME: optionalNonEmptyString,
     EMAIL_FROM: z.email("EMAIL_FROM must be a valid email").optional(),
     OPERATIONS_EMAIL: z.email("OPERATIONS_EMAIL must be a valid email").optional(),
     RESEND_API_KEY: z.string().min(1, "RESEND_API_KEY is required").optional(),

@@ -23,9 +23,10 @@ describe("review-email-blocks", () => {
       expect(formatReviewDateDisplay(input)).toBe(input);
     });
 
-    it("returns a readable date for valid input", () => {
+    it("returns a readable date formatted in Africa/Lagos for valid input", () => {
       const output = formatReviewDateDisplay(new Date("2026-04-22T10:00:00.000Z"));
-      expect(output.length).toBeGreaterThan(0);
+      expect(output).toContain("April 22nd, 2026");
+      expect(output).toContain("11:00 AM");
       expect(output).not.toBe("Invalid Date");
     });
 
