@@ -9,6 +9,7 @@ import {
   Heading,
   Hr,
   Html,
+  Img,
   Link,
   Preview,
   pixelBasedPreset,
@@ -70,6 +71,7 @@ export function EmailTemplate({ children, previewText, pageTitle }: EmailTemplat
   const effectivePageTitle = pageTitle || previewText;
   const { appName: companyName, websiteUrl, supportEmail, companyAddress } = getEmailPublicEnv();
   const companyWebsiteUrl = makeWebsiteUrl(websiteUrl);
+  const emailLogoUrl = makeWebsiteUrl(websiteUrl, "/email-logo-pill-400x112.png");
 
   return (
     <Tailwind config={{ presets: [pixelBasedPreset] }}>
@@ -86,9 +88,6 @@ export function EmailTemplate({ children, previewText, pageTitle }: EmailTemplat
             fontWeight={400}
             fontStyle="normal"
           />
-          <style>
-            {`@import url('https://fonts.googleapis.com/css2?family=Dancing+Script:wght@700&display=swap');`}
-          </style>
           <Preview>{previewText}</Preview>
         </Head>
         <Body
@@ -98,12 +97,29 @@ export function EmailTemplate({ children, previewText, pageTitle }: EmailTemplat
           <Container className="max-w-[560px] mx-auto">
             <Section className="bg-white rounded-[16px] overflow-hidden">
               <Section className="px-8 pt-8 pb-2">
-                <Text
-                  className="text-[28px] leading-[32px] text-[#0B0B0F] m-0"
-                  style={{ fontFamily: '"Dancing Script", cursive', fontWeight: 700 }}
-                >
-                  {companyName}
-                </Text>
+                {emailLogoUrl ? (
+                  <Link href={companyWebsiteUrl ?? emailLogoUrl} className="inline-block">
+                    <Img
+                      src={emailLogoUrl}
+                      alt={companyName}
+                      width={150}
+                      height={42}
+                      style={{
+                        display: "block",
+                        border: 0,
+                        outline: "none",
+                        textDecoration: "none",
+                      }}
+                    />
+                  </Link>
+                ) : (
+                  <Text
+                    className="text-[24px] leading-[28px] tracking-[-0.02em] text-[#000000] m-0"
+                    style={{ fontWeight: 700 }}
+                  >
+                    {companyName}
+                  </Text>
+                )}
               </Section>
               <Section className="px-8 pb-8 pt-4">{children}</Section>
             </Section>

@@ -39,5 +39,19 @@ describe("renderBookingStatusUpdateEmail", () => {
     expect(html).toContain(`/bookings/${sampleBooking.id}`);
     expect(html).toContain("View booking");
     expect(html).toContain("Your feedback");
+    expect(html).toContain("https://app.example.com/email-logo-pill-400x112.png");
+    expect(html).toContain('alt="Tripdly"');
+    expect(html).not.toContain("Dancing Script");
+  });
+
+  it("falls back to plain brand text when WEBSITE_URL is unavailable", async () => {
+    vi.stubEnv("WEBSITE_URL", "#");
+    vi.stubEnv("DOMAIN", "#");
+
+    const html = await renderBookingStatusUpdateEmail(sampleBookingStatusWithReview);
+
+    expect(html).toContain("Tripdly");
+    expect(html).not.toContain("/email-logo-pill-400x112.png");
+    expect(html).not.toContain("Dancing Script");
   });
 });
