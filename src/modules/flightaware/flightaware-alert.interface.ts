@@ -4,5 +4,6 @@ export interface FlightAlertJobData {
   departureTime: string; // ISO string (Dates are serialised in Redis)
   originCode?: string;
   originTimezone?: string;
+  destinationCode?: string;
   destinationIATA?: string;
 }

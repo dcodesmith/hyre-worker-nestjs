@@ -395,6 +395,7 @@ describe("StatusChangeService", () => {
         car: { include: { owner: true } },
         user: true,
         chauffeur: true,
+        flight: true,
         legs: { include: { extensions: true } },
       },
     });
@@ -565,6 +566,7 @@ describe("StatusChangeService", () => {
         car: { include: { owner: true } },
         user: true,
         chauffeur: true,
+        flight: true,
         legs: { include: { extensions: true } },
       },
     });

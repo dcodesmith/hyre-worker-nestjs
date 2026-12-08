@@ -1,6 +1,6 @@
 import { getQueueToken } from "@nestjs/bullmq";
 import { Test, type TestingModule } from "@nestjs/testing";
-import { BookingStatus, BookingType, PaymentStatus } from "@prisma/client";
+import { BookingStatus, BookingType, FlightStatus, PaymentStatus } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
@@ -40,6 +40,7 @@ describe("FlightAwareAlertScheduler", () => {
             scheduledDeparture: new Date("2030-01-02T08:00:00.000Z"),
             originCode: "EGLL",
             originTimezone: "Europe/London",
+            destinationCode: "DNMM",
             destinationCodeIATA: "LOS",
           },
         ]),
@@ -71,12 +72,16 @@ describe("FlightAwareAlertScheduler", () => {
     expect(databaseService.flight.findMany).toHaveBeenCalledWith({
       where: {
         alertEnabled: false,
+        status: {
+          notIn: [FlightStatus.LANDED, FlightStatus.CANCELLED, FlightStatus.DIVERTED],
+        },
         OR: [
           { alertLastAttemptAt: null },
           { alertLastAttemptAt: { lte: new Date("2030-01-02T11:47:00.000Z") } },
         ],
         scheduledDeparture: {
           gte: new Date("2029-12-31T12:02:00.000Z"),
+          lte: new Date("2030-01-05T12:02:00.000Z"),
         },
         bookings: {
           some: {
@@ -95,6 +100,7 @@ describe("FlightAwareAlertScheduler", () => {
         scheduledDeparture: true,
         originCode: true,
         originTimezone: true,
+        destinationCode: true,
         destinationCodeIATA: true,
       },
       orderBy: { scheduledDeparture: "asc" },
@@ -108,6 +114,7 @@ describe("FlightAwareAlertScheduler", () => {
         departureTime: "2030-01-02T08:00:00.000Z",
         originCode: "EGLL",
         originTimezone: "Europe/London",
+        destinationCode: "DNMM",
         destinationIATA: "LOS",
       },
       {

@@ -37,6 +37,11 @@ import type { CreateBookingInput } from "./dto/create-booking.dto";
 
 type FlightRecordWriter = {
   flight: {
+    findFirst?(args: Prisma.FlightFindFirstArgs): Promise<{
+      id: string;
+      flightAwareFlightId: string | null;
+      isLive: boolean;
+    } | null>;
     upsert(args: Prisma.FlightUpsertArgs): Promise<{ id: string }>;
     updateMany(args: Prisma.FlightUpdateManyArgs): Promise<{ count: number }>;
   };
@@ -106,15 +111,67 @@ export class BookingPersistenceService {
       return null;
     }
 
-    // Intentionally keep update empty: flight rows are treated as immutable snapshots.
-    // Subsequent bookings should reuse the existing row rather than mutate it.
+    const normalizedFlightNumber = flightData.flightNumber.toUpperCase();
+    const flightDateOnly = new Date(
+      Date.UTC(
+        flightData.departureTime.getUTCFullYear(),
+        flightData.departureTime.getUTCMonth(),
+        flightData.departureTime.getUTCDate(),
+      ),
+    );
+    const scheduledArrival = flightData.scheduledArrival ?? flightData.arrivalTime;
     const defaultDestinationCode =
       this.configService.get("DEFAULT_DESTINATION_CODE", { infer: true }) ?? "DNMM";
+
+    const existing = tx.flight.findFirst
+      ? await tx.flight.findFirst({
+          where: {
+            OR: [
+              { flightAwareFlightId: flightData.flightId },
+              { flightNumber: normalizedFlightNumber, flightDate: flightDateOnly },
+            ],
+          },
+          select: { id: true, flightAwareFlightId: true, isLive: true },
+        })
+      : null;
+
+    if (existing) {
+      const upgradeData: Prisma.FlightUpdateManyMutationInput = {
+        ...(flightData.isLive && !existing.isLive
+          ? { flightAwareFlightId: flightData.flightId, isLive: true }
+          : {}),
+        ...(flightData.estimatedArrival ? { estimatedArrival: flightData.estimatedArrival } : {}),
+        ...(flightData.actualArrival ? { actualArrival: flightData.actualArrival } : {}),
+        ...(flightData.delayMinutes !== undefined ? { delayMinutes: flightData.delayMinutes } : {}),
+        ...(flightData.aircraftType ? { aircraftType: flightData.aircraftType } : {}),
+      };
+      if (Object.keys(upgradeData).length > 0) {
+        await tx.flight.updateMany({
+          where: { id: existing.id },
+          data: upgradeData,
+        });
+      }
+      await tx.flight.updateMany({
+        where: { id: existing.id, scheduledDeparture: null },
+        data: {
+          flightDate: flightDateOnly,
+          scheduledDeparture: flightData.departureTime,
+          originTimezone: flightData.originTimezone,
+        },
+      });
+      return existing.id;
+    }
+
     const flightRecord = await tx.flight.upsert({
-      where: { flightAwareFlightId: flightData.flightId },
+      where: {
+        flightNumber_flightDate: {
+          flightNumber: normalizedFlightNumber,
+          flightDate: flightDateOnly,
+        },
+      },
       create: {
-        flightNumber: flightData.flightNumber.toUpperCase(),
-        flightDate: flightData.departureTime,
+        flightNumber: normalizedFlightNumber,
+        flightDate: flightDateOnly,
         flightAwareFlightId: flightData.flightId,
         originCode: flightData.originCode ?? "UNKNOWN",
         originCodeIATA: flightData.originCodeIATA,
@@ -125,7 +182,12 @@ export class BookingPersistenceService {
         destinationName: flightData.destinationName,
         destinationCity: flightData.destinationCity,
         scheduledDeparture: flightData.departureTime,
-        scheduledArrival: flightData.arrivalTime,
+        scheduledArrival,
+        estimatedArrival: flightData.estimatedArrival,
+        actualArrival: flightData.actualArrival,
+        delayMinutes: flightData.delayMinutes,
+        aircraftType: flightData.aircraftType,
+        isLive: flightData.isLive ?? false,
         status: FlightStatus.SCHEDULED,
         alertEnabled: false,
       },
@@ -138,7 +200,7 @@ export class BookingPersistenceService {
         scheduledDeparture: null,
       },
       data: {
-        flightDate: flightData.departureTime,
+        flightDate: flightDateOnly,
         scheduledDeparture: flightData.departureTime,
         originTimezone: flightData.originTimezone,
       },

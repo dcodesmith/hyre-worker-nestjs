@@ -443,6 +443,7 @@ export class NotificationProcessor extends WorkerHost {
       case NotificationType.FLIGHT_DELAY_RECOVERED:
       case NotificationType.FLIGHT_REINSTATED:
       case NotificationType.FLIGHT_ASSIGNMENT_SNAPSHOT:
+      case NotificationType.AIRPORT_SCHEDULE_CONFLICT:
         return this.buildFlightUpdateEmailHtml(templateData);
       default:
         throw new Error(`Unknown notification type: ${type}`);

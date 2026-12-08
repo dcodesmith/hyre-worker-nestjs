@@ -1,9 +1,10 @@
 import { OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Inject } from "@nestjs/common";
-import { Job } from "bullmq";
+import { Job, UnrecoverableError } from "bullmq";
 import { PinoLogger } from "nestjs-pino";
 import { CREATE_FLIGHT_ALERT_JOB, FLIGHT_ALERTS_QUEUE } from "../../config/constants";
 import { captureTerminalJobFailure } from "../infra/queue-infra/bullmq-telemetry";
+import { FlightAwareApiException, FlightRecordNotFoundException } from "./flightaware.error";
 import type { FlightAlertJobData } from "./flightaware-alert.interface";
 import { FlightAwareAlertService } from "./flightaware-alert.service";
 
@@ -37,6 +38,7 @@ export class FlightAlertProcessor extends WorkerHost {
             departureTime: new Date(job.data.departureTime),
             originCode: job.data.originCode,
             originTimezone: job.data.originTimezone,
+            destinationCode: job.data.destinationCode,
             destinationIATA: job.data.destinationIATA,
           },
         );
@@ -62,6 +64,13 @@ export class FlightAlertProcessor extends WorkerHost {
         },
         "Failed to process flight alert job",
       );
+      if (
+        error instanceof FlightRecordNotFoundException ||
+        (error instanceof FlightAwareApiException && error.isPermanent)
+      ) {
+        throw new UnrecoverableError(error.message);
+      }
+
       throw error; // Re-throw to trigger retry mechanism
     }
   }

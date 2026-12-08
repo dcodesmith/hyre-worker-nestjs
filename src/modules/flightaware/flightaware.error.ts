@@ -91,8 +91,11 @@ export class FlightNonLagosDestinationException extends FlightAwareException {
  * Exception for FlightAware API errors.
  */
 export class FlightAwareApiException extends FlightAwareException {
-  constructor(message: string) {
+  readonly isPermanent: boolean;
+
+  constructor(message: string, options?: { isPermanent?: boolean }) {
     super(FlightAwareErrorCode.API_ERROR, message, HttpStatus.BAD_GATEWAY, "FlightAware API Error");
+    this.isPermanent = options?.isPermanent ?? false;
   }
 }
 

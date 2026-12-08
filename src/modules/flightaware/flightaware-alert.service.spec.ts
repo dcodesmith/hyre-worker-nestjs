@@ -90,7 +90,7 @@ describe("FlightAwareAlertService", () => {
           out: false,
           off: false,
           on: false,
-          in: true,
+          in: false,
         },
         target_url: `https://api.example.com/api/webhooks/flightaware?flightId=flight-1&signature=${createHmacSignature("flight-1", "webhook-secret")}`,
       });

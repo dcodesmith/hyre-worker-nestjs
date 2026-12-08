@@ -1,7 +1,8 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Optional } from "@nestjs/common";
 import { BookingStatus, PaymentStatus, type Prisma } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
 import { DatabaseService, lockCarRow } from "../database/database.service";
+import { FlightAwareAlertService } from "../flightaware/flightaware-alert.service";
 import { BookingCancellationHandler } from "../notification/handlers/booking-cancellation.handler";
 import { NotificationOutboxService } from "../notification/notification-outbox.service";
 import {
@@ -29,63 +30,67 @@ export class BookingCancellationService {
     private readonly bookingEligibilityService: BookingEligibilityService,
     private readonly bookingModificationPolicyService: BookingModificationPolicyService,
     private readonly logger: PinoLogger,
+    @Optional() private readonly flightAwareAlertService?: FlightAwareAlertService,
   ) {
     this.logger.setContext(BookingCancellationService.name);
   }
 
   async cancelBooking(bookingId: string, userId: string, reason: string) {
     try {
-      const updatedBooking = await this.databaseService.$transaction(async (tx) => {
-        const existingBooking = await tx.booking.findUnique({
-          where: { id: bookingId },
-          select: {
-            id: true,
-            userId: true,
-            status: true,
-            paymentStatus: true,
-            startDate: true,
-            carId: true,
-            deletedAt: true,
-          },
-        });
+      const { response, cancelledFlightId } = await this.databaseService.$transaction(
+        async (tx) => {
+          const existingBooking = await tx.booking.findUnique({
+            where: { id: bookingId },
+            select: {
+              id: true,
+              userId: true,
+              status: true,
+              paymentStatus: true,
+              startDate: true,
+              carId: true,
+              flightId: true,
+              deletedAt: true,
+            },
+          });
 
-        if (
-          !existingBooking?.id ||
-          existingBooking.deletedAt != null ||
-          existingBooking.userId !== userId
-        ) {
-          throw new BookingNotFoundException();
-        }
+          if (
+            !existingBooking?.id ||
+            existingBooking.deletedAt != null ||
+            existingBooking.userId !== userId
+          ) {
+            throw new BookingNotFoundException();
+          }
 
-        this.bookingModificationPolicyService.assertCancellableStatus(existingBooking);
-        const carExists = await lockCarRow(tx, existingBooking.carId);
-        if (!carExists) {
-          throw new BookingNotFoundException();
-        }
+          this.bookingModificationPolicyService.assertCancellableStatus(existingBooking);
+          const carExists = await lockCarRow(tx, existingBooking.carId);
+          if (!carExists) {
+            throw new BookingNotFoundException();
+          }
 
-        const bookingLocked = await this.lockCancellableBookingState(
-          tx,
-          bookingId,
-          userId,
-          existingBooking.startDate,
-        );
-        if (!bookingLocked) {
-          throw new BookingStatusNotModifiableException(
-            "cancel",
-            "Booking state changed during cancellation. Please retry",
+          const bookingLocked = await this.lockCancellableBookingState(
+            tx,
+            bookingId,
+            userId,
+            existingBooking.startDate,
           );
-        }
-        const pendingExtensionLegId = await findPendingExtensionLegId(tx, bookingId);
-        if (pendingExtensionLegId) {
-          throw new ExtensionPaymentPendingException(pendingExtensionLegId);
-        }
+          if (!bookingLocked) {
+            throw new BookingStatusNotModifiableException(
+              "cancel",
+              "Booking state changed during cancellation. Please retry",
+            );
+          }
+          const pendingExtensionLegId = await findPendingExtensionLegId(tx, bookingId);
+          if (pendingExtensionLegId) {
+            throw new ExtensionPaymentPendingException(pendingExtensionLegId);
+          }
 
-        const policyNow = await getDatabaseNow(tx);
-        this.bookingModificationPolicyService.assertCanCancel(existingBooking, policyNow);
-        const modificationCutoffAt = this.bookingModificationPolicyService.getModificationCutoffAt(
-          existingBooking.startDate,
-        );
-        const updated = await tx.$queryRaw<Array<{ id: string }>>`
+          const policyNow = await getDatabaseNow(tx);
+          this.bookingModificationPolicyService.assertCanCancel(existingBooking, policyNow);
+          const modificationCutoffAt =
+            this.bookingModificationPolicyService.getModificationCutoffAt(
+              existingBooking.startDate,
+            );
+          const updated = await tx.$queryRaw<Array<{ id: string }>>`
           UPDATE "Booking"
           SET "status" = ${BookingStatus.CANCELLED}::"BookingStatus",
               "paymentStatus" = ${PaymentStatus.REFUND_PROCESSING}::"PaymentStatus",
@@ -102,59 +107,67 @@ export class BookingCancellationService {
             AND clock_timestamp() < ${modificationCutoffAt}
           RETURNING "id"
         `;
-        if (updated.length === 0) {
-          const rejectionNow = await getDatabaseNow(tx);
-          this.bookingModificationPolicyService.assertWithinWindow(
-            existingBooking.startDate,
-            rejectionNow,
+          if (updated.length === 0) {
+            const rejectionNow = await getDatabaseNow(tx);
+            this.bookingModificationPolicyService.assertWithinWindow(
+              existingBooking.startDate,
+              rejectionNow,
+            );
+            throw new BookingStatusNotModifiableException(
+              "cancel",
+              "Booking state changed during cancellation. Please retry",
+            );
+          }
+
+          const updatedBooking = await tx.booking.findUniqueOrThrow({
+            where: { id: bookingId },
+            include: {
+              user: true,
+              chauffeur: true,
+              legs: { include: { extensions: true } },
+              car: { include: { owner: { include: { chauffeurs: true } } } },
+            },
+          });
+
+          await this.bookingEligibilityService.reversePendingReferralRewards(
+            tx,
+            bookingId,
+            CANCELLED_BOOKING_REFERRAL_REASON,
           );
-          throw new BookingStatusNotModifiableException(
-            "cancel",
-            "Booking state changed during cancellation. Please retry",
+
+          await syncCarBookingStatus(tx, existingBooking.carId, {
+            excludeBookingId: bookingId,
+          });
+
+          // Cancellation notifications go through the outbox in the same tx
+          // as the status flip — they commit atomically with the cancellation
+          // (architectural review, Issue 4A).
+          await this.notificationOutboxService.create(
+            this.bookingCancellationHandler,
+            { booking: updatedBooking },
+            tx,
           );
-        }
 
-        const updatedBooking = await tx.booking.findUniqueOrThrow({
-          where: { id: bookingId },
-          include: {
-            user: true,
-            chauffeur: true,
-            legs: { include: { extensions: true } },
-            car: { include: { owner: { include: { chauffeurs: true } } } },
-          },
-        });
+          const responseNow = await getDatabaseNow(tx);
+          return {
+            cancelledFlightId: existingBooking.flightId,
+            response: {
+              ...sanitizeBookingResponse(updatedBooking, { redactCustomerContacts: false }),
+              ...this.bookingModificationPolicyService.getEligibility(
+                updatedBooking,
+                true,
+                responseNow,
+              ),
+            },
+          };
+        },
+      );
 
-        await this.bookingEligibilityService.reversePendingReferralRewards(
-          tx,
-          bookingId,
-          CANCELLED_BOOKING_REFERRAL_REASON,
-        );
+      if (cancelledFlightId) {
+        await this.flightAwareAlertService?.disableFlightAlertIfUnused(cancelledFlightId);
+      }
 
-        await syncCarBookingStatus(tx, existingBooking.carId, {
-          excludeBookingId: bookingId,
-        });
-
-        // Cancellation notifications go through the outbox in the same tx
-        // as the status flip — they commit atomically with the cancellation
-        // (architectural review, Issue 4A).
-        await this.notificationOutboxService.create(
-          this.bookingCancellationHandler,
-          { booking: updatedBooking },
-          tx,
-        );
-
-        const responseNow = await getDatabaseNow(tx);
-        return {
-          ...sanitizeBookingResponse(updatedBooking, { redactCustomerContacts: false }),
-          ...this.bookingModificationPolicyService.getEligibility(
-            updatedBooking,
-            true,
-            responseNow,
-          ),
-        };
-      });
-
-      return updatedBooking;
+      return response;
     } catch (error) {
       if (error instanceof BookingException) {
         throw error;

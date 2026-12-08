@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { BookingStatus, PaymentStatus } from "@prisma/client";
+import { BookingStatus, BookingType, PaymentStatus } from "@prisma/client";
 import {
   addHours,
   addMinutes,
@@ -177,6 +177,7 @@ export class ReminderService {
           booking: {
             status: BookingStatus.ACTIVE,
             paymentStatus: PaymentStatus.PAID,
+            type: { not: BookingType.AIRPORT_PICKUP },
             deletedAt: null,
           },
         },

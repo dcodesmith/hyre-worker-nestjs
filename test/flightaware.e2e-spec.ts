@@ -10,28 +10,47 @@ import {
   NotificationOutboxStatus,
   PaymentStatus,
 } from "@prisma/client";
-import type { Queue } from "bullmq";
+import type { Job, Queue } from "bullmq";
+import { PinoLogger } from "nestjs-pino";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module";
 import { createHmacSignature } from "../src/common/security/webhook-signature.helper";
 import { NOTIFICATIONS_QUEUE } from "../src/config/constants";
 import { AuthEmailService } from "../src/modules/auth/auth-email.service";
+import { BookingCancellationService } from "../src/modules/booking/booking-cancellation.service";
+import { BookingPersistenceService } from "../src/modules/booking/booking-persistence.service";
 import { DatabaseService } from "../src/modules/database/database.service";
+import { EmailService } from "../src/modules/email/email.service";
 import { FlightAwareService } from "../src/modules/flightaware/flightaware.service";
+import { FlightAwareAlertService } from "../src/modules/flightaware/flightaware-alert.service";
 import { FlightAwareCacheService } from "../src/modules/flightaware/flightaware-cache.service";
 import { FLIGHT_SEARCH_THROTTLE_CONFIG } from "../src/modules/flightaware/flightaware-throttling.config";
+import { HttpClientService } from "../src/modules/http-client/http-client.service";
+import { NotificationProcessor } from "../src/modules/notification/notification.processor";
 import { NotificationOutboxService } from "../src/modules/notification/notification-outbox.service";
+import { WhatsAppService } from "../src/modules/notification/whatsapp.service";
+import { StatusChangeService } from "../src/modules/status-change/status-change.service";
 import { TestDataFactory, uniqueEmail } from "./helpers";
+
+vi.unmock("../src/templates/emails");
 
 describe("FlightAware E2E Tests", () => {
   let app: INestApplication;
   let databaseService: DatabaseService;
   let factory: TestDataFactory;
   let flightAwareService: FlightAwareService;
+  let flightAwareAlertService: FlightAwareAlertService;
   let flightAwareCacheService: FlightAwareCacheService;
+  let bookingPersistenceService: BookingPersistenceService;
+  let bookingCancellationService: BookingCancellationService;
+  let statusChangeService: StatusChangeService;
   let notificationOutboxService: NotificationOutboxService;
+  let notificationProcessor: NotificationProcessor;
+  let emailService: EmailService;
+  let whatsAppService: WhatsAppService;
   let notificationsQueue: Queue;
+  let configService: ConfigService;
   let webhookSecret: string;
 
   const upcomingDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -73,10 +92,17 @@ describe("FlightAware E2E Tests", () => {
     databaseService = app.get(DatabaseService);
     factory = new TestDataFactory(databaseService, app);
     flightAwareService = moduleFixture.get(FlightAwareService);
+    flightAwareAlertService = moduleFixture.get(FlightAwareAlertService);
     flightAwareCacheService = moduleFixture.get(FlightAwareCacheService);
+    bookingPersistenceService = moduleFixture.get(BookingPersistenceService);
+    bookingCancellationService = moduleFixture.get(BookingCancellationService);
+    statusChangeService = moduleFixture.get(StatusChangeService);
     notificationOutboxService = moduleFixture.get(NotificationOutboxService);
+    notificationProcessor = moduleFixture.get(NotificationProcessor);
+    emailService = moduleFixture.get(EmailService);
+    whatsAppService = moduleFixture.get(WhatsAppService);
     notificationsQueue = moduleFixture.get(getQueueToken(NOTIFICATIONS_QUEUE));
-    const configService = app.get(ConfigService);
+    configService = app.get(ConfigService);
     webhookSecret = configService.getOrThrow("FLIGHTAWARE_WEBHOOK_SECRET");
 
     await app.init();
@@ -410,4 +436,462 @@ describe("FlightAware E2E Tests", () => {
       }),
     ).resolves.toBe(2);
   }, 60_000);
+
+  it("GET /api/search-flight normalizes spaces/leading zeros and rejects all-numeric flight numbers", async () => {
+    vi.mocked(flightAwareService.searchAirportPickupFlight).mockResolvedValueOnce({
+      flight: {
+        flightNumber: "BA74",
+        flightId: "BAW74-norm",
+        origin: "EGLL",
+        originIATA: "LHR",
+        destination: "DNMM",
+        destinationIATA: "LOS",
+        scheduledDeparture: `${upcomingDate}T08:00:00.000Z`,
+        scheduledArrival: `${upcomingDate}T14:00:00.000Z`,
+        arrivalTime: `${upcomingDate}T14:00:00.000Z`,
+        arrivalTimeSource: "scheduled",
+        status: "Scheduled",
+        isLive: true,
+      },
+    });
+
+    const normalized = await request(app.getHttpServer()).get(
+      `/api/search-flight?flightNumber=${encodeURIComponent("ba 074")}&date=${upcomingDate}`,
+    );
+    expect(normalized.status).toBe(HttpStatus.OK);
+    expect(flightAwareService.searchAirportPickupFlight).toHaveBeenCalledWith("BA74", upcomingDate);
+
+    const numericOnly = await request(app.getHttpServer()).get(
+      `/api/search-flight?flightNumber=123456&date=${upcomingDate}`,
+    );
+    expect(numericOnly.status).toBe(HttpStatus.BAD_REQUEST);
+  });
+
+  it("real FlightAwareService selects the matching scheduled day and caches airport lookups in Redis", async () => {
+    const httpGet = vi.fn(async (url: string) => {
+      if (url.startsWith("/schedules/")) {
+        return {
+          data: {
+            scheduled: [
+              {
+                ident: "BAW74",
+                ident_iata: "BA74",
+                origin: "EGLL",
+                origin_iata: "LHR",
+                destination: "DNMM",
+                destination_iata: "LOS",
+                scheduled_out: "2030-07-19T08:00:00Z",
+                scheduled_in: "2030-07-19T14:00:00Z",
+              },
+              {
+                ident: "BAW74",
+                ident_iata: "BA74",
+                origin: "EGLL",
+                origin_iata: "LHR",
+                destination: "KJFK",
+                destination_iata: "JFK",
+                scheduled_out: "2030-07-20T09:00:00Z",
+                scheduled_in: "2030-07-20T15:00:00Z",
+              },
+              {
+                ident: "BAW74",
+                ident_iata: "BA74",
+                origin: "EGLL",
+                origin_iata: "LHR",
+                destination: "DNMM",
+                destination_iata: "LOS",
+                scheduled_out: "2030-07-20T08:00:00Z",
+                scheduled_in: "2030-07-20T14:00:00Z",
+              },
+              {
+                ident: "BAW74",
+                ident_iata: "BA74",
+                origin: "EGLL",
+                origin_iata: "LHR",
+                destination: "DNMM",
+                destination_iata: "LOS",
+                scheduled_out: "2030-07-21T08:00:00Z",
+                scheduled_in: "2030-07-21T14:00:00Z",
+              },
+            ],
+          },
+        };
+      }
+      if (url === "/airports/DNMM") {
+        return { data: { name: "Murtala Muhammed International Airport", city: "Lagos" } };
+      }
+      if (url === "/airports/EGLL") {
+        return { data: { name: "London Heathrow", timezone: "Europe/London" } };
+      }
+      throw new Error(`Unexpected FlightAware URL: ${url}`);
+    });
+
+    const mockHttpClientService = {
+      createClient: vi.fn().mockReturnValue({ get: httpGet }),
+      handleError: vi.fn(),
+    } as unknown as HttpClientService;
+    const logger = new PinoLogger({});
+    const realService = new FlightAwareService(
+      configService,
+      mockHttpClientService,
+      flightAwareCacheService,
+      logger,
+    );
+
+    const july20 = await realService.searchAirportPickupFlight("BA 074", "2030-07-20", {
+      skipCache: true,
+    });
+    expect(july20.flight.scheduledArrival).toBe("2030-07-20T14:00:00Z");
+    expect(july20.flight.destination).toBe("DNMM");
+    expect(july20.flight.originTimezone).toBe("Europe/London");
+
+    // Second scheduled search on another date reuses Redis-cached airport metadata (0 /airports calls).
+    httpGet.mockClear();
+    const july21 = await realService.searchAirportPickupFlight("BA74", "2030-07-21", {
+      skipCache: true,
+    });
+    expect(july21.flight.scheduledArrival).toBe("2030-07-21T14:00:00Z");
+    expect(july21.flight.originTimezone).toBe("Europe/London");
+    expect(httpGet.mock.calls.filter(([url]) => String(url).startsWith("/airports/"))).toHaveLength(
+      0,
+    );
+  });
+
+  it("reuses the same Flight row across schedule-to-live transitions without P2002 and preserves scheduledArrival", async () => {
+    const departure = new Date("2031-05-10T08:00:00.000Z");
+    const scheduledArrival = new Date("2031-05-10T14:00:00.000Z");
+    const delayedEta = new Date("2031-05-10T14:50:00.000Z");
+    const baseInput = {
+      carId: randomUUID(),
+      bookingType: "AIRPORT_PICKUP" as const,
+      startDate: new Date("2031-05-10T14:40:00.000Z"),
+      endDate: new Date("2031-05-10T16:40:00.000Z"),
+      pickupAddress: "Murtala Muhammed International Airport",
+      pickupTime: "3:40 PM",
+      dropOffAddress: "Victoria Island, Lagos",
+      flightNumber: "BA74",
+      sameLocation: false,
+      addonIds: [],
+      requiresFullTank: false,
+      useCredits: 0,
+      expectedTotalAmount: "50000",
+    };
+
+    const firstId = await bookingPersistenceService.createFlightRecordIfNeeded(
+      databaseService,
+      baseInput,
+      {
+        flightId: "BA74-20310510080000",
+        flightNumber: "BA74",
+        departureTime: departure,
+        arrivalTime: scheduledArrival,
+        scheduledArrival,
+        originCode: "EGLL",
+        originCodeIATA: "LHR",
+        originTimezone: "Europe/London",
+        originName: "London Heathrow",
+        destinationCode: "DNMM",
+        destinationIATA: "LOS",
+        destinationName: "Murtala Muhammed International Airport",
+        destinationCity: "Lagos",
+        isLive: false,
+      },
+    );
+
+    const secondId = await bookingPersistenceService.createFlightRecordIfNeeded(
+      databaseService,
+      baseInput,
+      {
+        flightId: "BAW74-live-20310510",
+        flightNumber: "BA74",
+        departureTime: departure,
+        arrivalTime: delayedEta,
+        scheduledArrival,
+        estimatedArrival: delayedEta,
+        delayMinutes: 50,
+        aircraftType: "B77W",
+        originCode: "EGLL",
+        originCodeIATA: "LHR",
+        originTimezone: "Europe/London",
+        originName: "London Heathrow",
+        destinationCode: "DNMM",
+        destinationIATA: "LOS",
+        destinationName: "Murtala Muhammed International Airport",
+        destinationCity: "Lagos",
+        isLive: true,
+      },
+    );
+
+    expect(firstId).toBeTruthy();
+    expect(secondId).toBe(firstId);
+    if (!firstId) {
+      throw new Error("Expected flight record ID");
+    }
+    const stored = await databaseService.flight.findUniqueOrThrow({ where: { id: firstId } });
+    expect(stored.flightAwareFlightId).toBe("BAW74-live-20310510");
+    expect(stored.isLive).toBe(true);
+    expect(stored.scheduledArrival.toISOString()).toBe(scheduledArrival.toISOString());
+    expect(stored.estimatedArrival?.toISOString()).toBe(delayedEta.toISOString());
+    expect(stored.delayMinutes).toBe(50);
+    expect(stored.aircraftType).toBe("B77W");
+  });
+
+  it("handles chauffeur schedule conflicts cleanly, scopes conflict notifications, and renders conflict email HTML", async () => {
+    const user1 = await factory.createUser({ email: uniqueEmail("conflict-u1") });
+    const user2 = await factory.createUser({ email: uniqueEmail("conflict-u2") });
+    const owner = await factory.createFleetOwner({ phoneNumber: "+2348011111112" });
+    const busyChauffeur = await factory.createChauffeur({ phoneNumber: "+2348022222221" });
+    const freeChauffeur = await factory.createChauffeur({ phoneNumber: "+2348022222223" });
+    const car1 = await factory.createCar(owner.id);
+    const car2 = await factory.createCar(owner.id);
+    const car3 = await factory.createCar(owner.id);
+
+    const flight = await databaseService.flight.create({
+      data: {
+        flightNumber: "EK783",
+        flightDate: new Date("2031-06-15"),
+        flightAwareFlightId: "UAE783-conflict-e2e",
+        originCode: "OMDB",
+        originCodeIATA: "DXB",
+        destinationCode: "DNMM",
+        destinationCodeIATA: "LOS",
+        scheduledArrival: new Date("2031-06-15T10:00:00.000Z"),
+        status: FlightStatus.EN_ROUTE,
+        alertId: "998877",
+        alertEnabled: true,
+      },
+    });
+
+    // Chauffeur already has a later booking on car3 from 15:00Z–17:00Z (safe before delay: 12:40Z+2h=14:40Z).
+    // A 1-hour flight delay pushes conflictedBooking to 11:40Z–13:40Z (turnaround ends 15:40Z > 15:00Z).
+    await factory.createBooking(user2.id, car3.id, {
+      startDate: new Date("2031-06-15T15:00:00.000Z"),
+      endDate: new Date("2031-06-15T17:00:00.000Z"),
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      chauffeurId: busyChauffeur.id,
+    });
+
+    const conflictedBooking = await factory.createBooking(user1.id, car1.id, {
+      startDate: new Date("2031-06-15T10:40:00.000Z"),
+      endDate: new Date("2031-06-15T12:40:00.000Z"),
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      chauffeurId: busyChauffeur.id,
+    });
+    await factory.createBookingLeg(conflictedBooking.id, {
+      legDate: new Date("2031-06-15T00:00:00.000Z"),
+      legStartTime: new Date("2031-06-15T10:40:00.000Z"),
+      legEndTime: new Date("2031-06-15T12:40:00.000Z"),
+    });
+    await databaseService.booking.update({
+      where: { id: conflictedBooking.id },
+      data: { flightId: flight.id, type: BookingType.AIRPORT_PICKUP },
+    });
+
+    const clearBooking = await factory.createBooking(user2.id, car2.id, {
+      startDate: new Date("2031-06-15T10:40:00.000Z"),
+      endDate: new Date("2031-06-15T12:40:00.000Z"),
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      chauffeurId: freeChauffeur.id,
+    });
+    await factory.createBookingLeg(clearBooking.id, {
+      legDate: new Date("2031-06-15T00:00:00.000Z"),
+      legStartTime: new Date("2031-06-15T10:40:00.000Z"),
+      legEndTime: new Date("2031-06-15T12:40:00.000Z"),
+    });
+    await databaseService.booking.update({
+      where: { id: clearBooking.id },
+      data: { flightId: flight.id, type: BookingType.AIRPORT_PICKUP },
+    });
+
+    const response = await request(app.getHttpServer())
+      .post(buildWebhookPath(flight.id))
+      .send({
+        alert_id: 998877,
+        event_code: "change",
+        long_description: "EK783 delayed by 60 minutes.",
+        short_description: "EK783 delayed",
+        summary: "Delay",
+        flight: {
+          ident: "EK783",
+          fa_flight_id: "UAE783-conflict-e2e",
+          scheduled_in: "2031-06-15T10:00:00.000Z",
+          estimated_in: "2031-06-15T11:00:00.000Z",
+          origin: "OMDB",
+          origin_iata: "DXB",
+          destination: "DNMM",
+          destination_iata: "LOS",
+        },
+      });
+
+    expect(response.status).toBe(HttpStatus.OK);
+
+    const refreshedConflicted = await databaseService.booking.findUniqueOrThrow({
+      where: { id: conflictedBooking.id },
+    });
+    const refreshedClear = await databaseService.booking.findUniqueOrThrow({
+      where: { id: clearBooking.id },
+    });
+    expect(refreshedConflicted.airportScheduleConflictAt).not.toBeNull();
+    expect(refreshedConflicted.startDate.toISOString()).toBe("2031-06-15T10:40:00.000Z");
+    expect(refreshedClear.airportScheduleConflictAt).toBeNull();
+    expect(refreshedClear.startDate.toISOString()).toBe("2031-06-15T11:40:00.000Z");
+
+    const conflictOutboxRows = await databaseService.notificationOutboxEvent.findMany({
+      where: {
+        bookingId: { in: [conflictedBooking.id, clearBooking.id] },
+        dedupeKey: { contains: "airport-schedule-conflict" },
+      },
+    });
+    expect(conflictOutboxRows.length).toBeGreaterThan(0);
+    expect(conflictOutboxRows.every((row) => row.bookingId === conflictedBooking.id)).toBe(true);
+
+    // Dispatch and run NotificationProcessor to verify AIRPORT_SCHEDULE_CONFLICT renders real HTML.
+    await dispatchOutboxEvents(conflictOutboxRows.map((row) => row.id));
+    const ownerConflictRow = conflictOutboxRows.find((row) =>
+      row.dedupeKey.endsWith(":fleetOwner"),
+    );
+    expect(ownerConflictRow).toBeDefined();
+    const job = await notificationsQueue.getJob(`notification-outbox-${ownerConflictRow?.id}`);
+    expect(job).toBeDefined();
+
+    const sendEmailSpy = vi
+      .spyOn(emailService, "sendEmail")
+      .mockResolvedValue({ data: { id: "conflict-email-ok" }, error: null, headers: {} });
+    const sendWhatsAppSpy = vi.spyOn(whatsAppService, "sendMessage").mockResolvedValue(undefined);
+    try {
+      await notificationProcessor.process(job as Job);
+      expect(sendEmailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: owner.email,
+          html: expect.stringContaining("EK783"),
+        }),
+      );
+      expect(sendWhatsAppSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: "+2348011111112",
+        }),
+      );
+    } finally {
+      sendEmailSpy.mockRestore();
+      sendWhatsAppSpy.mockRestore();
+    }
+  }, 60_000);
+
+  it("blocks airport booking auto-activation when a change webhook marks the flight cancelled", async () => {
+    const user = await factory.createUser({ email: uniqueEmail("cancel-act-user") });
+    const owner = await factory.createFleetOwner();
+    const chauffeur = await factory.createChauffeur();
+    const car = await factory.createCar(owner.id);
+
+    const flight = await databaseService.flight.create({
+      data: {
+        flightNumber: "LH568",
+        flightDate: new Date("2031-07-01"),
+        flightAwareFlightId: "DLH568-cancel-e2e",
+        originCode: "EDDF",
+        originCodeIATA: "FRA",
+        destinationCode: "DNMM",
+        destinationCodeIATA: "LOS",
+        scheduledArrival: new Date("2031-07-01T18:00:00.000Z"),
+        status: FlightStatus.SCHEDULED,
+        alertId: "554433",
+        alertEnabled: true,
+      },
+    });
+
+    const booking = await factory.createBooking(user.id, car.id, {
+      startDate: new Date("2031-07-01T18:40:00.000Z"),
+      endDate: new Date("2031-07-01T20:40:00.000Z"),
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      chauffeurId: chauffeur.id,
+    });
+    await databaseService.booking.update({
+      where: { id: booking.id },
+      data: { flightId: flight.id, type: BookingType.AIRPORT_PICKUP },
+    });
+
+    const webhookRes = await request(app.getHttpServer())
+      .post(buildWebhookPath(flight.id))
+      .send({
+        alert_id: 554433,
+        event_code: "change",
+        long_description: "LH568 cancelled.",
+        short_description: "LH568 cancelled",
+        summary: "Cancelled",
+        flight: {
+          ident: "LH568",
+          fa_flight_id: "DLH568-cancel-e2e",
+          cancelled: true,
+          origin: "EDDF",
+          destination: "DNMM",
+        },
+      });
+    expect(webhookRes.status).toBe(HttpStatus.OK);
+    expect(webhookRes.body.newStatus).toBe("CANCELLED");
+
+    const activationResult = await statusChangeService.activateAirportBooking(booking.id);
+    expect(activationResult).toContain("Skipped airport activation");
+
+    const unchanged = await databaseService.booking.findUniqueOrThrow({
+      where: { id: booking.id },
+    });
+    expect(unchanged.status).toBe(BookingStatus.CONFIRMED);
+    expect(unchanged.completionTokenHash).toBeNull();
+  });
+
+  it("disables the FlightAware alert when the last active paid airport booking is cancelled", async () => {
+    const user = await factory.createUser({ email: uniqueEmail("cancel-alert-user") });
+    const owner = await factory.createFleetOwner();
+    const car = await factory.createCar(owner.id);
+
+    const futureStart = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000);
+    const futureEnd = new Date(futureStart.getTime() + 2 * 60 * 60 * 1000);
+    const flight = await databaseService.flight.create({
+      data: {
+        flightNumber: "AF149",
+        flightDate: new Date(futureStart.toISOString().slice(0, 10)),
+        flightAwareFlightId: `AFR149-${randomUUID()}`,
+        originCode: "LFPG",
+        originCodeIATA: "CDG",
+        destinationCode: "DNMM",
+        destinationCodeIATA: "LOS",
+        scheduledDeparture: new Date(futureStart.getTime() - 7 * 60 * 60 * 1000),
+        scheduledArrival: new Date(futureStart.getTime() - 40 * 60 * 1000),
+        status: FlightStatus.SCHEDULED,
+        alertId: `alert-cancel-${randomUUID().slice(0, 8)}`,
+        alertEnabled: true,
+      },
+    });
+
+    const booking = await factory.createBooking(user.id, car.id, {
+      startDate: futureStart,
+      endDate: futureEnd,
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+    });
+    await databaseService.booking.update({
+      where: { id: booking.id },
+      data: { flightId: flight.id, type: BookingType.AIRPORT_PICKUP },
+    });
+
+    const disableSpy = vi
+      .spyOn(flightAwareAlertService, "disableFlightAlert")
+      .mockResolvedValue(undefined);
+    try {
+      await bookingCancellationService.cancelBooking(booking.id, user.id, "Trip postponed");
+      expect(disableSpy).toHaveBeenCalledWith(flight.alertId);
+    } finally {
+      disableSpy.mockRestore();
+    }
+
+    const updatedFlight = await databaseService.flight.findUniqueOrThrow({
+      where: { id: flight.id },
+    });
+    expect(updatedFlight.alertEnabled).toBe(false);
+    expect(updatedFlight.alertDisabledAt).not.toBeNull();
+  });
 });

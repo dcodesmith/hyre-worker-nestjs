@@ -4,6 +4,7 @@ import {
   BookingStatus,
   BookingType,
   DomainOutboxEventType,
+  FlightStatus,
   PaymentStatus,
   Prisma,
   Status,
@@ -168,6 +169,10 @@ export class StatusChangeService {
           deletedAt: null,
           airportScheduleConflictAt: null,
           chauffeurId: { not: null },
+          OR: [
+            { flightId: null },
+            { flight: { status: { notIn: [FlightStatus.CANCELLED, FlightStatus.DIVERTED] } } },
+          ],
         },
         data: {
           status: BookingStatus.ACTIVE,
@@ -186,6 +191,7 @@ export class StatusChangeService {
           car: { include: { owner: true } },
           user: true,
           chauffeur: true,
+          flight: true,
           legs: { include: { extensions: true } },
         },
       });

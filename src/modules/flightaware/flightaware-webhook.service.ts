@@ -105,6 +105,7 @@ export class FlightAwareWebhookService {
         event_code,
         currentFlight.status,
         flight.cancelled,
+        flight.diverted,
       );
       const flightUpdateData = this.buildFlightUpdateData(flight, newStatus, arrivalDelayMinutes);
       const expectedArrival = this.resolveExpectedArrivalTime(flight, currentFlight);
@@ -183,6 +184,7 @@ export class FlightAwareWebhookService {
             type: NotificationType.AIRPORT_SCHEDULE_CONFLICT,
             operationalTitle: "Airport pickup schedule conflict",
             operationalBody: `${currentFlight.flightNumber}'s updated pickup time conflicts with another booking. Reassign a car before pickup.`,
+            bookingIds: conflictedBookingIds,
           });
         }
       }
@@ -277,6 +279,7 @@ export class FlightAwareWebhookService {
     eventCode: FlightAwareEventCode,
     currentStatus: FlightStatus,
     cancelled?: boolean,
+    diverted?: boolean,
   ): FlightStatus {
     if (currentStatus === FlightStatus.LANDED || currentStatus === FlightStatus.DIVERTED) {
       return currentStatus;
@@ -286,11 +289,11 @@ export class FlightAwareWebhookService {
       return eventCode === "change" && cancelled === false ? FlightStatus.SCHEDULED : currentStatus;
     }
 
-    if (eventCode === "cancelled") {
+    if (eventCode === "cancelled" || (eventCode === "change" && cancelled === true)) {
       return FlightStatus.CANCELLED;
     }
 
-    if (eventCode === "diverted") {
+    if (eventCode === "diverted" || (eventCode === "change" && diverted === true)) {
       return FlightStatus.DIVERTED;
     }
 
@@ -373,7 +376,7 @@ export class FlightAwareWebhookService {
       "We are reviewing your airport pickup and will contact you if the booking needs to change.";
 
     if (
-      eventCode === "cancelled" &&
+      (eventCode === "cancelled" || (eventCode === "change" && flight.cancelled === true)) &&
       newStatus === FlightStatus.CANCELLED &&
       previous.status !== FlightStatus.CANCELLED
     ) {
@@ -402,7 +405,7 @@ export class FlightAwareWebhookService {
     }
 
     if (
-      eventCode === "diverted" &&
+      (eventCode === "diverted" || (eventCode === "change" && flight.diverted === true)) &&
       newStatus === FlightStatus.DIVERTED &&
       previous.status !== FlightStatus.DIVERTED
     ) {
@@ -635,6 +638,7 @@ export class FlightAwareWebhookService {
         where: { id: booking.id },
         select: {
           id: true,
+          chauffeurId: true,
           status: true,
           deletedAt: true,
           legs: {
@@ -666,10 +670,14 @@ export class FlightAwareWebhookService {
       const endDate = new Date(startDate.getTime() + durationMs);
       const turnaroundEndDate = new Date(endDate.getTime() + 2 * 60 * 60 * 1000);
       const bufferedStartDate = new Date(startDate.getTime() - 2 * 60 * 60 * 1000);
+      const conflictTargets: Prisma.BookingWhereInput[] = [{ carId: booking.carId }];
+      if (freshBooking.chauffeurId) {
+        conflictTargets.push({ chauffeurId: freshBooking.chauffeurId });
+      }
       const conflict = await tx.booking.findFirst({
         where: {
           id: { not: booking.id },
-          carId: booking.carId,
+          OR: conflictTargets,
           deletedAt: null,
           status: {
             in: [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.ACTIVE],

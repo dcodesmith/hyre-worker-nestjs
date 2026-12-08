@@ -1,13 +1,15 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Optional } from "@nestjs/common";
+import { EventEmitter2, EventEmitterReadinessWatcher } from "@nestjs/event-emitter";
 import {
   BookingStatus,
-  type BookingType,
+  BookingType,
   ChauffeurApprovalStatus,
   PaymentStatus,
   Prisma,
 } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
 import { buildBookingConflictQueryInterval } from "../../shared/availability-buffer.helper";
+import { BOOKING_CONFIRMED_EVENT } from "../../shared/events/airport-activation.events";
 import { DatabaseService, lockCarRow, lockUserRow } from "../database/database.service";
 import { MapsService } from "../maps/maps.service";
 import { BookingUpdatedHandler } from "../notification/handlers/booking-updated.handler";
@@ -94,6 +96,8 @@ export class BookingUpdateService {
     private readonly chauffeurAssignedHandler: ChauffeurAssignedHandler,
     private readonly bookingUpdatedHandler: BookingUpdatedHandler,
     private readonly logger: PinoLogger,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() private readonly eventEmitterReadinessWatcher?: EventEmitterReadinessWatcher,
   ) {
     this.logger.setContext(BookingUpdateService.name);
   }
@@ -226,10 +230,39 @@ export class BookingUpdateService {
           );
         }
 
-        return sanitizeBookingResponse(updatedBooking, { redactCustomerContacts: true });
+        return {
+          response: sanitizeBookingResponse(updatedBooking, { redactCustomerContacts: true }),
+          airportActivation:
+            updatedBooking.type === BookingType.AIRPORT_PICKUP &&
+            updatedBooking.paymentStatus === PaymentStatus.PAID &&
+            !updatedBooking.airportScheduleConflictAt
+              ? {
+                  bookingId: updatedBooking.id,
+                  bookingType: updatedBooking.type,
+                  activationAt: (
+                    updatedBooking.legs[0]?.legStartTime ?? updatedBooking.startDate
+                  ).toISOString(),
+                }
+              : null,
+        };
       });
 
-      return booking;
+      if (booking.airportActivation && this.eventEmitter) {
+        try {
+          await this.eventEmitterReadinessWatcher?.waitUntilReady();
+          this.eventEmitter.emit(BOOKING_CONFIRMED_EVENT, booking.airportActivation);
+        } catch (error) {
+          this.logger.error(
+            {
+              bookingId,
+              error: error instanceof Error ? error.message : String(error),
+            },
+            "Failed to emit airport activation event after chauffeur assignment",
+          );
+        }
+      }
+
+      return booking.response;
     } catch (error) {
       if (this.bookingReservationService.isChauffeurOverlapConstraintViolation(error)) {
         throw new BookingUpdateNotAllowedException(

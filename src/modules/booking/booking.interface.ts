@@ -120,6 +120,12 @@ export interface FlightDataForBooking {
   flightId: string;
   arrivalTime: Date;
   departureTime: Date;
+  scheduledArrival?: Date;
+  estimatedArrival?: Date;
+  actualArrival?: Date;
+  delayMinutes?: number;
+  aircraftType?: string;
+  isLive?: boolean;
   flightNumber: string;
   /** Origin airport ICAO code (e.g., "EGLL") */
   originCode: string | undefined;

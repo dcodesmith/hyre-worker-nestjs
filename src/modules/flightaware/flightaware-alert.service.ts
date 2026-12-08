@@ -1,5 +1,6 @@
-import { HttpStatus, Injectable } from "@nestjs/common";
+import { HttpStatus, Injectable, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { BookingStatus, BookingType, PaymentStatus } from "@prisma/client";
 import { AxiosInstance } from "axios";
 import { formatInTimeZone } from "date-fns-tz";
 import { PinoLogger } from "nestjs-pino";
@@ -9,6 +10,7 @@ import { DatabaseService } from "../database/database.service";
 import { HttpClientService } from "../http-client/http-client.service";
 import { FlightAwareApiException, FlightRecordNotFoundException } from "./flightaware.error";
 import type { CreateAlertParams } from "./flightaware.interface";
+import { FlightAwareCacheService } from "./flightaware-cache.service";
 
 const ALERT_PROVISIONING_STALE_MS = 2 * 60 * 1000;
 
@@ -29,6 +31,7 @@ export class FlightAwareAlertService {
     private readonly databaseService: DatabaseService,
     private readonly httpClientService: HttpClientService,
     private readonly logger: PinoLogger,
+    @Optional() private readonly cacheService?: FlightAwareCacheService,
   ) {
     this.logger.setContext(FlightAwareAlertService.name);
     this.apiKey = this.configService.get("FLIGHTAWARE_API_KEY", { infer: true });
@@ -55,6 +58,7 @@ export class FlightAwareAlertService {
     departureTime,
     originCode,
     originTimezone,
+    destinationCode,
     destinationIATA,
     flightId,
   }: CreateAlertParams & { flightId: string }): Promise<string> {
@@ -77,13 +81,14 @@ export class FlightAwareAlertService {
         out: false,
         off: false,
         on: false,
-        in: true,
+        in: false,
       },
       target_url: this.buildCallbackUrl(flightId),
     };
 
-    if (destinationIATA) {
-      requestBody.destination = destinationIATA;
+    const destination = destinationIATA || destinationCode;
+    if (destination) {
+      requestBody.destination = destination;
     }
 
     try {
@@ -118,8 +123,13 @@ export class FlightAwareAlertService {
         throw new FlightAwareApiException("FlightAware API rate limit exceeded");
       }
 
+      const isPermanent =
+        errorInfo.status === HttpStatus.BAD_REQUEST ||
+        errorInfo.status === HttpStatus.UNPROCESSABLE_ENTITY;
+
       throw new FlightAwareApiException(
         `FlightAware API error: ${errorInfo.status || errorInfo.message}`,
+        { isPermanent },
       );
     }
   }
@@ -144,15 +154,27 @@ export class FlightAwareAlertService {
       );
     }
 
+    const cached = await this.cacheService?.getAirport(originCode);
+    if (cached?.timezone) {
+      return cached.timezone;
+    }
+
     try {
-      const response = await this.httpClient.get<{ timezone?: string }>(
-        `/airports/${encodeURIComponent(originCode)}`,
-      );
+      const response = await this.httpClient.get<{
+        name?: string;
+        city?: string;
+        timezone?: string;
+      }>(`/airports/${encodeURIComponent(originCode)}`);
       if (!response.data.timezone) {
         throw new FlightAwareApiException(
           `FlightAware did not return a timezone for origin airport ${originCode}`,
         );
       }
+      await this.cacheService?.setAirport(originCode, {
+        name: response.data.name,
+        city: response.data.city,
+        timezone: response.data.timezone,
+      });
       return response.data.timezone;
     } catch (error) {
       if (error instanceof FlightAwareApiException) {
@@ -279,6 +301,46 @@ export class FlightAwareAlertService {
     }
   }
 
+  async disableFlightAlertIfUnused(flightId: string): Promise<void> {
+    try {
+      const flight = await this.databaseService.flight.findUnique({
+        where: { id: flightId },
+        select: {
+          id: true,
+          alertId: true,
+          alertEnabled: true,
+          _count: {
+            select: {
+              bookings: {
+                where: {
+                  deletedAt: null,
+                  type: BookingType.AIRPORT_PICKUP,
+                  paymentStatus: PaymentStatus.PAID,
+                  status: { in: [BookingStatus.CONFIRMED, BookingStatus.ACTIVE] },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      if (!flight?.alertEnabled || !flight.alertId || flight._count.bookings > 0) {
+        return;
+      }
+
+      await this.disableFlightAlert(flight.alertId);
+      await this.databaseService.flight.updateMany({
+        where: { id: flight.id, alertId: flight.alertId, alertEnabled: true },
+        data: { alertEnabled: false, alertDisabledAt: new Date() },
+      });
+    } catch (error) {
+      this.logger.warn(
+        { flightId, error: error instanceof Error ? error.message : String(error) },
+        "Failed to disable unused FlightAware alert after booking cancellation",
+      );
+    }
+  }
+
   async disableFlightAlert(alertId: string): Promise<void> {
     this.logger.info({ alertId }, "Disabling FlightAware alert");
 
@@ -301,8 +363,13 @@ export class FlightAwareAlertService {
         throw new FlightAwareApiException("FlightAware API authentication failed");
       }
 
+      const isPermanent =
+        errorInfo.status === HttpStatus.BAD_REQUEST ||
+        errorInfo.status === HttpStatus.UNPROCESSABLE_ENTITY;
+
       throw new FlightAwareApiException(
         `FlightAware API error: ${errorInfo.status || errorInfo.message}`,
+        { isPermanent },
       );
     }
   }

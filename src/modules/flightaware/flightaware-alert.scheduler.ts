@@ -1,7 +1,7 @@
 import { InjectQueue } from "@nestjs/bullmq";
 import { Injectable } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
-import { BookingStatus, BookingType, PaymentStatus } from "@prisma/client";
+import { BookingStatus, BookingType, FlightStatus, PaymentStatus } from "@prisma/client";
 import { Queue } from "bullmq";
 import { PinoLogger } from "nestjs-pino";
 import {
@@ -10,6 +10,7 @@ import {
 } from "../../common/observability/background-operation";
 import { CREATE_FLIGHT_ALERT_JOB, FLIGHT_ALERTS_QUEUE } from "../../config/constants";
 import { DatabaseService } from "../database/database.service";
+import { FLIGHT_ALERT_LEAD_WINDOW_MS } from "./flightaware.const";
 import type { FlightAlertJobData } from "./flightaware-alert.interface";
 
 const RECONCILIATION_WINDOW_MS = 5 * 60 * 1000;
@@ -44,9 +45,13 @@ export class FlightAwareAlertScheduler {
       const flights = await this.databaseService.flight.findMany({
         where: {
           alertEnabled: false,
+          status: {
+            notIn: [FlightStatus.LANDED, FlightStatus.CANCELLED, FlightStatus.DIVERTED],
+          },
           OR: [{ alertLastAttemptAt: null }, { alertLastAttemptAt: { lte: retryBefore } }],
           scheduledDeparture: {
             gte: new Date(now.getTime() - DEPARTURE_RECOVERY_WINDOW_MS),
+            lte: new Date(now.getTime() + FLIGHT_ALERT_LEAD_WINDOW_MS),
           },
           bookings: {
             some: {
@@ -65,6 +70,7 @@ export class FlightAwareAlertScheduler {
           scheduledDeparture: true,
           originCode: true,
           originTimezone: true,
+          destinationCode: true,
           destinationCodeIATA: true,
         },
         orderBy: { scheduledDeparture: "asc" },
@@ -91,6 +97,7 @@ export class FlightAwareAlertScheduler {
               departureTime: flight.scheduledDeparture.toISOString(),
               originCode: flight.originCode,
               originTimezone: flight.originTimezone ?? undefined,
+              destinationCode: flight.destinationCode,
               destinationIATA: flight.destinationCodeIATA ?? undefined,
             },
             {
