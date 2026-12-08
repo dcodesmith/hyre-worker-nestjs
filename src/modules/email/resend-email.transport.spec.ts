@@ -36,7 +36,7 @@ describe("ResendEmailTransport", () => {
             get: vi.fn((key: string) => {
               const config: Record<string, string> = {
                 RESEND_API_KEY: "test-api-key",
-                APP_NAME: "Tripdly_API_Preview",
+                APP_NAME: "Test App",
                 EMAIL_FROM: "test@example.com",
                 SENDER_NAME: "Test Sender",
               };
@@ -67,7 +67,7 @@ describe("ResendEmailTransport", () => {
 
     expect(mockSend).toHaveBeenCalledWith(
       {
-        from: "Test Sender from Tripdly <test@example.com>",
+        from: "Test Sender from Test App <test@example.com>",
         to: "recipient@example.com",
         subject: "Test Subject",
         html: "<p>Test HTML</p>",

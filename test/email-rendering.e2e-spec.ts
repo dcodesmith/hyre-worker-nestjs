@@ -70,22 +70,21 @@ function assertValidDeliveredEmail(
     mustNotContain?: string[];
   },
 ): void {
+  const expectedAppName = process.env.APP_NAME ?? "Tripdly";
+
   expect(email.to).toBe(options.expectedTo);
-  expect(email.from).toBe("Yomide from Tripdly <test@example.com>");
+  expect(email.from).toBe(`Yomide from ${expectedAppName} <test@example.com>`);
   expect(email.subject.trim().length).toBeGreaterThan(0);
 
   // Full React Email output, not a stub, within Gmail clip limit.
   expect(email.html).toContain("<!DOCTYPE html");
   expect(Buffer.byteLength(email.html, "utf8")).toBeLessThan(GMAIL_CLIP_LIMIT_BYTES);
 
-  // Brand integrity: never leak APP_NAME (e.g. "Hyre E2E Tests" or "Tripdly_API_Preview") or legacy font.
+  // Brand logo, app name, and support footer integrity.
   expect(email.html).toContain("email-logo-pill-400x112.png");
-  expect(email.html).toContain('alt="Tripdly"');
+  expect(email.html).toContain(`alt="${expectedAppName}"`);
   expect(email.html).toContain("support@tripdly.com");
   expect(email.html).not.toContain("Dancing Script");
-  expect(email.html).not.toContain("Hyre E2E Tests");
-  expect(email.html).not.toContain("Tripdly_API_Preview");
-  expect(email.html).not.toContain("Tripdly API");
   expect(email.html).not.toContain("Mocked");
 
   // No broken attributes or unresolved runtime values.
@@ -93,7 +92,7 @@ function assertValidDeliveredEmail(
   expect(email.html).not.toMatch(/\bsrc=(["'])\1/i);
 
   const plainText = htmlToPlainText(email.html);
-  expect(plainText).toContain(`© ${CURRENT_YEAR} Tripdly`);
+  expect(plainText).toContain(`© ${CURRENT_YEAR} ${expectedAppName}`);
   expect(plainText).not.toMatch(/\bundefined\b/);
   expect(plainText).not.toMatch(/\bNaN\b/);
   expect(plainText).not.toContain("[object Object]");

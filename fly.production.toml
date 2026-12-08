@@ -5,7 +5,7 @@ primary_region = "lhr"
 
 [env]
   APP_ENV = "production"
-  APP_NAME = "Tripdly API"
+  APP_NAME = "Tripdly"
   WEBSITE_URL = "https://tripdly.com"
   TZ = "Africa/Lagos"
   DOMAIN = "https://api.tripdly.com"
