@@ -2,8 +2,8 @@ import type { BookingReminderEmailProps } from "../emails";
 import { BookingReminderEmail } from "../emails";
 import { sampleBookingLeg } from "./preview-data";
 
-export default function BookingReminderPreview(props: BookingReminderEmailProps) {
-  return <BookingReminderEmail {...props} />;
+export default function BookingReminderPreview(props: Partial<BookingReminderEmailProps>) {
+  return <BookingReminderEmail {...BookingReminderPreview.PreviewProps} {...props} />;
 }
 
 BookingReminderPreview.PreviewProps = {

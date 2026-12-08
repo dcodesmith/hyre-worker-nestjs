@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { BookingStatus, Prisma } from "@prisma/client";
-import { format } from "date-fns";
+import { formatInTimeZone } from "date-fns-tz";
 import {
   BookingLegWithRelations,
   BookingWithRelations,
@@ -12,6 +12,15 @@ import {
 
 // Alphabet for booking reference generation (0-9, A-Z, avoiding ambiguous chars like 0/O, 1/I)
 const BOOKING_REFERENCE_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const OPERATIONS_TIME_ZONE = "Africa/Lagos";
+
+function sanitizeDisplayName(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed || trimmed.includes("@")) {
+    return null;
+  }
+  return trimmed;
+}
 
 /**
  * Masks an email address for safe logging (PII protection).
@@ -25,7 +34,7 @@ export function maskEmail(email: string): string {
   return `${maskedLocal}@${domain}`;
 }
 
-// Helper to generate a user-friendly name or email
+// Helper to generate a user-friendly display name without leaking email addresses (PII)
 export function getUserDisplayName(
   booking: Partial<Omit<BookingWithRelations, "legs">>,
   target: "user" | "owner" | "chauffeur" = "user",
@@ -37,50 +46,30 @@ export function getUserDisplayName(
         : null;
 
     return (
-      booking.user?.name ||
-      booking.user?.username ||
-      booking.user?.email ||
-      guestDetails?.name ||
-      guestDetails?.email ||
+      sanitizeDisplayName(booking.user?.name) ||
+      sanitizeDisplayName(booking.user?.username) ||
+      sanitizeDisplayName(guestDetails?.name) ||
       "Customer"
     );
   }
 
   if (target === "owner") {
     return (
-      booking.car.owner?.name ||
-      booking.car.owner?.username ||
-      booking.car.owner?.email ||
+      sanitizeDisplayName(booking.car?.owner?.name) ||
+      sanitizeDisplayName(booking.car?.owner?.username) ||
       "Fleet Owner"
     );
   }
 
-  if (target === "chauffeur" && booking.chauffeur) {
-    return booking.chauffeur.name || booking.chauffeur.email || "Chauffeur";
+  if (target === "chauffeur") {
+    return sanitizeDisplayName(booking.chauffeur?.name) || "Chauffeur";
   }
 
   return "User";
 }
 
-function replaceWithOrdinalSuffix(day: string) {
-  const num = Number.parseInt(day);
-  const suffix = ["th", "st", "nd", "rd"][
-    num % 10 > 3 || (num % 100) - (num % 10) === 10 ? 0 : num % 10
-  ];
-  return `${num}${suffix}`;
-}
-
 export function formatDate(date: string | Date) {
-  const formatter = new Intl.DateTimeFormat("en-GB", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    hour12: true,
-  });
-
-  return formatter
-    .format(new Date(date))
-    .replaceAll(",", " @")
-    .replaceAll(/(\d{1,2})(?=\s)/g, replaceWithOrdinalSuffix);
+  return formatInTimeZone(new Date(date), OPERATIONS_TIME_ZONE, "do MMM yyyy '@' hh:mm a");
 }
 
 export const formatCurrency = (amount: number) => {
@@ -154,8 +143,8 @@ export function normaliseBookingDetails(booking: BookingWithRelations): Normalis
     cancellationReason: booking.cancellationReason ?? "No reason provided",
     pickupLocation,
     returnLocation,
-    startDate: format(booking.startDate, "PPPp"),
-    endDate: format(booking.endDate, "PPPp"),
+    startDate: formatInTimeZone(booking.startDate, OPERATIONS_TIME_ZONE, "PPPp"),
+    endDate: formatInTimeZone(booking.endDate, OPERATIONS_TIME_ZONE, "PPPp"),
     totalAmount: formatCurrency(Number(booking.totalAmount.toFixed(2))),
   };
 }
@@ -177,11 +166,11 @@ export function normaliseBookingLegDetails(
     customerPhone: customerDetails.phone_number || undefined,
     customerEmail: customerDetails.email || undefined,
     chauffeurName,
-    legDate: format(bookingLeg.legDate, "PPPP"),
-    legStartTime: format(bookingLeg.legStartTime, "PPPp"),
-    legEndTime: format(bookingLeg.legEndTime, "PPPp"),
-    chauffeurPhone: booking.chauffeur?.phoneNumber,
-    chauffeurEmail: booking.chauffeur?.email,
+    legDate: formatInTimeZone(bookingLeg.legDate, OPERATIONS_TIME_ZONE, "PPPP"),
+    legStartTime: formatInTimeZone(bookingLeg.legStartTime, OPERATIONS_TIME_ZONE, "PPPp"),
+    legEndTime: formatInTimeZone(bookingLeg.legEndTime, OPERATIONS_TIME_ZONE, "PPPp"),
+    chauffeurPhone: booking.chauffeur?.phoneNumber || undefined,
+    chauffeurEmail: booking.chauffeur?.email || undefined,
     pickupLocation: booking.pickupLocation,
     returnLocation: booking.returnLocation,
     carName,
@@ -214,10 +203,10 @@ export function normaliseExtensionDetails(
     customerEmail: customerDetails.email || undefined,
     customerPhoneNumber: customerDetails.phone_number || undefined,
     carName: `${booking.car.make} ${booking.car.model} (${booking.car.year})`,
-    legDate: format(bookingLeg.legDate, "PPPP"),
+    legDate: formatInTimeZone(bookingLeg.legDate, OPERATIONS_TIME_ZONE, "PPPP"),
     extensionHours: extension.extendedDurationHours,
-    from: format(extension.extensionStartTime, "p"),
-    to: format(extension.extensionEndTime, "p"),
+    from: formatInTimeZone(extension.extensionStartTime, OPERATIONS_TIME_ZONE, "p"),
+    to: formatInTimeZone(extension.extensionEndTime, OPERATIONS_TIME_ZONE, "p"),
   };
 }
 

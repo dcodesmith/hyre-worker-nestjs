@@ -163,9 +163,12 @@ export type BookingStatusUpdateEmailProps = {
 export function BookingStatusUpdateEmail({ booking }: BookingStatusUpdateEmailProps) {
   const { websiteUrl } = getEmailPublicEnv();
   const isChauffeur = booking.recipientType === "chauffeur";
-  const firstName = firstNameFrom(
-    isChauffeur ? (booking.recipientName ?? "chauffeur") : booking.customerName,
+  const rawFirstName = firstNameFrom(
+    isChauffeur ? (booking.recipientName ?? "Chauffeur") : booking.customerName,
   );
+  const firstName =
+    isChauffeur && rawFirstName.toLowerCase() === "chauffeur" ? "Chauffeur" : rawFirstName;
+  const cardTrip = isChauffeur ? { ...booking, totalAmount: undefined } : booking;
   const bookingUrl = isChauffeur ? null : makeWebsiteUrl(websiteUrl, `/bookings/${booking.id}`);
   const reviewUrl = makeWebsiteUrl(websiteUrl, `/bookings/${booking.id}#review`);
   const previewText = isChauffeur
@@ -188,7 +191,7 @@ export function BookingStatusUpdateEmail({ booking }: BookingStatusUpdateEmailPr
       </Text>
 
       <BookingTripCard
-        trip={booking}
+        trip={cardTrip}
         vehicleDescription={
           isChauffeur
             ? "Coordinate the pickup details with the fleet owner before the trip."
@@ -261,13 +264,26 @@ export function BookingReminderEmail({
   const firstName = firstNameFrom(recipientName);
   const extendBookingUrl = makeWebsiteUrl(websiteUrl, `/bookings/${bookingLeg.bookingId}/extend`);
 
+  const hasNamedChauffeur =
+    Boolean(bookingLeg.chauffeurName?.trim()) &&
+    bookingLeg.chauffeurName !== "Chauffeur" &&
+    bookingLeg.chauffeurName !== "User";
+  const hasNamedCustomer =
+    Boolean(bookingLeg.customerName?.trim()) &&
+    bookingLeg.customerName !== "Customer" &&
+    bookingLeg.customerName !== "User";
+
   const vehicleDescription =
     recipientType === "client"
       ? isStartReminder
-        ? `Your chauffeur (${bookingLeg.chauffeurName}) will meet you at pickup.`
+        ? hasNamedChauffeur
+          ? `Your chauffeur (${bookingLeg.chauffeurName}) will meet you at pickup.`
+          : "Your chauffeur will meet you at pickup."
         : "Please plan your return and drop-off on time."
       : isStartReminder
-        ? `Pickup with ${bookingLeg.customerName} at the scheduled location.`
+        ? hasNamedCustomer
+          ? `Pickup with ${bookingLeg.customerName} at the scheduled location.`
+          : "Pickup with your client at the scheduled location."
         : "Coordinate return timing with your client.";
 
   return (
@@ -396,6 +412,11 @@ export function UserBookingCancellationEmail({
   const firstName = firstNameFrom(booking.customerName);
   const previewText = "Your booking has been cancelled";
 
+  const cancellationReason =
+    booking.cancellationReason && booking.cancellationReason !== "No reason provided"
+      ? booking.cancellationReason
+      : undefined;
+
   return (
     <EmailTemplate previewText={previewText} pageTitle="Booking Cancellation Confirmation">
       <Text className="text-[12px] font-semibold tracking-[0.08em] uppercase text-[#6A6A71] m-0 mb-2">
@@ -418,13 +439,13 @@ export function UserBookingCancellationEmail({
         trip={booking}
         vehicleDescription="If you'd like to travel at a different time, you can make a new booking anytime."
         extraSection={
-          booking.cancellationReason ? (
+          cancellationReason ? (
             <>
               <Text className="text-[11px] font-semibold tracking-[0.1em] uppercase text-[#6A6A71] m-0">
                 Cancellation reason
               </Text>
               <Text className="text-[14px] leading-[20px] font-semibold text-[#0B0B0F] m-0 mt-1">
-                {booking.cancellationReason}
+                {cancellationReason}
               </Text>
             </>
           ) : undefined
@@ -446,6 +467,11 @@ export function FleetOwnerBookingCancellationEmail({
   const firstName = firstNameFrom(booking.ownerName);
   const previewText = "A booking for your vehicle has been cancelled";
 
+  const cancellationReason =
+    booking.cancellationReason && booking.cancellationReason !== "No reason provided"
+      ? booking.cancellationReason
+      : undefined;
+
   return (
     <EmailTemplate previewText={previewText} pageTitle="Booking Cancellation Notification">
       <Text className="text-[12px] font-semibold tracking-[0.08em] uppercase text-[#6A6A71] m-0 mb-2">
@@ -464,13 +490,13 @@ export function FleetOwnerBookingCancellationEmail({
         amountLabel="Booking amount"
         vehicleDescription="This trip slot is now open and can accept a new booking."
         extraSection={
-          booking.cancellationReason ? (
+          cancellationReason ? (
             <>
               <Text className="text-[11px] font-semibold tracking-[0.1em] uppercase text-[#6A6A71] m-0">
                 Cancellation reason
               </Text>
               <Text className="text-[14px] leading-[20px] font-semibold text-[#0B0B0F] m-0 mt-1">
-                {booking.cancellationReason}
+                {cancellationReason}
               </Text>
             </>
           ) : undefined
@@ -593,10 +619,13 @@ export function ChauffeurInvitationEmail({
       previewText={`${fleetOwnerName} invited you to join their chauffeur team`}
       pageTitle="Chauffeur Invitation"
     >
-      <Heading as="h2" className="text-xl font-semibold mb-4 text-[#0B0B0F]">
+      <Text className="text-[12px] font-semibold tracking-[0.08em] uppercase text-[#6A6A71] m-0 mb-2">
+        Chauffeur invitation
+      </Text>
+      <Heading as="h1" className="text-[26px] leading-[32px] font-extrabold text-[#0B0B0F] m-0">
         You have been invited, {firstNameFrom(recipientName)}
       </Heading>
-      <Text className="mb-4 text-[#6A6A71]">
+      <Text className="text-[15px] leading-[22px] text-[#4A4A52] mt-3 mb-0">
         {fleetOwnerName} invited you to join their chauffeur team on Tripdly. Use the secure link
         below to verify your phone, identity, driver&apos;s licence, and selfie.
       </Text>
@@ -635,11 +664,14 @@ export function ChauffeurDecisionEmail({ decision, recipientName }: ChauffeurDec
       }
       pageTitle="Chauffeur Verification Update"
     >
-      <Heading as="h2" className="text-xl font-semibold mb-4 text-[#0B0B0F]">
+      <Text className="text-[12px] font-semibold tracking-[0.08em] uppercase text-[#6A6A71] m-0 mb-2">
+        Chauffeur verification
+      </Text>
+      <Heading as="h1" className="text-[26px] leading-[32px] font-extrabold text-[#0B0B0F] m-0">
         {approved ? "You are approved" : "We could not approve your application"},{" "}
         {firstNameFrom(recipientName)}
       </Heading>
-      <Text className="mb-4 text-[#6A6A71]">
+      <Text className="text-[15px] leading-[22px] text-[#4A4A52] mt-3 mb-0">
         {approved
           ? "Your chauffeur verification is complete. Your account is active, and your fleet owner can now assign you to bookings."
           : "We could not approve your chauffeur verification. Contact Tripdly support if you believe this decision was made in error."}
@@ -764,12 +796,16 @@ export function FlightOperationalUpdateEmail({
 }) {
   return (
     <EmailTemplate previewText={data.updateTitle} pageTitle={data.subject}>
-      <Heading as="h2" className="text-xl font-semibold mb-4 text-[#0B0B0F]">
+      <Text className="text-[12px] font-semibold tracking-[0.08em] uppercase text-[#6A6A71] m-0 mb-2">
+        Flight update
+      </Text>
+      <Heading as="h1" className="text-[26px] leading-[32px] font-extrabold text-[#0B0B0F] m-0">
         {data.updateTitle}
       </Heading>
-      <Text className="text-sm text-[#52525B] mb-4">Hi {firstNameFrom(data.recipientName)},</Text>
-      <Text className="text-sm text-[#0B0B0F] mb-5">{data.updateBody}</Text>
-      <Section className="bg-[#F5F5F7] rounded-lg p-4 mb-5">
+      <Text className="text-[15px] leading-[22px] text-[#4A4A52] mt-3 mb-0">
+        Hi {firstNameFrom(data.recipientName)}, {data.updateBody}
+      </Text>
+      <Section className="mt-6 border border-solid border-[#E6E6E8] rounded-[14px] overflow-hidden bg-[#FAFAFB] px-5 py-4">
         <Text className="text-sm text-[#0B0B0F] m-0 mb-2">
           <strong>Flight:</strong> {data.flightNumber}
         </Text>
@@ -786,7 +822,7 @@ export function FlightOperationalUpdateEmail({
           <strong>Arrival point:</strong> {data.arrivalLocation}
         </Text>
       </Section>
-      <Text className="text-sm text-[#52525B] m-0">
+      <Text className="text-[13px] leading-[18px] text-[#6A6A71] mt-6 mb-0">
         Keep the booking assignment and airport pickup plan up to date.
       </Text>
     </EmailTemplate>
@@ -805,6 +841,9 @@ export function PayoutStatusEmail({ data }: { readonly data: PayoutStatusTemplat
 
   return (
     <EmailTemplate previewText={previewText} pageTitle={data.subject}>
+      <Text className="text-[12px] font-semibold tracking-[0.08em] uppercase text-[#6A6A71] m-0 mb-2">
+        Payout update
+      </Text>
       <Heading as="h1" className="text-[26px] leading-[32px] font-extrabold text-[#0B0B0F] m-0">
         {succeeded ? "Your payout has been sent." : "A payout needs attention."}
       </Heading>
@@ -814,7 +853,7 @@ export function PayoutStatusEmail({ data }: { readonly data: PayoutStatusTemplat
           ? `${data.amount} for booking ${data.bookingReference} has been sent to your verified bank account.`
           : `the ${data.amount} payout for booking ${data.bookingReference} failed.`}
       </Text>
-      <Section className="bg-[#F5F5F7] rounded-lg p-4 mt-5">
+      <Section className="mt-6 border border-solid border-[#E6E6E8] rounded-[14px] overflow-hidden bg-[#FAFAFB] px-5 py-4">
         <Text className="text-sm text-[#0B0B0F] m-0 mb-2">
           <strong>Booking:</strong> {data.bookingReference}
         </Text>
@@ -862,13 +901,16 @@ export function RefundStatusEmail({ data }: { readonly data: RefundStatusTemplat
 
   return (
     <EmailTemplate previewText={previewText} pageTitle={data.subject}>
+      <Text className="text-[12px] font-semibold tracking-[0.08em] uppercase text-[#6A6A71] m-0 mb-2">
+        Refund update
+      </Text>
       <Heading as="h1" className="text-[26px] leading-[32px] font-extrabold text-[#0B0B0F] m-0">
         {heading}
       </Heading>
       <Text className="text-[15px] leading-[22px] text-[#4A4A52] mt-3 mb-0">
         Hi {firstNameFrom(data.recipientName)}, {summary}
       </Text>
-      <Section className="bg-[#F5F5F7] rounded-lg p-4 mt-5">
+      <Section className="mt-6 border border-solid border-[#E6E6E8] rounded-[14px] overflow-hidden bg-[#FAFAFB] px-5 py-4">
         <Text className="text-sm text-[#0B0B0F] m-0 mb-2">
           <strong>Booking:</strong> {data.bookingReference}
         </Text>
@@ -911,6 +953,9 @@ export function GuestBookingAccessEmail({
       previewText={`View booking ${bookingReference}`}
       pageTitle="Your booking access link"
     >
+      <Text className="text-[12px] font-semibold tracking-[0.08em] uppercase text-[#6A6A71] m-0 mb-2">
+        Guest access
+      </Text>
       <Heading as="h1" className="text-[26px] leading-[32px] font-extrabold text-[#0B0B0F] m-0">
         View your booking
       </Heading>

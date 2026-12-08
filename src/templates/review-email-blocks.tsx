@@ -1,6 +1,9 @@
+import { formatInTimeZone } from "date-fns-tz";
 import { Heading, Hr, Section, Text } from "react-email";
 import type { ReviewReceivedTemplateData } from "../modules/notification/template-data.interface";
 import { firstNameFrom } from "./booking-email-helpers";
+
+const OPERATIONS_TIME_ZONE = "Africa/Lagos";
 
 export function formatReviewDateDisplay(reviewDate: Date | string): string {
   if (typeof reviewDate === "string") {
@@ -9,7 +12,7 @@ export function formatReviewDateDisplay(reviewDate: Date | string): string {
   if (Number.isNaN(reviewDate.getTime())) {
     return String(reviewDate);
   }
-  return reviewDate.toLocaleString();
+  return formatInTimeZone(reviewDate, OPERATIONS_TIME_ZONE, "PPPp");
 }
 
 export function formatRating(rating: unknown): string {

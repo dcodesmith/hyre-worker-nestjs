@@ -5,11 +5,17 @@
 import type {
   BookingCancelledTemplateData,
   BookingExtensionConfirmedTemplateData,
+  FlightUpdateTemplateData,
+  PayoutStatusTemplateData,
+  RefundStatusTemplateData,
   ReviewReceivedTemplateData,
 } from "../../modules/notification/template-data.interface";
 import {
   BOOKING_CANCELLED_TEMPLATE_KIND,
   BOOKING_EXTENSION_CONFIRMED_TEMPLATE_KIND,
+  FLIGHT_UPDATE_TEMPLATE_KIND,
+  PAYOUT_STATUS_TEMPLATE_KIND,
+  REFUND_STATUS_TEMPLATE_KIND,
   REVIEW_RECEIVED_TEMPLATE_KIND,
 } from "../../modules/notification/template-data.interface";
 import type { NormalisedBookingDetails, NormalisedBookingLegDetails } from "../../types";
@@ -36,8 +42,8 @@ export const sampleBookingStatusWithReview: NormalisedBookingDetails & {
   showReviewRequest?: boolean;
 } = {
   ...sampleBooking,
-  title: "started",
-  status: "active",
+  title: "ended",
+  status: "completed",
   showReviewRequest: true,
 };
 
@@ -91,4 +97,39 @@ export const sampleReviewReceived: ReviewReceivedTemplateData = {
   serviceRating: 4.5,
   comment: "Smooth pickup and excellent vehicle condition.",
   reviewDate: "Wed, Apr 22, 2026",
+};
+
+export const sampleFlightUpdate: FlightUpdateTemplateData = {
+  templateKind: FLIGHT_UPDATE_TEMPLATE_KIND,
+  subject: "Airport pickup flight briefing",
+  recipientName: "Ibrahim Garba",
+  flightNumber: "BA75",
+  bookingReference: "TRP-8F2K9Q",
+  updateTitle: "Airport pickup flight briefing",
+  updateBody:
+    "BA75 is en route, currently delayed by 25 minutes. Review the live flight details before pickup.",
+  expectedArrival: "18 Oct 2026, 3:00 PM WAT",
+  pickupActivationTime: "18 Oct 2026, 3:40 PM WAT",
+  arrivalLocation: "LOS, Terminal 2, Gate D4",
+};
+
+export const samplePayoutStatus: PayoutStatusTemplateData = {
+  templateKind: PAYOUT_STATUS_TEMPLATE_KIND,
+  subject: "Payout sent for booking TRP-8F2K9Q",
+  status: "PAID_OUT",
+  recipientName: "Babatunde Adesina",
+  amount: "₦382,500.00",
+  bookingReference: "TRP-8F2K9Q",
+  payoutTransactionId: "payout-tx-019482",
+};
+
+export const sampleRefundStatus: RefundStatusTemplateData = {
+  templateKind: REFUND_STATUS_TEMPLATE_KIND,
+  subject: "Refund completed for booking TRP-8F2K9Q",
+  status: "REFUNDED",
+  recipientName: "Alex Johnson",
+  amount: "₦450,000.00",
+  bookingReference: "TRP-8F2K9Q",
+  paymentId: "pay-019482",
+  refundId: "ref-019482",
 };

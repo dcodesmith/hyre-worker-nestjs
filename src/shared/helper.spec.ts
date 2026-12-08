@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   formatCurrency,
+  formatDate,
   generateBookingReference,
   getCustomerDetails,
   getUserDisplayName,
   maskEmail,
+  normaliseBookingDetails,
+  normaliseBookingLegDetails,
 } from "./helper";
 import {
   createBooking,
+  createBookingLeg,
   createCar,
   createChauffeur,
   createOwner,
@@ -101,6 +105,60 @@ describe("Helper Functions", () => {
       const result = getUserDisplayName(booking, "chauffeur");
 
       expect(result).toBe("Jane Smith");
+    });
+
+    it("never falls back to email addresses for customer, owner, or chauffeur", () => {
+      const booking = createBooking({
+        user: createUser({ name: null, username: null, email: "private@example.com" }),
+        guestUser: { name: "", email: "guest@example.com", phoneNumber: "+2348000000000" },
+        car: createCar({
+          owner: createOwner({ name: null, username: null, email: "owner@example.com" }),
+        }),
+        chauffeur: createChauffeur({ name: null, email: "driver@example.com" }),
+      });
+
+      expect(getUserDisplayName(booking, "user")).toBe("Customer");
+      expect(getUserDisplayName(booking, "owner")).toBe("Fleet Owner");
+      expect(getUserDisplayName(booking, "chauffeur")).toBe("Chauffeur");
+    });
+
+    it("ignores email-like usernames and falls back to Chauffeur when unassigned", () => {
+      const booking = createBooking({
+        user: createUser({ name: null, username: "user@example.com", email: "user@example.com" }),
+        chauffeur: null,
+      });
+
+      expect(getUserDisplayName(booking, "user")).toBe("Customer");
+      expect(getUserDisplayName(booking, "chauffeur")).toBe("Chauffeur");
+    });
+  });
+
+  describe("Africa/Lagos timezone formatting", () => {
+    it("formats booking and leg times in Africa/Lagos (UTC+1)", () => {
+      const start = new Date("2026-10-15T08:00:00.000Z"); // 9:00 AM WAT
+      const end = new Date("2026-10-15T20:00:00.000Z"); // 9:00 PM WAT
+      const booking = createBooking({
+        car: createCar({ owner: createOwner() }),
+        startDate: start,
+        endDate: end,
+      });
+      const leg = {
+        ...createBookingLeg({
+          legDate: start,
+          legStartTime: start,
+          legEndTime: end,
+        }),
+        booking,
+      };
+
+      const normalisedBooking = normaliseBookingDetails(booking);
+      const normalisedLeg = normaliseBookingLegDetails(leg);
+
+      expect(normalisedBooking.startDate).toContain("9:00 AM");
+      expect(normalisedBooking.endDate).toContain("9:00 PM");
+      expect(normalisedLeg.legStartTime).toContain("9:00 AM");
+      expect(normalisedLeg.legEndTime).toContain("9:00 PM");
+      expect(formatDate(start)).toMatch(/9:00\s*am/i);
     });
   });
 

@@ -12,21 +12,22 @@ describe("renderBookingStatusUpdateEmail", () => {
     vi.unstubAllEnvs();
   });
 
-  it("addresses the chauffeur and omits customer booking and review links", async () => {
+  it("addresses the chauffeur and omits customer booking, pricing, and review links", async () => {
     vi.stubEnv("WEBSITE_URL", "https://app.example.com");
     vi.stubEnv("DOMAIN", "https://example.com");
 
     const html = await renderBookingStatusUpdateEmail({
       ...sampleBookingStatusWithReview,
       recipientType: "chauffeur",
-      recipientName: "Ada Driver",
+      recipientName: "OYEWOLE Driver",
     });
 
-    expect(html).toContain("Ada");
+    expect(html).toContain("Oyewole");
     expect(html).toContain(`booking ${sampleBooking.bookingReference}`);
     expect(html).not.toContain(`/bookings/${sampleBooking.id}`);
     expect(html).not.toContain("View booking");
     expect(html).not.toContain("Your feedback");
+    expect(html).not.toContain(sampleBooking.totalAmount);
   });
 
   it("keeps customer booking and review links for non-chauffeur recipients", async () => {
