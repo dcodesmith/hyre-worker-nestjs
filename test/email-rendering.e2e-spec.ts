@@ -97,7 +97,7 @@ function assertValidDeliveredEmail(
   expect(plainText).not.toMatch(/\bNaN\b/);
   expect(plainText).not.toContain("[object Object]");
   expect(plainText).not.toContain("Invalid Date");
-  expect(plainText).not.toMatch(/\bTotal\s+—\b/);
+  expect(plainText).not.toMatch(/\bTotal\s+—/);
 
   // Validate every <img> tag has an absolute URL, alt text, and numeric dimensions.
   const imgTags = [...email.html.matchAll(/<img\b[^>]*>/gi)];
