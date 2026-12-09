@@ -55,24 +55,36 @@ export class ResendEmailTransport implements EmailTransport {
     }
 
     if (result.error) {
-      const errorCode =
-        typeof result.error === "object" && result.error && "code" in result.error
-          ? result.error.code
-          : result.error;
+      const errorRecord =
+        typeof result.error === "object" && result.error !== null
+          ? (result.error as Record<string, unknown>)
+          : null;
+      const rawCode =
+        errorRecord?.name ?? errorRecord?.code ?? errorRecord?.statusCode ?? result.error;
       const normalizedErrorCode =
-        typeof errorCode === "string" || typeof errorCode === "number"
-          ? errorCode.toString()
-          : "unknown";
+        typeof rawCode === "string" || typeof rawCode === "number" ? rawCode.toString() : "unknown";
+      const statusCode =
+        typeof errorRecord?.statusCode === "number" ? errorRecord.statusCode : undefined;
+      const errorMessage =
+        typeof errorRecord?.message === "string" && errorRecord.message.length > 0
+          ? errorRecord.message
+          : undefined;
+
       this.logger.error(
         {
           provider: this.provider,
+          recipientDomain,
           errorCode: normalizedErrorCode,
+          ...(statusCode !== undefined && { statusCode }),
+          ...(errorMessage && { errorMessage }),
         },
         "Email API returned error",
       );
 
       throw new EmailProviderResponseException(this.provider, {
         providerErrorCode: normalizedErrorCode,
+        ...(statusCode !== undefined && { statusCode }),
+        ...(errorMessage && { errorMessage }),
       });
     }
 
