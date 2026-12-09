@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { BookingReferralStatus, PaymentAttemptStatus, PaymentStatus, Prisma } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
-import type { GuestUserDetails } from "../../types";
+import { getCustomerDetails } from "../../shared/helper";
 import { BookingEligibilityService } from "../booking/booking-eligibility.service";
 import { DatabaseService } from "../database/database.service";
 import { RefundStatusChangedHandler } from "../notification/handlers/refund-status-changed.handler";
@@ -83,16 +83,13 @@ function toDomainPaymentStatus(status: TerminalRefundStatus): PaymentStatus {
 }
 
 function getRefundNotificationCustomer(booking: RefundNotificationBooking) {
-  const guestUser =
-    booking.guestUser && typeof booking.guestUser === "object" && !Array.isArray(booking.guestUser)
-      ? (booking.guestUser as GuestUserDetails)
-      : null;
+  const details = getCustomerDetails(booking);
 
   return {
     userId: booking.userId ?? booking.user?.id ?? undefined,
-    name: booking.user?.name ?? guestUser?.name,
-    email: booking.user?.email ?? guestUser?.email,
-    phoneNumber: booking.user?.phoneNumber ?? guestUser?.phoneNumber,
+    name: details.name || undefined,
+    email: details.email || undefined,
+    phoneNumber: details.phone_number || undefined,
   };
 }
 
@@ -313,7 +310,7 @@ export class RefundFinalizationService {
         {
           refundId: payment.refundProviderId ?? `unresolved:${payment.id}`,
           paymentId: payment.id,
-          bookingId: booking?.id ?? `payment:${payment.id}`,
+          bookingId: booking?.id ?? payment.id,
           bookingReference: booking?.bookingReference ?? `Payment ${payment.id}`,
           status: "REFUND_REVIEW_REQUIRED",
           amount: (payment.refundRequestedAmount ?? payment.amountCharged)?.toNumber() ?? 0,

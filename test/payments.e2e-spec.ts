@@ -12,6 +12,7 @@ import { DatabaseService } from "../src/modules/database/database.service";
 import type { FlutterwaveFetchedRefundData } from "../src/modules/flutterwave/flutterwave.interface";
 import { FlutterwaveService } from "../src/modules/flutterwave/flutterwave.service";
 import type { FlutterwaveRefundWebhookData } from "../src/modules/flutterwave/flutterwave-webhook.schema";
+import { RefundFinalizationService } from "../src/modules/payment/refund-finalization.service";
 import { RefundReconciliationService } from "../src/modules/payment/refund-reconciliation.service";
 import { TestDataFactory, uniqueEmail } from "./helpers";
 
@@ -65,6 +66,7 @@ describe("Payments E2E Tests", () => {
   let app: INestApplication;
   let databaseService: DatabaseService;
   let flutterwaveService: FlutterwaveService;
+  let refundFinalizationService: RefundFinalizationService;
   let refundReconciliationService: RefundReconciliationService;
   let extensionReservationService: ExtensionReservationService;
   let factory: TestDataFactory;
@@ -92,6 +94,7 @@ describe("Payments E2E Tests", () => {
 
     databaseService = app.get(DatabaseService);
     flutterwaveService = app.get(FlutterwaveService);
+    refundFinalizationService = app.get(RefundFinalizationService);
     refundReconciliationService = app.get(RefundReconciliationService);
     extensionReservationService = app.get(ExtensionReservationService);
     factory = new TestDataFactory(databaseService, app);
@@ -1247,6 +1250,90 @@ describe("Payments E2E Tests", () => {
       expect(response.headers["content-type"]).toContain("text/html");
       expect(response.text).toContain("Payment update");
       expect(response.text).toContain("WhatsApp");
+    });
+  });
+
+  describe("refund finalization notifications", () => {
+    it("respects WHATSAPP_ONLY guest channel preference when finalizing a refund", async () => {
+      const booking = await factory.createBookingWithDependencies(testUserId);
+      await databaseService.booking.update({
+        where: { id: booking.id },
+        data: {
+          userId: null,
+          paymentStatus: "REFUND_PROCESSING",
+          guestUser: {
+            name: "WhatsApp Guest",
+            email: "whatsapp.2348011112222@tripdly.com",
+            phoneNumber: "+2348011112222",
+            preferredNotificationChannel: "WHATSAPP_ONLY",
+          },
+        },
+      });
+
+      const refundId = uniqueFlutterwaveTransactionId().toString();
+      const payment = await factory.createPayment(booking.id, {
+        status: PaymentAttemptStatus.REFUND_PROCESSING,
+        amountExpected: 50000,
+        amountCharged: 50000,
+        refundProviderId: refundId,
+        refundRequestedAmount: 50000,
+      });
+
+      await expect(
+        refundFinalizationService.finalize({
+          paymentId: payment.id,
+          refundId,
+          status: PaymentAttemptStatus.REFUNDED,
+          amount: 50000,
+        }),
+      ).resolves.toBe(true);
+
+      const outboxEvent = await databaseService.notificationOutboxEvent.findUniqueOrThrow({
+        where: { dedupeKey: `refund-status:${refundId}:REFUNDED` },
+      });
+      const payload = outboxEvent.payload as {
+        notificationJobData?: {
+          channels?: string[];
+          recipients?: { client?: { email?: string; phoneNumber?: string } };
+        };
+      };
+      expect(payload.notificationJobData?.channels).toEqual(["whatsapp"]);
+      expect(payload.notificationJobData?.recipients?.client?.email).toBeUndefined();
+      expect(payload.notificationJobData?.recipients?.client?.phoneNumber).toBe("+2348011112222");
+    });
+
+    it("persists a manual-review ops alert for an orphaned payment without a bookingId", async () => {
+      const refundId = uniqueFlutterwaveTransactionId().toString();
+      const payment = await databaseService.payment.create({
+        data: {
+          bookingId: null,
+          extensionId: null,
+          txRef: `orphan-refund-${randomUUID()}`,
+          amountExpected: 50000,
+          amountCharged: 50000,
+          currency: "NGN",
+          status: PaymentAttemptStatus.REFUND_PROCESSING,
+          refundProviderId: refundId,
+          refundRequestedAmount: 50000,
+        },
+      });
+
+      await expect(
+        refundFinalizationService.finalize({
+          paymentId: payment.id,
+          refundId,
+          status: PaymentAttemptStatus.REFUNDED,
+          amount: 50000,
+        }),
+      ).resolves.toBe(true);
+
+      const outboxEvent = await databaseService.notificationOutboxEvent.findUnique({
+        where: { dedupeKey: `refund-status:${refundId}:REFUND_REVIEW_REQUIRED` },
+      });
+      expect(outboxEvent).toMatchObject({
+        bookingId: payment.id,
+        status: "PENDING",
+      });
     });
   });
 });

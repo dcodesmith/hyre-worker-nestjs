@@ -457,7 +457,7 @@ describe("RefundFinalizationService", () => {
     expect(notificationOutboxService.create).toHaveBeenCalledWith(
       refundStatusChangedHandler,
       expect.objectContaining({
-        bookingId: "payment:payment-123",
+        bookingId: "payment-123",
         bookingReference: "Payment payment-123",
         status: "REFUND_REVIEW_REQUIRED",
         failureReason:
@@ -564,7 +564,7 @@ describe("RefundFinalizationService", () => {
     expect(notificationOutboxService.create).toHaveBeenCalledWith(
       refundStatusChangedHandler,
       expect.objectContaining({
-        bookingId: "payment:payment-123",
+        bookingId: "payment-123",
         bookingReference: "Payment payment-123",
         status: "REFUND_REVIEW_REQUIRED",
       }),
