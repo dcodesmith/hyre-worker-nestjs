@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { INestApplication } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { ModuleRef } from "@nestjs/core";
 import { Test, type TestingModule } from "@nestjs/testing";
 import { BookingType, FlightStatus, NotificationOutboxStatus, type Prisma } from "@prisma/client";
 import type { Queue } from "bullmq";
@@ -15,8 +16,10 @@ import { GuestBookingAccessService } from "../src/modules/booking/guest-booking-
 import { ChauffeurService } from "../src/modules/chauffeur/chauffeur.service";
 import { DatabaseService } from "../src/modules/database/database.service";
 import { EMAIL_TRANSPORT_TOKEN } from "../src/modules/email/email.const";
+import { EmailProviderResponseException } from "../src/modules/email/email.error";
 import { getFromAddress } from "../src/modules/email/email.helper";
 import type { EmailPayload, EmailTransport } from "../src/modules/email/email.interface";
+import { ResendEmailTransport } from "../src/modules/email/resend-email.transport";
 import { ChauffeurDecisionEmailService } from "../src/modules/intervention/chauffeur-decision-email.service";
 import { BookingCancellationHandler } from "../src/modules/notification/handlers/booking-cancellation.handler";
 import { BookingConfirmedHandler } from "../src/modules/notification/handlers/booking-confirmed.handler";
@@ -1155,5 +1158,51 @@ describe("Email rendering end-to-end (all 16 templates)", () => {
         "expires in 15 minutes",
       ],
     });
+  });
+
+  it("extracts Resend error name, statusCode, and message from real Resend SDK error responses", async () => {
+    const transport = await app.get(ModuleRef).create(ResendEmailTransport);
+    const originalFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith("https://api.resend.com/emails")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              statusCode: 422,
+              name: "validation_error",
+              message: "The from field is invalid",
+            }),
+            {
+              status: 422,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+        );
+      }
+      return originalFetch(input, init);
+    });
+
+    try {
+      let thrown: unknown;
+      try {
+        await transport.sendEmail({
+          to: "customer@example.com",
+          subject: "Booking confirmed",
+          html: "<p>Confirmed</p>",
+        });
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).toBeInstanceOf(EmailProviderResponseException);
+      expect((thrown as EmailProviderResponseException).getDetails()).toMatchObject({
+        providerErrorCode: "validation_error",
+        statusCode: 422,
+        errorMessage: "The from field is invalid",
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
