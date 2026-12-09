@@ -33,6 +33,11 @@ describe("deployment environment configuration", () => {
     expect(previewConfig).toContain("min_machines_running = 0");
     expect(developmentConfig).toContain("auto_stop_machines = 'stop'");
     expect(developmentConfig).toContain("min_machines_running = 0");
+    expect(productionConfig).toMatch(/^\s*auto_stop_machines\s*=\s*"off"/m);
+    expect(productionConfig).toMatch(/^\s*min_machines_running\s*=\s*1\b/m);
+    expect(productionConfig).not.toContain("PRE-LAUNCH COST SAVER");
+    expect(productionConfig).toContain("[[http_service.checks]]");
+    expect(productionConfig).toContain('path = "/health"');
     expect(productionConfig).toContain(
       'TRUSTED_ORIGINS = "https://tripdly.com,https://www.tripdly.com,https://api.tripdly.com"',
     );
