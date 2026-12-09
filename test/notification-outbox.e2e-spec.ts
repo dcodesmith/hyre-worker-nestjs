@@ -2,7 +2,7 @@ import { getQueueToken } from "@nestjs/bullmq";
 import type { INestApplication } from "@nestjs/common";
 import { Test, type TestingModule } from "@nestjs/testing";
 import { NotificationOutboxEventType, NotificationOutboxStatus, type Prisma } from "@prisma/client";
-import type { Queue } from "bullmq";
+import type { Job, Queue } from "bullmq";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module";
 import { NOTIFICATIONS_QUEUE } from "../src/config/constants";
@@ -11,13 +11,22 @@ import { BookingConfirmationService } from "../src/modules/booking/booking-confi
 import { BookingUpdateService } from "../src/modules/booking/booking-update.service";
 import { ExtensionConfirmationService } from "../src/modules/booking/extension-confirmation.service";
 import { DatabaseService } from "../src/modules/database/database.service";
+import { EmailService } from "../src/modules/email/email.service";
 import { BookingConfirmedHandler } from "../src/modules/notification/handlers/booking-confirmed.handler";
 import { BookingExtensionConfirmedHandler } from "../src/modules/notification/handlers/booking-extension-confirmed.handler";
 import { BookingStatusChangedHandler } from "../src/modules/notification/handlers/booking-status-changed.handler";
 import { BookingUpdatedHandler } from "../src/modules/notification/handlers/booking-updated.handler";
+import { ChauffeurAssignedHandler } from "../src/modules/notification/handlers/chauffeur-assigned.handler";
 import { ReferralRewardReleasedHandler } from "../src/modules/notification/handlers/referral-reward-released.handler";
 import { ReviewReceivedHandler } from "../src/modules/notification/handlers/review-received.handler";
+import type {
+  NotificationJobData,
+  NotificationResult,
+} from "../src/modules/notification/notification.interface";
+import { NotificationProcessor } from "../src/modules/notification/notification.processor";
 import { NotificationOutboxService } from "../src/modules/notification/notification-outbox.service";
+import { PushService } from "../src/modules/notification/push.service";
+import { WhatsAppService } from "../src/modules/notification/whatsapp.service";
 import { PaymentReconciliationService } from "../src/modules/payment/payment-reconciliation.service";
 import { ReferralProcessingService } from "../src/modules/referral/referral-processing.service";
 import { ReviewsWriteService } from "../src/modules/reviews/reviews-write.service";
@@ -38,6 +47,11 @@ describe("Notification outbox round-trip (e2e)", () => {
   let bookingConfirmedHandler: BookingConfirmedHandler;
   let bookingExtensionConfirmedHandler: BookingExtensionConfirmedHandler;
   let bookingUpdatedHandler: BookingUpdatedHandler;
+  let chauffeurAssignedHandler: ChauffeurAssignedHandler;
+  let notificationProcessor: NotificationProcessor;
+  let whatsAppService: WhatsAppService;
+  let emailService: EmailService;
+  let pushService: PushService;
   let referralRewardReleasedHandler: ReferralRewardReleasedHandler;
   let reviewReceivedHandler: ReviewReceivedHandler;
   let bookingConfirmationService: BookingConfirmationService;
@@ -195,6 +209,11 @@ describe("Notification outbox round-trip (e2e)", () => {
     bookingConfirmedHandler = app.get(BookingConfirmedHandler);
     bookingExtensionConfirmedHandler = app.get(BookingExtensionConfirmedHandler);
     bookingUpdatedHandler = app.get(BookingUpdatedHandler);
+    chauffeurAssignedHandler = app.get(ChauffeurAssignedHandler);
+    notificationProcessor = app.get(NotificationProcessor);
+    whatsAppService = app.get(WhatsAppService);
+    emailService = app.get(EmailService);
+    pushService = app.get(PushService);
     referralRewardReleasedHandler = app.get(ReferralRewardReleasedHandler);
     reviewReceivedHandler = app.get(ReviewReceivedHandler);
     bookingConfirmationService = app.get(BookingConfirmationService);
@@ -822,5 +841,101 @@ describe("Notification outbox round-trip (e2e)", () => {
     await expect(
       databaseService.notificationInbox.count({ where: { userId: referrer.id } }),
     ).resolves.toBe(0);
+  });
+
+  it("redacts booking totalAmount on chauffeur WhatsApp updates while keeping it for customers", async () => {
+    const customer = await factory.createUser({
+      email: uniqueEmail("chauffeur-wa-redact-customer"),
+      name: "Price Customer",
+      phoneNumber: "+2348099990001",
+    });
+    const fleetOwner = await factory.createFleetOwner({
+      email: uniqueEmail("chauffeur-wa-redact-owner"),
+    });
+    const chauffeur = await factory.createChauffeur({
+      email: uniqueEmail("chauffeur-wa-redact-driver"),
+      name: "Chauffeur Driver",
+      phoneNumber: "+2348099990002",
+      fleetOwnerId: fleetOwner.id,
+    });
+    const car = await factory.createCar(fleetOwner.id);
+    const createdBooking = await factory.createBooking(customer.id, car.id, {
+      status: "CONFIRMED",
+      paymentStatus: "PAID",
+      chauffeurId: chauffeur.id,
+      totalAmount: 350000,
+    });
+
+    const fullBooking = await databaseService.booking.findUniqueOrThrow({
+      where: { id: createdBooking.id },
+      include: {
+        user: true,
+        chauffeur: true,
+        car: { include: { owner: true } },
+        legs: true,
+        flight: true,
+      },
+    });
+
+    await outboxService.create(chauffeurAssignedHandler, {
+      booking: fullBooking,
+      chauffeurId: chauffeur.id,
+    });
+
+    const outboxRows = await databaseService.notificationOutboxEvent.findMany({
+      where: { bookingId: createdBooking.id },
+    });
+    const chauffeurEvent = outboxRows.find(
+      (row) => (row.payload as { subtype?: string }).subtype === "CHAUFFEUR_BOOKING_ASSIGNED",
+    );
+    const customerEvent = outboxRows.find(
+      (row) => (row.payload as { subtype?: string }).subtype === "CHAUFFEUR_ASSIGNED",
+    );
+    expect(chauffeurEvent).toBeDefined();
+    expect(customerEvent).toBeDefined();
+
+    const sendWhatsAppSpy = vi
+      .spyOn(whatsAppService, "sendMessage")
+      .mockResolvedValue({ sid: "SM_TEST" } as never);
+    const sendEmailSpy = vi
+      .spyOn(emailService, "sendEmail")
+      .mockResolvedValue({ data: { id: "email-test" }, error: null });
+    const sendPushSpy = vi
+      .spyOn(pushService, "sendPushNotifications")
+      .mockResolvedValue({ success: true, tickets: [] } as never);
+
+    try {
+      for (const row of [chauffeurEvent, customerEvent]) {
+        const jobData = (row?.payload as { notificationJobData: NotificationJobData })
+          .notificationJobData;
+        await notificationProcessor.process({
+          id: `test-job-${row?.id}`,
+          data: jobData,
+          progress: {},
+          updateProgress: vi.fn().mockResolvedValue(undefined),
+          attemptsMade: 0,
+          opts: { attempts: 1 },
+        } as unknown as Job<NotificationJobData, NotificationResult[], string>);
+      }
+
+      const chauffeurCall = sendWhatsAppSpy.mock.calls.find(
+        ([args]) => args.to === "+2348099990002",
+      )?.[0];
+      const customerCall = sendWhatsAppSpy.mock.calls.find(
+        ([args]) => args.to === "+2348099990001",
+      )?.[0];
+
+      expect(chauffeurCall).toBeDefined();
+      expect(chauffeurCall?.variables?.["9"]).toBe("N/A");
+      expect(JSON.stringify(chauffeurCall?.variables)).not.toContain("350,000");
+      expect(JSON.stringify(chauffeurCall?.variables)).not.toContain("350000");
+
+      expect(customerCall).toBeDefined();
+      expect(String(customerCall?.variables?.["9"])).toContain("350,000");
+    } finally {
+      sendWhatsAppSpy.mockRestore();
+      sendEmailSpy.mockRestore();
+      sendPushSpy.mockRestore();
+    }
   });
 });
