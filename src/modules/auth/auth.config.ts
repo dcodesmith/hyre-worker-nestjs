@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { APIError, betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
@@ -212,6 +213,22 @@ function extractReferralCode(body: unknown): string | undefined {
   return undefined;
 }
 
+function extractOtp(body: unknown): string | undefined {
+  if (body && typeof body === "object" && "otp" in body) {
+    const otp = (body as { otp: unknown }).otp;
+    return typeof otp === "string" ? otp : undefined;
+  }
+  return undefined;
+}
+
+function generateRandomOtpExcluding(excludedOtp: string): string {
+  let otp = String(randomInt(0, 1_000_000)).padStart(6, "0");
+  while (otp === excludedOtp) {
+    otp = String(randomInt(0, 1_000_000)).padStart(6, "0");
+  }
+  return otp;
+}
+
 async function capturePendingReferral({
   path,
   email,
@@ -298,7 +315,10 @@ export function createAuth(options: AuthConfigOptions) {
         }
       : null;
 
-  const isReviewerSignIn = (email: string, type: string): boolean => {
+  const requestRoles = new WeakMap<Request, RoleName>();
+  const reviewerOtpContexts = new WeakSet<object>();
+
+  const isReviewerSignIn = (email: string, type: string, request?: Request): boolean => {
     if (!normalizedReviewerAuth || type !== "sign-in") {
       return false;
     }
@@ -306,8 +326,8 @@ export function createAuth(options: AuthConfigOptions) {
     if (normalizedEmail !== normalizedReviewerAuth.email) {
       return false;
     }
-    const pendingRole = getPendingRole(normalizedEmail);
-    return pendingRole === undefined || pendingRole === USER;
+    const effectiveRole = request ? requestRoles.get(request) : getPendingRole(normalizedEmail);
+    return effectiveRole === undefined || effectiveRole === USER;
   };
 
   // Create before hook middleware for role validation
@@ -339,6 +359,23 @@ export function createAuth(options: AuthConfigOptions) {
             throw new APIError("FORBIDDEN", {
               message: `User does not have the "${role}" role`,
             });
+          }
+
+          if (
+            normalizedReviewerAuth &&
+            path === "/sign-in/email-otp" &&
+            role !== USER &&
+            normalizePendingRoleEmail(email) === normalizedReviewerAuth.email &&
+            extractOtp(ctx.body)?.trim() === normalizedReviewerAuth.otp
+          ) {
+            throw new APIError("BAD_REQUEST", {
+              code: "INVALID_OTP",
+              message: "Invalid OTP",
+            });
+          }
+
+          if (ctx.request) {
+            requestRoles.set(ctx.request, role);
           }
 
           // Store the validated role for the database hook to retrieve later.
@@ -474,17 +511,31 @@ export function createAuth(options: AuthConfigOptions) {
         otpLength: 6,
         ...(normalizedReviewerAuth
           ? {
-              generateOTP({ email, type }) {
-                return isReviewerSignIn(email, type) ? normalizedReviewerAuth.otp : undefined;
+              generateOTP({ email, type }, ctx) {
+                const normalizedEmail = normalizePendingRoleEmail(email);
+                if (normalizedEmail !== normalizedReviewerAuth.email) {
+                  return undefined;
+                }
+                if (isReviewerSignIn(email, type, ctx?.request)) {
+                  if (ctx) {
+                    reviewerOtpContexts.add(ctx);
+                  }
+                  return normalizedReviewerAuth.otp;
+                }
+                return generateRandomOtpExcluding(normalizedReviewerAuth.otp);
               },
             }
           : {}),
-        async sendVerificationOTP({ email, otp, type }) {
-          if (
-            normalizedReviewerAuth &&
-            isReviewerSignIn(email, type) &&
-            otp === normalizedReviewerAuth.otp
-          ) {
+        async sendVerificationOTP({ email, otp, type }, ctx) {
+          const shouldSuppressEmail = ctx
+            ? reviewerOtpContexts.has(ctx)
+            : Boolean(
+                normalizedReviewerAuth &&
+                  type === "sign-in" &&
+                  normalizePendingRoleEmail(email) === normalizedReviewerAuth.email &&
+                  otp === normalizedReviewerAuth.otp,
+              );
+          if (shouldSuppressEmail) {
             return;
           }
           await sendOTPEmail(email, otp);
