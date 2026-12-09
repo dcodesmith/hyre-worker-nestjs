@@ -103,7 +103,7 @@ describe("ReminderService", () => {
         expect.objectContaining({
           where: expect.objectContaining({
             booking: {
-              status: BookingStatus.CONFIRMED,
+              status: { in: [BookingStatus.CONFIRMED, BookingStatus.ACTIVE] },
               paymentStatus: PaymentStatus.PAID,
               deletedAt: null,
               chauffeur: { isNot: null },
@@ -200,6 +200,7 @@ describe("ReminderService", () => {
       const leg = {
         ...createBookingLeg({
           legDate: fixedNow,
+          legEndTime: reminderTargetTime,
         }),
         booking,
         extensions: [],
@@ -247,6 +248,7 @@ describe("ReminderService", () => {
       const leg = {
         ...createBookingLeg({
           legDate: fixedNow,
+          legEndTime: addHours(fixedNow, 2),
         }),
         booking,
         extensions: [],
