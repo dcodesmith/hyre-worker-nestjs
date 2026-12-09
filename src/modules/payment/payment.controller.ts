@@ -1,14 +1,18 @@
 import {
   Controller,
   Get,
+  Header,
   Headers,
   HttpCode,
   HttpStatus,
   Param,
   Post,
+  Query,
   UseGuards,
 } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { ZodBody } from "../../common/decorators/zod-validation.decorator";
+import type { EnvConfig } from "../../config/env.config";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 import { OptionalSessionGuard } from "../auth/guards/optional-session.guard";
 import { type AuthSession, SessionGuard } from "../auth/guards/session.guard";
@@ -38,12 +42,84 @@ import type { PaymentStatusResponse } from "./payment.interface";
 import { PaymentApiService } from "./payment-api.service";
 import { PaymentWebhookService } from "./payment-webhook.service";
 
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function renderPaymentCallbackPage(
+  status: unknown,
+  whatsappUrl: string | null,
+  websiteUrl: string | undefined,
+): string {
+  const normalizedStatus = typeof status === "string" ? status.trim().toLowerCase() : undefined;
+  let heading = "Payment update";
+  let message =
+    "We are checking your payment status and will send you an update on WhatsApp shortly.";
+
+  if (normalizedStatus === "successful" || normalizedStatus === "completed") {
+    heading = "Payment received";
+    message =
+      "Thank you. We are confirming your payment and will send your booking confirmation on WhatsApp shortly.";
+  } else if (normalizedStatus === "cancelled") {
+    heading = "Payment cancelled";
+    message = "Your payment was cancelled. Return to WhatsApp if you would like to try again.";
+  }
+
+  const actions = [
+    whatsappUrl ? `<p><a href="${escapeHtml(whatsappUrl)}">Return to WhatsApp</a></p>` : "",
+    websiteUrl ? `<p><a href="${escapeHtml(websiteUrl)}">Visit Tripdly</a></p>` : "",
+  ]
+    .filter(Boolean)
+    .join("\n    ");
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtml(heading)}</title>
+</head>
+<body>
+  <main>
+    <h1>${escapeHtml(heading)}</h1>
+    <p>${escapeHtml(message)}</p>
+    ${actions}
+  </main>
+</body>
+</html>`;
+}
+
 @Controller("api/payments")
 export class PaymentController {
   constructor(
     private readonly paymentApiService: PaymentApiService,
     private readonly paymentWebhookService: PaymentWebhookService,
+    private readonly configService: ConfigService<EnvConfig>,
   ) {}
+
+  /**
+   * Browser redirect landing page for Flutterwave checkouts initiated without
+   * a web callback URL (e.g. WhatsApp booking agent). Final booking confirmation
+   * happens asynchronously via the verified Flutterwave webhook.
+   */
+  @Get("callback")
+  @Header("Content-Type", "text/html; charset=utf-8")
+  @Header("Cache-Control", "private, no-store")
+  @Header("Referrer-Policy", "no-referrer")
+  handlePaymentCallback(@Query("status") status?: unknown): string {
+    const whatsappDigits = this.configService
+      .get("TWILIO_WHATSAPP_NUMBER", { infer: true })
+      ?.replaceAll(/\D/g, "");
+    const whatsappUrl = whatsappDigits ? `https://wa.me/${whatsappDigits}` : null;
+    const websiteUrl = this.configService.get("WEBSITE_URL", { infer: true });
+
+    return renderPaymentCallbackPage(status, whatsappUrl, websiteUrl);
+  }
 
   /**
    * Initialize a payment for a booking or extension.

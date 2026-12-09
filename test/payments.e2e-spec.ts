@@ -1210,4 +1210,43 @@ describe("Payments E2E Tests", () => {
       ).resolves.toBe(1);
     });
   });
+
+  describe("GET /api/payments/callback", () => {
+    it("renders a confirmation HTML page for completed WhatsApp payment redirects", async () => {
+      const response = await request(app.getHttpServer()).get("/api/payments/callback").query({
+        status: "successful",
+        tx_ref: "flw-tx-123<script>alert(1)</script>",
+        transaction_id: "987654",
+      });
+
+      expect(response.status).toBe(HttpStatus.OK);
+      expect(response.headers["content-type"]).toContain("text/html");
+      expect(response.headers["cache-control"]).toContain("no-store");
+      expect(response.text).toContain("Payment received");
+      expect(response.text).toContain("WhatsApp");
+      expect(response.text).not.toContain("<script>");
+    });
+
+    it("renders a cancelled HTML page when customer cancels checkout", async () => {
+      const response = await request(app.getHttpServer())
+        .get("/api/payments/callback")
+        .query({ status: "cancelled", tx_ref: "flw-tx-456" });
+
+      expect(response.status).toBe(HttpStatus.OK);
+      expect(response.headers["content-type"]).toContain("text/html");
+      expect(response.text).toContain("Payment cancelled");
+      expect(response.text).toContain("WhatsApp");
+    });
+
+    it("falls back safely when status query parameter is repeated", async () => {
+      const response = await request(app.getHttpServer()).get(
+        "/api/payments/callback?status=successful&status=cancelled",
+      );
+
+      expect(response.status).toBe(HttpStatus.OK);
+      expect(response.headers["content-type"]).toContain("text/html");
+      expect(response.text).toContain("Payment update");
+      expect(response.text).toContain("WhatsApp");
+    });
+  });
 });
