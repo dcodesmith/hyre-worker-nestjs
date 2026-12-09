@@ -1,6 +1,8 @@
 import { UTCDate } from "@date-fns/utc";
 import type { BookingType } from "@prisma/client";
 import { eachDayOfInterval } from "date-fns";
+import { formatInTimeZone } from "date-fns-tz";
+import { TIMEZONE } from "../../config/constants";
 
 /**
  * Calculate the number of legs for a booking based on booking type and date range.
@@ -43,15 +45,26 @@ export function calculateLegCount(
 }
 
 /**
- * Calculate leg count for DAY bookings.
- * Uses eachDayOfInterval with UTC dates for consistent results.
+ * Calculate leg dates for DAY bookings in the configured operations timezone (Africa/Lagos).
+ * Returns UTC-midnight calendar Dates matching the `@db.Date` column representation.
  */
 export function getDayLegDates(startDate: Date, endDate: Date): Date[] {
   const effectiveEndDate = getEffectiveEndDate(endDate, startDate);
+  const startDay = new UTCDate(
+    `${formatInTimeZone(startDate, TIMEZONE, "yyyy-MM-dd")}T00:00:00.000Z`,
+  );
+  const endDay = new UTCDate(
+    `${formatInTimeZone(effectiveEndDate, TIMEZONE, "yyyy-MM-dd")}T00:00:00.000Z`,
+  );
+
+  if (endDay < startDay) {
+    return [new Date(startDay.getTime())];
+  }
+
   return eachDayOfInterval({
-    start: new UTCDate(startDate),
-    end: new UTCDate(effectiveEndDate),
-  });
+    start: startDay,
+    end: endDay,
+  }).map((day) => new Date(day.getTime()));
 }
 
 export function calculateDayLegCount(startDate: Date, endDate: Date): number {
@@ -86,7 +99,7 @@ export function calculateFullDayLegCount(
 /**
  * Get effective end date for leg calculation.
  *
- * If endDate is exactly UTC midnight (00:00:00.000Z), subtract 1ms
+ * If endDate is exactly midnight in Africa/Lagos (00:00:00.000 WAT), subtract 1ms
  * to avoid off-by-one errors in day boundary calculations.
  * However, never return a date earlier than startDate.
  *
@@ -95,11 +108,7 @@ export function calculateFullDayLegCount(
  * @returns Adjusted end date (never earlier than startDate)
  */
 export function getEffectiveEndDate(endDate: Date, startDate: Date): Date {
-  const isMidnight =
-    endDate.getUTCHours() === 0 &&
-    endDate.getUTCMinutes() === 0 &&
-    endDate.getUTCSeconds() === 0 &&
-    endDate.getUTCMilliseconds() === 0;
+  const isMidnight = formatInTimeZone(endDate, TIMEZONE, "HH:mm:ss.SSS") === "00:00:00.000";
 
   if (isMidnight) {
     const adjusted = new Date(endDate.getTime() - 1);
