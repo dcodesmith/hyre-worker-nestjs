@@ -6,6 +6,7 @@ import { Test, type TestingModule } from "@nestjs/testing";
 import {
   BookingStatus,
   BookingType,
+  ChauffeurApprovalStatus,
   FlightStatus,
   NotificationOutboxStatus,
   PaymentStatus,
@@ -20,6 +21,7 @@ import { NOTIFICATIONS_QUEUE } from "../src/config/constants";
 import { AuthEmailService } from "../src/modules/auth/auth-email.service";
 import { BookingCancellationService } from "../src/modules/booking/booking-cancellation.service";
 import { BookingPersistenceService } from "../src/modules/booking/booking-persistence.service";
+import { BookingUpdateService } from "../src/modules/booking/booking-update.service";
 import { DatabaseService } from "../src/modules/database/database.service";
 import { EmailService } from "../src/modules/email/email.service";
 import { FlightAwareService } from "../src/modules/flightaware/flightaware.service";
@@ -468,6 +470,9 @@ describe("FlightAware E2E Tests", () => {
   });
 
   it("real FlightAwareService selects the matching scheduled day and caches airport lookups in Redis", async () => {
+    const day0 = new Date(Date.now() + 9 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const day1 = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const day2 = new Date(Date.now() + 11 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const httpGet = vi.fn(async (url: string) => {
       if (url.startsWith("/schedules/")) {
         return {
@@ -480,8 +485,8 @@ describe("FlightAware E2E Tests", () => {
                 origin_iata: "LHR",
                 destination: "DNMM",
                 destination_iata: "LOS",
-                scheduled_out: "2030-07-19T08:00:00Z",
-                scheduled_in: "2030-07-19T14:00:00Z",
+                scheduled_out: `${day0}T08:00:00Z`,
+                scheduled_in: `${day0}T14:00:00Z`,
               },
               {
                 ident: "BAW74",
@@ -490,8 +495,8 @@ describe("FlightAware E2E Tests", () => {
                 origin_iata: "LHR",
                 destination: "KJFK",
                 destination_iata: "JFK",
-                scheduled_out: "2030-07-20T09:00:00Z",
-                scheduled_in: "2030-07-20T15:00:00Z",
+                scheduled_out: `${day1}T09:00:00Z`,
+                scheduled_in: `${day1}T15:00:00Z`,
               },
               {
                 ident: "BAW74",
@@ -500,8 +505,8 @@ describe("FlightAware E2E Tests", () => {
                 origin_iata: "LHR",
                 destination: "DNMM",
                 destination_iata: "LOS",
-                scheduled_out: "2030-07-20T08:00:00Z",
-                scheduled_in: "2030-07-20T14:00:00Z",
+                scheduled_out: `${day1}T08:00:00Z`,
+                scheduled_in: `${day1}T14:00:00Z`,
               },
               {
                 ident: "BAW74",
@@ -510,8 +515,8 @@ describe("FlightAware E2E Tests", () => {
                 origin_iata: "LHR",
                 destination: "DNMM",
                 destination_iata: "LOS",
-                scheduled_out: "2030-07-21T08:00:00Z",
-                scheduled_in: "2030-07-21T14:00:00Z",
+                scheduled_out: `${day2}T08:00:00Z`,
+                scheduled_in: `${day2}T14:00:00Z`,
               },
             ],
           },
@@ -538,20 +543,20 @@ describe("FlightAware E2E Tests", () => {
       logger,
     );
 
-    const july20 = await realService.searchAirportPickupFlight("BA 074", "2030-07-20", {
+    const firstDay = await realService.searchAirportPickupFlight("BA 074", day1, {
       skipCache: true,
     });
-    expect(july20.flight.scheduledArrival).toBe("2030-07-20T14:00:00Z");
-    expect(july20.flight.destination).toBe("DNMM");
-    expect(july20.flight.originTimezone).toBe("Europe/London");
+    expect(firstDay.flight.scheduledArrival).toBe(`${day1}T14:00:00Z`);
+    expect(firstDay.flight.destination).toBe("DNMM");
+    expect(firstDay.flight.originTimezone).toBe("Europe/London");
 
     // Second scheduled search on another date reuses Redis-cached airport metadata (0 /airports calls).
     httpGet.mockClear();
-    const july21 = await realService.searchAirportPickupFlight("BA74", "2030-07-21", {
+    const secondDay = await realService.searchAirportPickupFlight("BA74", day2, {
       skipCache: true,
     });
-    expect(july21.flight.scheduledArrival).toBe("2030-07-21T14:00:00Z");
-    expect(july21.flight.originTimezone).toBe("Europe/London");
+    expect(secondDay.flight.scheduledArrival).toBe(`${day2}T14:00:00Z`);
+    expect(secondDay.flight.originTimezone).toBe("Europe/London");
     expect(httpGet.mock.calls.filter(([url]) => String(url).startsWith("/airports/"))).toHaveLength(
       0,
     );
@@ -606,7 +611,7 @@ describe("FlightAware E2E Tests", () => {
         flightNumber: "BA74",
         departureTime: departure,
         arrivalTime: delayedEta,
-        scheduledArrival,
+        scheduledArrival: new Date("2031-05-10T14:15:00.000Z"),
         estimatedArrival: delayedEta,
         delayMinutes: 50,
         aircraftType: "B77W",
@@ -622,8 +627,34 @@ describe("FlightAware E2E Tests", () => {
       },
     );
 
+    // A later booking with an older cached ETA must NOT overwrite the already-live flight ETA.
+    const thirdId = await bookingPersistenceService.createFlightRecordIfNeeded(
+      databaseService,
+      baseInput,
+      {
+        flightId: "BAW74-live-20310510",
+        flightNumber: "BA74",
+        departureTime: departure,
+        arrivalTime: new Date("2031-05-10T14:10:00.000Z"),
+        scheduledArrival: new Date("2031-05-10T14:10:00.000Z"),
+        estimatedArrival: new Date("2031-05-10T14:10:00.000Z"),
+        delayMinutes: 10,
+        aircraftType: "B789",
+        originCode: "EGLL",
+        originCodeIATA: "LHR",
+        originTimezone: "Europe/London",
+        originName: "London Heathrow",
+        destinationCode: "DNMM",
+        destinationIATA: "LOS",
+        destinationName: "Murtala Muhammed International Airport",
+        destinationCity: "Lagos",
+        isLive: true,
+      },
+    );
+
     expect(firstId).toBeTruthy();
     expect(secondId).toBe(firstId);
+    expect(thirdId).toBe(firstId);
     if (!firstId) {
       throw new Error("Expected flight record ID");
     }
@@ -748,20 +779,21 @@ describe("FlightAware E2E Tests", () => {
     expect(conflictOutboxRows.length).toBeGreaterThan(0);
     expect(conflictOutboxRows.every((row) => row.bookingId === conflictedBooking.id)).toBe(true);
 
-    // Dispatch and run NotificationProcessor to verify AIRPORT_SCHEDULE_CONFLICT renders real HTML.
-    await dispatchOutboxEvents(conflictOutboxRows.map((row) => row.id));
-    const ownerConflictRow = conflictOutboxRows.find((row) =>
-      row.dedupeKey.endsWith(":fleetOwner"),
-    );
-    expect(ownerConflictRow).toBeDefined();
-    const job = await notificationsQueue.getJob(`notification-outbox-${ownerConflictRow?.id}`);
-    expect(job).toBeDefined();
-
+    // Pause the queue and install spies before dispatching so the live worker cannot race manual processing.
     const sendEmailSpy = vi
       .spyOn(emailService, "sendEmail")
       .mockResolvedValue({ data: { id: "conflict-email-ok" }, error: null, headers: {} });
     const sendWhatsAppSpy = vi.spyOn(whatsAppService, "sendMessage").mockResolvedValue(undefined);
+    await notificationsQueue.pause();
     try {
+      await dispatchOutboxEvents(conflictOutboxRows.map((row) => row.id));
+      const ownerConflictRow = conflictOutboxRows.find((row) =>
+        row.dedupeKey.endsWith(":fleetOwner"),
+      );
+      expect(ownerConflictRow).toBeDefined();
+      const job = await notificationsQueue.getJob(`notification-outbox-${ownerConflictRow?.id}`);
+      expect(job).toBeDefined();
+
       await notificationProcessor.process(job as Job);
       expect(sendEmailSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -775,9 +807,36 @@ describe("FlightAware E2E Tests", () => {
         }),
       );
     } finally {
+      await notificationsQueue.resume();
       sendEmailSpy.mockRestore();
       sendWhatsAppSpy.mockRestore();
     }
+
+    // Reassigning conflictedBooking to an available chauffeur reconciles its window and clears conflict.
+    const backupChauffeur = await factory.createChauffeur({
+      phoneNumber: "+2348022222229",
+      fleetOwnerId: owner.id,
+    });
+    await databaseService.user.update({
+      where: { id: backupChauffeur.id },
+      data: { chauffeurApprovalStatus: ChauffeurApprovalStatus.APPROVED },
+    });
+    const bookingUpdateService = app.get(BookingUpdateService);
+    await bookingUpdateService.assignChauffeur(conflictedBooking.id, owner.id, backupChauffeur.id);
+
+    const reconciled = await databaseService.booking.findUniqueOrThrow({
+      where: { id: conflictedBooking.id },
+    });
+    expect(reconciled.chauffeurId).toBe(backupChauffeur.id);
+    expect(reconciled.airportScheduleConflictAt).toBeNull();
+    expect(reconciled.startDate.toISOString()).toBe("2031-06-15T11:40:00.000Z");
+
+    // Stale activation job carrying the old 10:40Z pickup time must not activate early.
+    const staleActivation = await statusChangeService.activateAirportBooking(
+      conflictedBooking.id,
+      "2031-06-15T10:40:00.000Z",
+    );
+    expect(staleActivation).toContain("Skipped airport activation");
   }, 60_000);
 
   it("blocks airport booking auto-activation when a change webhook marks the flight cancelled", async () => {

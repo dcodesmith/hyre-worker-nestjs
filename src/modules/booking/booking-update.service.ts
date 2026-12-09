@@ -10,6 +10,7 @@ import {
 import { PinoLogger } from "nestjs-pino";
 import { buildBookingConflictQueryInterval } from "../../shared/availability-buffer.helper";
 import { BOOKING_CONFIRMED_EVENT } from "../../shared/events/airport-activation.events";
+import { calculatePickupActivationTime } from "../../shared/flight-notification.helper";
 import { DatabaseService, lockCarRow, lockUserRow } from "../database/database.service";
 import { MapsService } from "../maps/maps.service";
 import { BookingUpdatedHandler } from "../notification/handlers/booking-updated.handler";
@@ -214,10 +215,15 @@ export class BookingUpdateService {
           await tx.$executeRaw`SELECT 1 FROM "Flight" WHERE "id" = ${booking.flightId} FOR UPDATE`;
         }
 
-        const updatedBooking = await tx.booking.findUniqueOrThrow({
+        const loadedBooking = await tx.booking.findUniqueOrThrow({
           where: { id: booking.id },
           include: this.bookingDetailsInclude,
         });
+        const updatedBooking = await this.reconcileAirportConflictAfterAssignment(
+          tx,
+          loadedBooking,
+          chauffeur.id,
+        );
         if (booking.chauffeurId !== chauffeur.id) {
           await this.notificationOutboxService.create(
             this.chauffeurAssignedHandler,
@@ -816,5 +822,89 @@ export class BookingUpdateService {
       ...sanitizeBookingResponse(booking, { redactCustomerContacts: false }),
       ...this.bookingModificationPolicyService.getEligibility(booking, true, now),
     };
+  }
+
+  private async reconcileAirportConflictAfterAssignment<
+    T extends {
+      id: string;
+      type: BookingType;
+      carId: string;
+      airportScheduleConflictAt: Date | null;
+      flight: {
+        actualArrival: Date | null;
+        estimatedArrival: Date | null;
+        scheduledArrival: Date;
+      } | null;
+      legs: Array<{ id: string; legStartTime: Date; legEndTime: Date }>;
+    },
+  >(tx: Prisma.TransactionClient, booking: T, chauffeurId: string): Promise<T> {
+    if (
+      booking.type !== BookingType.AIRPORT_PICKUP ||
+      !booking.airportScheduleConflictAt ||
+      !booking.flight ||
+      booking.legs.length !== 1
+    ) {
+      return booking;
+    }
+
+    await lockCarRow(tx, booking.carId);
+    const [leg] = booking.legs;
+    const expectedArrival =
+      booking.flight.actualArrival ??
+      booking.flight.estimatedArrival ??
+      booking.flight.scheduledArrival;
+    const reconciledStart = calculatePickupActivationTime(expectedArrival);
+    const durationMs = leg.legEndTime.getTime() - leg.legStartTime.getTime();
+    if (!reconciledStart || durationMs <= 0) {
+      return booking;
+    }
+
+    const reconciledEnd = new Date(reconciledStart.getTime() + durationMs);
+    const turnaroundEnd = new Date(reconciledEnd.getTime() + 2 * 60 * 60 * 1000);
+    const bufferedStart = new Date(reconciledStart.getTime() - 2 * 60 * 60 * 1000);
+    const conflict = await tx.booking.findFirst({
+      where: {
+        id: { not: booking.id },
+        OR: [{ carId: booking.carId }, { chauffeurId }],
+        deletedAt: null,
+        status: {
+          in: [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.ACTIVE],
+        },
+        startDate: { lt: turnaroundEnd },
+        endDate: { gt: bufferedStart },
+      },
+      select: { id: true },
+    });
+    if (conflict) {
+      return booking;
+    }
+
+    const legDate = new Date(
+      Date.UTC(
+        reconciledStart.getUTCFullYear(),
+        reconciledStart.getUTCMonth(),
+        reconciledStart.getUTCDate(),
+      ),
+    );
+    await tx.booking.update({
+      where: { id: booking.id },
+      data: {
+        startDate: reconciledStart,
+        endDate: reconciledEnd,
+        airportScheduleConflictAt: null,
+      },
+    });
+    await tx.bookingLeg.update({
+      where: { id: leg.id },
+      data: {
+        legDate,
+        legStartTime: reconciledStart,
+        legEndTime: reconciledEnd,
+      },
+    });
+    return (await tx.booking.findUniqueOrThrow({
+      where: { id: booking.id },
+      include: this.bookingDetailsInclude,
+    })) as unknown as T;
   }
 }

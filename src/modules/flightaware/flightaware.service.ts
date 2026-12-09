@@ -466,12 +466,14 @@ export class FlightAwareService {
       }
     }
 
+    const upcomingLagosFlight = matchingFlights.find((flight) =>
+      this.isLagosDestination(flight.destination.code_iata, flight.destination.code),
+    );
+    const hasLandedLagosFlight =
+      landedFlight !== null &&
+      this.isLagosDestination(landedFlight.destination.code_iata, landedFlight.destination.code);
     const matchingFlight =
-      matchingFlights.find((flight) =>
-        this.isLagosDestination(flight.destination.code_iata, flight.destination.code),
-      ) ??
-      matchingFlights[0] ??
-      null;
+      upcomingLagosFlight ?? (hasLandedLagosFlight ? null : (matchingFlights[0] ?? null));
 
     return { matchingFlight, landedFlight, nextFlightDate };
   }
@@ -730,12 +732,12 @@ export class FlightAwareService {
 
   private toLocaleDateString(date: Date): string {
     const formatter = new Intl.DateTimeFormat("en-CA", {
-      timeZone: this.timezone,
+      timeZone: "Africa/Lagos",
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
     });
-    return formatter.format(date); // Returns "YYYY-MM-DD"
+    return formatter.format(date); // Returns "YYYY-MM-DD" in Africa/Lagos
   }
 
   private formatLocaleTime(timeUTC: string): string {

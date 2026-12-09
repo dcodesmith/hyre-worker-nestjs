@@ -1,5 +1,5 @@
 import { Test, type TestingModule } from "@nestjs/testing";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import type { ValidatedFlight } from "./flightaware.interface";
 import {
@@ -53,6 +53,10 @@ describe("FlightAwareCacheService", () => {
     service = module.get(FlightAwareCacheService);
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("returns undefined on a cache miss", async () => {
     redis.get.mockResolvedValue(null);
 
@@ -74,6 +78,8 @@ describe("FlightAwareCacheService", () => {
     ["scheduled flights", { ...liveFlight, isLive: false }, 86_400],
     ["not-found results", null, 300],
   ])("stores %s with the correct TTL", async (_name, data, ttlSeconds) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-10T00:00:00Z"));
     await service.set("DL54", "2026-07-20", data);
 
     expect(redis.setex).toHaveBeenCalledWith(
@@ -81,6 +87,23 @@ describe("FlightAwareCacheService", () => {
       ttlSeconds,
       JSON.stringify({ data }),
     );
+  });
+
+  it("caps scheduled flight TTL at the live-lookup cutoff and skips writing inside it", async () => {
+    vi.useFakeTimers();
+    // 2026-07-20 pickupDayEndUtc = 2026-07-20T23:00:00Z -> live cutoff = 2026-07-18T23:00:00Z
+    vi.setSystemTime(new Date("2026-07-18T22:00:00Z"));
+    await service.set("DL54", "2026-07-20", { ...liveFlight, isLive: false });
+    expect(redis.setex).toHaveBeenCalledWith(
+      "flightaware:search:v1:DL54:2026-07-20",
+      3600,
+      expect.any(String),
+    );
+
+    redis.setex.mockClear();
+    vi.setSystemTime(new Date("2026-07-18T23:00:00Z"));
+    await service.set("DL54", "2026-07-20", { ...liveFlight, isLive: false });
+    expect(redis.setex).not.toHaveBeenCalled();
   });
 
   it("fails open when Redis reads or writes fail", async () => {

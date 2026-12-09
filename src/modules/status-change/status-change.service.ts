@@ -160,6 +160,11 @@ export class StatusChangeService {
         normalizedBookingId,
         completionTokenExpiresAt,
       );
+      const expectedActivationDate = activationAt ? new Date(activationAt) : null;
+      const maxAllowedStartDate =
+        expectedActivationDate && !Number.isNaN(expectedActivationDate.getTime())
+          ? new Date(expectedActivationDate.getTime() + 60_000)
+          : undefined;
       const updatedCount = await this.databaseService.booking.updateMany({
         where: {
           id: normalizedBookingId,
@@ -169,6 +174,7 @@ export class StatusChangeService {
           deletedAt: null,
           airportScheduleConflictAt: null,
           chauffeurId: { not: null },
+          ...(maxAllowedStartDate ? { startDate: { lte: maxAllowedStartDate } } : {}),
           OR: [
             { flightId: null },
             { flight: { status: { notIn: [FlightStatus.CANCELLED, FlightStatus.DIVERTED] } } },

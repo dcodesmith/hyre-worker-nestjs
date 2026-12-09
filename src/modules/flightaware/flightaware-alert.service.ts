@@ -192,10 +192,7 @@ export class FlightAwareAlertService {
       "Getting or creating flight alert",
     );
 
-    const lockId = Array.from(flightId).reduce(
-      (acc, char) => (acc * 31 + (char.codePointAt(0) ?? 0)) % 2147483647,
-      0,
-    );
+    const lockId = this.getAdvisoryLockId(flightId);
 
     const claim = await this.databaseService.$transaction<FlightAlertClaim>(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockId})`;
@@ -244,20 +241,47 @@ export class FlightAwareAlertService {
     let createdAlertId: string | null = null;
     try {
       createdAlertId = await this.createFlightAlert({ ...params, flightId });
-      const persisted = await this.databaseService.flight.updateMany({
-        where: {
-          id: flightId,
-          alertEnabled: false,
-          alertProvisioningAt: claim.claimedAt,
-        },
-        data: {
-          alertId: createdAlertId,
-          alertEnabled: true,
-          alertCreatedAt: new Date(),
-          alertDisabledAt: null,
-          alertProvisioningAt: null,
-        },
+      const activePaidBookingWhere = {
+        deletedAt: null,
+        type: BookingType.AIRPORT_PICKUP,
+        paymentStatus: PaymentStatus.PAID,
+        status: { in: [BookingStatus.CONFIRMED, BookingStatus.ACTIVE] },
+      };
+      const persisted = await this.databaseService.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockId})`;
+        if (tx.booking?.count) {
+          const activeCount = await tx.booking.count({
+            where: { flightId, ...activePaidBookingWhere },
+          });
+          if (activeCount === 0) {
+            return { count: 0, noActiveBookings: true as const };
+          }
+        }
+        const updated = await tx.flight.updateMany({
+          where: {
+            id: flightId,
+            alertEnabled: false,
+            alertProvisioningAt: claim.claimedAt,
+          },
+          data: {
+            alertId: createdAlertId,
+            alertEnabled: true,
+            alertCreatedAt: new Date(),
+            alertDisabledAt: null,
+            alertProvisioningAt: null,
+          },
+        });
+        return { count: updated.count, noActiveBookings: false as const };
       });
+      if (persisted.noActiveBookings) {
+        this.logger.info(
+          { flightId, alertId: createdAlertId },
+          "No active paid bookings remain after FlightAware alert creation; disabling alert",
+        );
+        await this.disableFlightAlert(createdAlertId);
+        await this.releaseFlightAlertClaim(flightId, claim.claimedAt);
+        return createdAlertId;
+      }
       if (persisted.count !== 1) {
         throw new Error(`Flight alert provisioning claim was lost for ${flightId}`);
       }
@@ -301,38 +325,55 @@ export class FlightAwareAlertService {
     }
   }
 
+  private getAdvisoryLockId(flightId: string): number {
+    return Array.from(flightId).reduce(
+      (acc, char) => (acc * 31 + (char.codePointAt(0) ?? 0)) % 2147483647,
+      0,
+    );
+  }
+
   async disableFlightAlertIfUnused(flightId: string): Promise<void> {
     try {
-      const flight = await this.databaseService.flight.findUnique({
-        where: { id: flightId },
-        select: {
-          id: true,
-          alertId: true,
-          alertEnabled: true,
-          _count: {
-            select: {
-              bookings: {
-                where: {
-                  deletedAt: null,
-                  type: BookingType.AIRPORT_PICKUP,
-                  paymentStatus: PaymentStatus.PAID,
-                  status: { in: [BookingStatus.CONFIRMED, BookingStatus.ACTIVE] },
+      const lockId = this.getAdvisoryLockId(flightId);
+      const alertIdToDisable = await this.databaseService.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockId})`;
+        const flight = await tx.flight.findUnique({
+          where: { id: flightId },
+          select: {
+            id: true,
+            alertId: true,
+            alertEnabled: true,
+            _count: {
+              select: {
+                bookings: {
+                  where: {
+                    deletedAt: null,
+                    type: BookingType.AIRPORT_PICKUP,
+                    paymentStatus: PaymentStatus.PAID,
+                    status: { in: [BookingStatus.CONFIRMED, BookingStatus.ACTIVE] },
+                  },
                 },
               },
             },
           },
-        },
+        });
+
+        if (!flight?.alertEnabled || !flight.alertId || flight._count.bookings > 0) {
+          return null;
+        }
+
+        const updated = await tx.flight.updateMany({
+          where: { id: flight.id, alertId: flight.alertId, alertEnabled: true },
+          data: { alertEnabled: false, alertDisabledAt: new Date() },
+        });
+        return updated.count === 1 ? flight.alertId : null;
       });
 
-      if (!flight?.alertEnabled || !flight.alertId || flight._count.bookings > 0) {
+      if (!alertIdToDisable) {
         return;
       }
 
-      await this.disableFlightAlert(flight.alertId);
-      await this.databaseService.flight.updateMany({
-        where: { id: flight.id, alertId: flight.alertId, alertEnabled: true },
-        data: { alertEnabled: false, alertDisabledAt: new Date() },
-      });
+      await this.disableFlightAlert(alertIdToDisable);
     } catch (error) {
       this.logger.warn(
         { flightId, error: error instanceof Error ? error.message : String(error) },

@@ -1,6 +1,7 @@
 import { Inject, Injectable, OnModuleDestroy } from "@nestjs/common";
 import type Redis from "ioredis";
 import { PinoLogger } from "nestjs-pino";
+import { parseIsoDateOnlyToUtc } from "./flightaware.const";
 import type { ValidatedFlight } from "./flightaware.interface";
 
 export const FLIGHTAWARE_REDIS_CLIENT = Symbol("FLIGHTAWARE_REDIS_CLIENT");
@@ -65,15 +66,16 @@ export class FlightAwareCacheService implements OnModuleDestroy {
     } else if (data.isLive) {
       ttlSeconds = LIVE_FLIGHT_TTL_SECONDS;
     } else {
-      const targetMs = Date.parse(data.scheduledDeparture || data.scheduledArrival);
-      if (!Number.isNaN(targetMs)) {
-        const secondsUntilLiveWindow = Math.floor(
-          (targetMs - LIVE_WINDOW_LEAD_MS - Date.now()) / 1000,
-        );
-        ttlSeconds = Math.max(
-          LIVE_FLIGHT_TTL_SECONDS,
-          Math.min(SCHEDULED_FLIGHT_TTL_SECONDS, secondsUntilLiveWindow),
-        );
+      const pickupDayUtc = parseIsoDateOnlyToUtc(pickupDate);
+      const liveCutoffMs = pickupDayUtc
+        ? pickupDayUtc.getTime() + 23 * 60 * 60 * 1000 - LIVE_WINDOW_LEAD_MS
+        : Date.parse(data.scheduledDeparture || data.scheduledArrival) - LIVE_WINDOW_LEAD_MS;
+      if (!Number.isNaN(liveCutoffMs)) {
+        const secondsUntilLiveWindow = Math.floor((liveCutoffMs - Date.now()) / 1000);
+        if (secondsUntilLiveWindow <= 0) {
+          return;
+        }
+        ttlSeconds = Math.min(SCHEDULED_FLIGHT_TTL_SECONDS, secondsUntilLiveWindow);
       }
     }
 

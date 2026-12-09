@@ -641,6 +641,7 @@ export class FlightAwareWebhookService {
           chauffeurId: true,
           status: true,
           deletedAt: true,
+          airportScheduleConflictAt: true,
           legs: {
             select: {
               id: true,
@@ -663,7 +664,11 @@ export class FlightAwareWebhookService {
       if (!leg) continue;
 
       const durationMs = leg.legEndTime.getTime() - leg.legStartTime.getTime();
-      if (durationMs <= 0 || leg.legStartTime.getTime() === startDate.getTime()) {
+      if (
+        durationMs <= 0 ||
+        (leg.legStartTime.getTime() === startDate.getTime() &&
+          !freshBooking.airportScheduleConflictAt)
+      ) {
         continue;
       }
 

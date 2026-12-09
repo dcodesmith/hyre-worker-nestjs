@@ -136,29 +136,7 @@ export class BookingPersistenceService {
       : null;
 
     if (existing) {
-      const upgradeData: Prisma.FlightUpdateManyMutationInput = {
-        ...(flightData.isLive && !existing.isLive
-          ? { flightAwareFlightId: flightData.flightId, isLive: true }
-          : {}),
-        ...(flightData.estimatedArrival ? { estimatedArrival: flightData.estimatedArrival } : {}),
-        ...(flightData.actualArrival ? { actualArrival: flightData.actualArrival } : {}),
-        ...(flightData.delayMinutes !== undefined ? { delayMinutes: flightData.delayMinutes } : {}),
-        ...(flightData.aircraftType ? { aircraftType: flightData.aircraftType } : {}),
-      };
-      if (Object.keys(upgradeData).length > 0) {
-        await tx.flight.updateMany({
-          where: { id: existing.id },
-          data: upgradeData,
-        });
-      }
-      await tx.flight.updateMany({
-        where: { id: existing.id, scheduledDeparture: null },
-        data: {
-          flightDate: flightDateOnly,
-          scheduledDeparture: flightData.departureTime,
-          originTimezone: flightData.originTimezone,
-        },
-      });
+      await this.enrichExistingFlightRecord(tx, existing, flightData, flightDateOnly);
       return existing.id;
     }
 
@@ -393,5 +371,64 @@ export class BookingPersistenceService {
       data: { ipAddress: null, userAgent: null, country: null },
     });
     return result.count;
+  }
+
+  private async enrichExistingFlightRecord(
+    tx: FlightRecordWriter,
+    existing: { id: string; isLive: boolean },
+    flightData: FlightDataForBooking,
+    flightDateOnly: Date,
+  ): Promise<void> {
+    if (flightData.isLive && !existing.isLive) {
+      await tx.flight.updateMany({
+        where: { id: existing.id, isLive: false },
+        data: {
+          flightAwareFlightId: flightData.flightId,
+          isLive: true,
+          ...(flightData.estimatedArrival ? { estimatedArrival: flightData.estimatedArrival } : {}),
+          ...(flightData.actualArrival ? { actualArrival: flightData.actualArrival } : {}),
+          ...(flightData.delayMinutes !== undefined
+            ? { delayMinutes: flightData.delayMinutes }
+            : {}),
+          ...(flightData.aircraftType ? { aircraftType: flightData.aircraftType } : {}),
+        },
+      });
+    } else {
+      await this.backfillMissingFlightFields(tx, existing.id, flightData);
+    }
+
+    await tx.flight.updateMany({
+      where: { id: existing.id, scheduledDeparture: null },
+      data: {
+        flightDate: flightDateOnly,
+        scheduledDeparture: flightData.departureTime,
+        originTimezone: flightData.originTimezone,
+      },
+    });
+  }
+
+  private async backfillMissingFlightFields(
+    tx: FlightRecordWriter,
+    flightId: string,
+    flightData: FlightDataForBooking,
+  ): Promise<void> {
+    if (flightData.estimatedArrival) {
+      await tx.flight.updateMany({
+        where: { id: flightId, estimatedArrival: null },
+        data: { estimatedArrival: flightData.estimatedArrival },
+      });
+    }
+    if (flightData.actualArrival) {
+      await tx.flight.updateMany({
+        where: { id: flightId, actualArrival: null },
+        data: { actualArrival: flightData.actualArrival },
+      });
+    }
+    if (flightData.aircraftType) {
+      await tx.flight.updateMany({
+        where: { id: flightId, aircraftType: null },
+        data: { aircraftType: flightData.aircraftType },
+      });
+    }
   }
 }
