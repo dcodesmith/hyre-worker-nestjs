@@ -1,0 +1,1 @@
+ALTER TYPE "DomainOutboxEventType" ADD VALUE 'REFUND_PROCESSING';

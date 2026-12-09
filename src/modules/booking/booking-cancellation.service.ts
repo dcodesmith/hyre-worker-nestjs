@@ -1,7 +1,8 @@
 import { Injectable, Optional } from "@nestjs/common";
-import { BookingStatus, PaymentStatus, type Prisma } from "@prisma/client";
+import { BookingStatus, DomainOutboxEventType, PaymentStatus, type Prisma } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
 import { DatabaseService, lockCarRow } from "../database/database.service";
+import { enqueueDomainOutboxEvents } from "../domain-outbox/domain-outbox.service";
 import { FlightAwareAlertService } from "../flightaware/flightaware-alert.service";
 import { BookingCancellationHandler } from "../notification/handlers/booking-cancellation.handler";
 import { NotificationOutboxService } from "../notification/notification-outbox.service";
@@ -118,6 +119,28 @@ export class BookingCancellationService {
               "Booking state changed during cancellation. Please retry",
             );
           }
+
+          await tx.extension.updateMany({
+            where: {
+              bookingLeg: { bookingId },
+              status: "ACTIVE",
+              paymentStatus: PaymentStatus.PAID,
+            },
+            data: {
+              status: "CANCELLED",
+              paymentStatus: PaymentStatus.REFUND_PROCESSING,
+            },
+          });
+
+          await enqueueDomainOutboxEvents(
+            [
+              {
+                eventType: DomainOutboxEventType.REFUND_PROCESSING,
+                aggregateId: bookingId,
+              },
+            ],
+            tx,
+          );
 
           const updatedBooking = await tx.booking.findUniqueOrThrow({
             where: { id: bookingId },

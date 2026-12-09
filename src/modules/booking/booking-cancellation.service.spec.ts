@@ -1,5 +1,5 @@
 import { Test, type TestingModule } from "@nestjs/testing";
-import { BookingStatus, PaymentStatus, Status } from "@prisma/client";
+import { BookingStatus, DomainOutboxEventType, PaymentStatus, Status } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import { DatabaseService } from "../database/database.service";
@@ -41,6 +41,10 @@ describe("BookingCancellationService", () => {
     },
     extension: {
       findFirst: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
+    domainOutboxEvent: {
+      createMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     $queryRaw: vi.fn(),
   };
@@ -76,6 +80,8 @@ describe("BookingCancellationService", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     txMock.extension.findFirst.mockResolvedValue(null);
+    txMock.extension.updateMany.mockResolvedValue({ count: 0 });
+    txMock.domainOutboxEvent.createMany.mockResolvedValue({ count: 1 });
     txMock.booking.findFirst.mockResolvedValue(null);
     txMock.car.updateMany.mockResolvedValue({ count: 1 });
     bookingModificationPolicyServiceMock.assertCancellableStatus.mockImplementation(
@@ -247,6 +253,27 @@ describe("BookingCancellationService", () => {
       "booking-1",
       "BOOKING_CANCELLED",
     );
+    expect(txMock.extension.updateMany).toHaveBeenCalledWith({
+      where: {
+        bookingLeg: { bookingId: "booking-1" },
+        status: "ACTIVE",
+        paymentStatus: PaymentStatus.PAID,
+      },
+      data: {
+        status: "CANCELLED",
+        paymentStatus: PaymentStatus.REFUND_PROCESSING,
+      },
+    });
+    expect(txMock.domainOutboxEvent.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          eventType: DomainOutboxEventType.REFUND_PROCESSING,
+          aggregateId: "booking-1",
+          dedupeKey: `${DomainOutboxEventType.REFUND_PROCESSING}:booking-1`,
+        },
+      ],
+      skipDuplicates: true,
+    });
     expect(notificationOutboxServiceMock.create).toHaveBeenCalledWith(
       bookingCancellationHandlerMock,
       { booking: expect.objectContaining({ id: "booking-1", status: BookingStatus.CANCELLED }) },
