@@ -12,6 +12,7 @@ import {
   PaymentStatus,
 } from "@prisma/client";
 import type { Job, Queue } from "bullmq";
+import { startOfDay } from "date-fns";
 import { PinoLogger } from "nestjs-pino";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1215,9 +1216,7 @@ describe("FlightAware E2E Tests", () => {
       chauffeurId: chauffeur.id,
     });
     await factory.createBookingLeg(booking.id, {
-      legDate: new Date(
-        Date.UTC(soonStart.getUTCFullYear(), soonStart.getUTCMonth(), soonStart.getUTCDate()),
-      ),
+      legDate: startOfDay(new Date()),
       legStartTime: soonStart,
       legEndTime: soonEnd,
     });
@@ -1257,16 +1256,41 @@ describe("FlightAware E2E Tests", () => {
     expect(etaOutbox.some((row) => row.dedupeKey.endsWith(":chauffeur"))).toBe(true);
     expect(etaOutbox.some((row) => row.dedupeKey.endsWith(":client"))).toBe(false);
 
-    // Mark the flight cancelled and verify start reminders skip this booking.
+    // Positive control: while EN_ROUTE and within the 1-hour window, start reminders fire.
+    const reminderService = app.get(ReminderService);
+    const todayStart = startOfDay(new Date());
+    await databaseService.bookingLeg.updateMany({
+      where: { bookingId: booking.id },
+      data: { legDate: todayStart, legStartTime: soonStart, legEndTime: soonEnd },
+    });
+    await reminderService.sendBookingStartReminders();
+    const enRouteReminderOutbox = await databaseService.notificationOutboxEvent.findMany({
+      where: {
+        bookingId: booking.id,
+        dedupeKey: { contains: "booking-reminder" },
+      },
+    });
+    expect(enRouteReminderOutbox.length).toBeGreaterThan(0);
+
+    // Negative control: once CANCELLED, start reminders skip this booking (even with a fresh updatedAt).
+    await databaseService.notificationOutboxEvent.deleteMany({
+      where: {
+        bookingId: booking.id,
+        dedupeKey: { contains: "booking-reminder" },
+      },
+    });
     await databaseService.flight.update({
       where: { id: flight.id },
       data: { status: FlightStatus.CANCELLED },
     });
     await databaseService.bookingLeg.updateMany({
       where: { bookingId: booking.id },
-      data: { legStartTime: soonStart, legEndTime: soonEnd },
+      data: {
+        legDate: todayStart,
+        legStartTime: new Date(soonStart.getTime() + 1000),
+        legEndTime: soonEnd,
+      },
     });
-    const reminderService = app.get(ReminderService);
     await reminderService.sendBookingStartReminders();
     const startReminderOutbox = await databaseService.notificationOutboxEvent.findMany({
       where: {
