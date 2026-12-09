@@ -27,8 +27,8 @@ describe("Messaging E2E Tests", () => {
 
     const configService = app.get(ConfigService<EnvConfig>);
     twilioAuthToken = configService.getOrThrow("TWILIO_AUTH_TOKEN", { infer: true });
-    configuredWebhookUrl = configService.getOrThrow("TWILIO_WEBHOOK_URL", { infer: true });
     authBaseUrl = configService.getOrThrow("AUTH_BASE_URL", { infer: true });
+    configuredWebhookUrl = configService.get("TWILIO_WEBHOOK_URL", { infer: true }) ?? authBaseUrl;
   });
 
   afterAll(async () => {
