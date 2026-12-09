@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Injectable } from "@nestjs/common";
-import { BookingStatus, PayoutTransaction, PayoutTransactionStatus } from "@prisma/client";
+import {
+  BookingStatus,
+  PaymentStatus,
+  PayoutTransaction,
+  PayoutTransactionStatus,
+} from "@prisma/client";
+import Decimal from "decimal.js";
 import { PinoLogger } from "nestjs-pino";
 import { BookingWithRelations } from "../../types";
 import { DatabaseService } from "../database/database.service";
@@ -41,8 +47,20 @@ export class PaymentService {
     this.logger.setContext(PaymentService.name);
   }
 
-  private hasNoPayoutAmount(booking: BookingWithRelations): boolean {
-    return !booking.fleetOwnerPayoutAmountNet || booking.fleetOwnerPayoutAmountNet.isZero();
+  private calculateTotalPayoutAmount(booking: BookingWithRelations): Decimal {
+    let total = new Decimal(booking.fleetOwnerPayoutAmountNet?.toString() ?? 0);
+    for (const leg of booking.legs ?? []) {
+      for (const extension of leg.extensions ?? []) {
+        if (
+          extension.status === "ACTIVE" &&
+          extension.paymentStatus === PaymentStatus.PAID &&
+          extension.fleetOwnerPayoutAmountNet
+        ) {
+          total = total.add(extension.fleetOwnerPayoutAmountNet.toString());
+        }
+      }
+    }
+    return total;
   }
 
   private async getVerifiedBankDetails(booking: BookingWithRelations) {
@@ -640,7 +658,8 @@ export class PaymentService {
    */
   async initiatePayout(booking: BookingWithRelations): Promise<void> {
     try {
-      if (this.hasNoPayoutAmount(booking)) {
+      const totalPayoutAmount = this.calculateTotalPayoutAmount(booking);
+      if (totalPayoutAmount.lte(0)) {
         this.logger.info(
           { bookingId: booking.id },
           "Booking has no payout amount. Skipping payout",
@@ -653,7 +672,7 @@ export class PaymentService {
         throw new PayoutBankDetailsRequiredException(booking.id);
       }
 
-      const payoutAmount = booking.fleetOwnerPayoutAmountNet.toNumber();
+      const payoutAmount = totalPayoutAmount.toNumber();
 
       const payoutTransaction = await this.createOrUpdatePayoutTransaction(
         booking,

@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { BookingStatus, PaymentStatus, PayoutTransactionStatus, type Prisma } from "@prisma/client";
+import Decimal from "decimal.js";
 import { PinoLogger } from "nestjs-pino";
 import { z } from "zod";
 import { DatabaseService } from "../database/database.service";
@@ -176,6 +177,20 @@ export class DashboardService {
           endDate: true,
           fleetOwnerPayoutAmountNet: true,
           platformFleetOwnerCommissionAmount: true,
+          legs: {
+            select: {
+              extensions: {
+                where: {
+                  status: "ACTIVE",
+                  paymentStatus: PaymentStatus.PAID,
+                },
+                select: {
+                  fleetOwnerPayoutAmountNet: true,
+                  platformFleetOwnerCommissionAmount: true,
+                },
+              },
+            },
+          },
         },
         orderBy: { endDate: "asc" },
       });
@@ -184,9 +199,19 @@ export class DashboardService {
 
       for (const booking of bookings) {
         const bucket = this.getBucketStart(booking.endDate, query.groupBy).toISOString();
-        const net = this.toNumber(booking.fleetOwnerPayoutAmountNet);
-        const fees = this.toNumber(booking.platformFleetOwnerCommissionAmount);
-        const gross = net + fees;
+        let netDecimal = new Decimal(this.toNumber(booking.fleetOwnerPayoutAmountNet));
+        let feesDecimal = new Decimal(this.toNumber(booking.platformFleetOwnerCommissionAmount));
+        for (const leg of booking.legs ?? []) {
+          for (const extension of leg.extensions ?? []) {
+            netDecimal = netDecimal.add(this.toNumber(extension.fleetOwnerPayoutAmountNet));
+            feesDecimal = feesDecimal.add(
+              this.toNumber(extension.platformFleetOwnerCommissionAmount),
+            );
+          }
+        }
+        const net = netDecimal.toNumber();
+        const fees = feesDecimal.toNumber();
+        const gross = netDecimal.add(feesDecimal).toNumber();
 
         if (!seriesMap.has(bucket)) {
           seriesMap.set(bucket, {
