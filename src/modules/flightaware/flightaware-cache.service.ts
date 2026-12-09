@@ -60,13 +60,20 @@ export class FlightAwareCacheService implements OnModuleDestroy {
 
   async set(flightNumber: string, pickupDate: string, data: ValidatedFlight | null): Promise<void> {
     const key = this.getCacheKey(flightNumber, pickupDate);
+    const pickupDayUtc = parseIsoDateOnlyToUtc(pickupDate);
     let ttlSeconds = SCHEDULED_FLIGHT_TTL_SECONDS;
     if (data === null) {
       ttlSeconds = NOT_FOUND_TTL_SECONDS;
+      if (pickupDayUtc) {
+        const liveCutoffMs = pickupDayUtc.getTime() + 23 * 60 * 60 * 1000 - LIVE_WINDOW_LEAD_MS;
+        const secondsUntilLiveWindow = Math.floor((liveCutoffMs - Date.now()) / 1000);
+        if (secondsUntilLiveWindow > 0) {
+          ttlSeconds = Math.min(NOT_FOUND_TTL_SECONDS, secondsUntilLiveWindow);
+        }
+      }
     } else if (data.isLive) {
       ttlSeconds = LIVE_FLIGHT_TTL_SECONDS;
     } else {
-      const pickupDayUtc = parseIsoDateOnlyToUtc(pickupDate);
       const liveCutoffMs = pickupDayUtc
         ? pickupDayUtc.getTime() + 23 * 60 * 60 * 1000 - LIVE_WINDOW_LEAD_MS
         : Date.parse(data.scheduledDeparture || data.scheduledArrival) - LIVE_WINDOW_LEAD_MS;

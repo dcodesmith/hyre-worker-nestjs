@@ -1,5 +1,6 @@
 import { getQueueToken } from "@nestjs/bullmq";
 import { Test, type TestingModule } from "@nestjs/testing";
+import { BookingStatus, FlightStatus, PaymentStatus } from "@prisma/client";
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import { STATUS_UPDATES_QUEUE } from "../../config/constants";
@@ -11,6 +12,7 @@ describe("StatusChangeSchedulingService", () => {
   let databaseService: {
     booking: {
       findMany: Mock<() => Promise<Array<{ id: string }>>>;
+      findUnique?: Mock;
     };
   };
   let statusUpdateQueue: {
@@ -95,36 +97,104 @@ describe("StatusChangeSchedulingService", () => {
     expect(statusUpdateQueue.add).toHaveBeenCalledTimes(2);
   });
 
-  it("removes conflicted activation jobs and excludes them from rescheduling", async () => {
+  it("preserves activation work with a fallback jobId when the existing job is active/locked", async () => {
+    const remove = vi.fn().mockRejectedValueOnce(new Error("Job is locked"));
+    vi.mocked(statusUpdateQueue.getJob).mockResolvedValueOnce({
+      id: "activate-airport-booking-booking-active",
+      remove,
+    });
+    const activationAt = new Date(Date.now() + 3_600_000);
+
+    await service.scheduleAirportActivation("booking-active", activationAt);
+
+    expect(statusUpdateQueue.add).toHaveBeenCalledWith(
+      "activate-airport-booking",
+      {
+        type: "activate-airport-booking",
+        bookingId: "booking-active",
+        activationAt: activationAt.toISOString(),
+      },
+      expect.objectContaining({
+        jobId: `activate-airport-booking-booking-active-${activationAt.getTime()}`,
+      }),
+    );
+  });
+
+  it("removes conflicted activation jobs based on persisted DB state and preserves cleared conflicts", async () => {
     const remove = vi.fn().mockResolvedValue(undefined);
+    const persistedTime = new Date(Date.now() + 120_000);
+    databaseService.booking.findUnique = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: BookingStatus.CONFIRMED,
+        paymentStatus: PaymentStatus.PAID,
+        deletedAt: null,
+        airportScheduleConflictAt: new Date(),
+        startDate: persistedTime,
+        flight: { status: FlightStatus.SCHEDULED },
+        legs: [{ legStartTime: persistedTime }],
+      })
+      .mockResolvedValueOnce({
+        status: BookingStatus.CONFIRMED,
+        paymentStatus: PaymentStatus.PAID,
+        deletedAt: null,
+        airportScheduleConflictAt: null,
+        startDate: persistedTime,
+        flight: { status: FlightStatus.SCHEDULED },
+        legs: [{ legStartTime: persistedTime }],
+      });
     statusUpdateQueue.getJob.mockResolvedValueOnce({ remove }).mockResolvedValueOnce(null);
-    databaseService.booking.findMany.mockResolvedValueOnce([{ id: "booking-safe" }]);
+    databaseService.booking.findMany.mockResolvedValueOnce([
+      { id: "booking-still-conflict" },
+      { id: "booking-cleared-conflict" },
+    ]);
     const activationAt = new Date(Date.now() + 60_000);
 
     await service.scheduleAirportActivationsForFlight("flight-1", activationAt, [
-      "booking-conflict",
+      "booking-still-conflict",
+      "booking-cleared-conflict",
     ]);
 
     expect(remove).toHaveBeenCalledOnce();
-    expect(databaseService.booking.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          id: { notIn: ["booking-conflict"] },
-        }),
-      }),
-    );
     expect(statusUpdateQueue.add).toHaveBeenCalledOnce();
     expect(statusUpdateQueue.add).toHaveBeenCalledWith(
       "activate-airport-booking",
-      expect.objectContaining({ bookingId: "booking-safe" }),
+      expect.objectContaining({
+        bookingId: "booking-cleared-conflict",
+        activationAt: persistedTime.toISOString(),
+      }),
       expect.any(Object),
     );
   });
 
   it("continues scheduling when a conflicted active job cannot be removed", async () => {
     const remove = vi.fn().mockRejectedValueOnce(new Error("Job is locked"));
+    const persistedTime = new Date(Date.now() + 120_000);
+    databaseService.booking.findUnique = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: BookingStatus.CONFIRMED,
+        paymentStatus: PaymentStatus.PAID,
+        deletedAt: null,
+        airportScheduleConflictAt: new Date(),
+        startDate: persistedTime,
+        flight: { status: FlightStatus.SCHEDULED },
+        legs: [{ legStartTime: persistedTime }],
+      })
+      .mockResolvedValueOnce({
+        status: BookingStatus.CONFIRMED,
+        paymentStatus: PaymentStatus.PAID,
+        deletedAt: null,
+        airportScheduleConflictAt: null,
+        startDate: persistedTime,
+        flight: { status: FlightStatus.SCHEDULED },
+        legs: [{ legStartTime: persistedTime }],
+      });
     statusUpdateQueue.getJob.mockResolvedValueOnce({ remove }).mockResolvedValueOnce(null);
-    databaseService.booking.findMany.mockResolvedValueOnce([{ id: "booking-safe" }]);
+    databaseService.booking.findMany.mockResolvedValueOnce([
+      { id: "booking-conflict" },
+      { id: "booking-safe" },
+    ]);
 
     await service.scheduleAirportActivationsForFlight("flight-1", new Date(), ["booking-conflict"]);
 

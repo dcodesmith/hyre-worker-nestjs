@@ -7,3 +7,8 @@ export interface FlightAlertJobData {
   destinationCode?: string;
   destinationIATA?: string;
 }
+
+export interface DisableFlightAlertJobData {
+  alertId: string;
+  flightId?: string;
+}

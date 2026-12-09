@@ -373,9 +373,13 @@ export class BookingPersistenceService {
     return result.count;
   }
 
+  private isSyntheticFlightAwareId(flightId: string): boolean {
+    return /^[A-Z0-9]+-\d+$/i.test(flightId);
+  }
+
   private async enrichExistingFlightRecord(
     tx: FlightRecordWriter,
-    existing: { id: string; isLive: boolean },
+    existing: { id: string; flightAwareFlightId: string; isLive: boolean },
     flightData: FlightDataForBooking,
     flightDateOnly: Date,
   ): Promise<void> {
@@ -394,6 +398,17 @@ export class BookingPersistenceService {
         },
       });
     } else {
+      if (
+        flightData.isLive &&
+        existing.flightAwareFlightId !== flightData.flightId &&
+        this.isSyntheticFlightAwareId(existing.flightAwareFlightId) &&
+        !this.isSyntheticFlightAwareId(flightData.flightId)
+      ) {
+        await tx.flight.updateMany({
+          where: { id: existing.id, flightAwareFlightId: existing.flightAwareFlightId },
+          data: { flightAwareFlightId: flightData.flightId },
+        });
+      }
       await this.backfillMissingFlightFields(tx, existing.id, flightData);
     }
 

@@ -106,6 +106,27 @@ describe("FlightAwareCacheService", () => {
     expect(redis.setex).not.toHaveBeenCalled();
   });
 
+  it("expires scheduled not-found misses at the live-lookup cutoff while keeping 5m TTL in live window", async () => {
+    vi.useFakeTimers();
+    // 2026-07-20 live cutoff = 2026-07-18T23:00:00Z -> 60s remaining
+    vi.setSystemTime(new Date("2026-07-18T22:59:00Z"));
+    await service.set("DL54", "2026-07-20", null);
+    expect(redis.setex).toHaveBeenCalledWith(
+      "flightaware:search:v1:DL54:2026-07-20",
+      60,
+      JSON.stringify({ data: null }),
+    );
+
+    redis.setex.mockClear();
+    vi.setSystemTime(new Date("2026-07-18T23:01:00Z"));
+    await service.set("DL54", "2026-07-20", null);
+    expect(redis.setex).toHaveBeenCalledWith(
+      "flightaware:search:v1:DL54:2026-07-20",
+      300,
+      JSON.stringify({ data: null }),
+    );
+  });
+
   it("fails open when Redis reads or writes fail", async () => {
     redis.get.mockRejectedValueOnce(new Error("Redis unavailable"));
     redis.setex.mockRejectedValueOnce(new Error("Redis unavailable"));

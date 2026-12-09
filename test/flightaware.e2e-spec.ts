@@ -737,55 +737,55 @@ describe("FlightAware E2E Tests", () => {
       data: { flightId: flight.id, type: BookingType.AIRPORT_PICKUP },
     });
 
-    const response = await request(app.getHttpServer())
-      .post(buildWebhookPath(flight.id))
-      .send({
-        alert_id: 998877,
-        event_code: "change",
-        long_description: "EK783 delayed by 60 minutes.",
-        short_description: "EK783 delayed",
-        summary: "Delay",
-        flight: {
-          ident: "EK783",
-          fa_flight_id: "UAE783-conflict-e2e",
-          scheduled_in: "2031-06-15T10:00:00.000Z",
-          estimated_in: "2031-06-15T11:00:00.000Z",
-          origin: "OMDB",
-          origin_iata: "DXB",
-          destination: "DNMM",
-          destination_iata: "LOS",
-        },
-      });
-
-    expect(response.status).toBe(HttpStatus.OK);
-
-    const refreshedConflicted = await databaseService.booking.findUniqueOrThrow({
-      where: { id: conflictedBooking.id },
-    });
-    const refreshedClear = await databaseService.booking.findUniqueOrThrow({
-      where: { id: clearBooking.id },
-    });
-    expect(refreshedConflicted.airportScheduleConflictAt).not.toBeNull();
-    expect(refreshedConflicted.startDate.toISOString()).toBe("2031-06-15T10:40:00.000Z");
-    expect(refreshedClear.airportScheduleConflictAt).toBeNull();
-    expect(refreshedClear.startDate.toISOString()).toBe("2031-06-15T11:40:00.000Z");
-
-    const conflictOutboxRows = await databaseService.notificationOutboxEvent.findMany({
-      where: {
-        bookingId: { in: [conflictedBooking.id, clearBooking.id] },
-        dedupeKey: { contains: "airport-schedule-conflict" },
-      },
-    });
-    expect(conflictOutboxRows.length).toBeGreaterThan(0);
-    expect(conflictOutboxRows.every((row) => row.bookingId === conflictedBooking.id)).toBe(true);
-
-    // Pause the queue and install spies before dispatching so the live worker cannot race manual processing.
+    // Pause the queue and install spies before posting the webhook so the outbox worker cannot race manual assertions.
     const sendEmailSpy = vi
       .spyOn(emailService, "sendEmail")
       .mockResolvedValue({ data: { id: "conflict-email-ok" }, error: null, headers: {} });
     const sendWhatsAppSpy = vi.spyOn(whatsAppService, "sendMessage").mockResolvedValue(undefined);
     await notificationsQueue.pause();
     try {
+      const response = await request(app.getHttpServer())
+        .post(buildWebhookPath(flight.id))
+        .send({
+          alert_id: 998877,
+          event_code: "change",
+          long_description: "EK783 delayed by 60 minutes.",
+          short_description: "EK783 delayed",
+          summary: "Delay",
+          flight: {
+            ident: "EK783",
+            fa_flight_id: "UAE783-conflict-e2e",
+            scheduled_in: "2031-06-15T10:00:00.000Z",
+            estimated_in: "2031-06-15T11:00:00.000Z",
+            origin: "OMDB",
+            origin_iata: "DXB",
+            destination: "DNMM",
+            destination_iata: "LOS",
+          },
+        });
+
+      expect(response.status).toBe(HttpStatus.OK);
+
+      const refreshedConflicted = await databaseService.booking.findUniqueOrThrow({
+        where: { id: conflictedBooking.id },
+      });
+      const refreshedClear = await databaseService.booking.findUniqueOrThrow({
+        where: { id: clearBooking.id },
+      });
+      expect(refreshedConflicted.airportScheduleConflictAt).not.toBeNull();
+      expect(refreshedConflicted.startDate.toISOString()).toBe("2031-06-15T10:40:00.000Z");
+      expect(refreshedClear.airportScheduleConflictAt).toBeNull();
+      expect(refreshedClear.startDate.toISOString()).toBe("2031-06-15T11:40:00.000Z");
+
+      const conflictOutboxRows = await databaseService.notificationOutboxEvent.findMany({
+        where: {
+          bookingId: { in: [conflictedBooking.id, clearBooking.id] },
+          dedupeKey: { contains: "airport-schedule-conflict" },
+        },
+      });
+      expect(conflictOutboxRows.length).toBeGreaterThan(0);
+      expect(conflictOutboxRows.every((row) => row.bookingId === conflictedBooking.id)).toBe(true);
+
       await dispatchOutboxEvents(conflictOutboxRows.map((row) => row.id));
       const ownerConflictRow = conflictOutboxRows.find((row) =>
         row.dedupeKey.endsWith(":fleetOwner"),
@@ -812,7 +812,8 @@ describe("FlightAware E2E Tests", () => {
       sendWhatsAppSpy.mockRestore();
     }
 
-    // Reassigning conflictedBooking to an available chauffeur reconciles its window and clears conflict.
+    // Reassigning conflictedBooking to a chauffeur busy at the stale 10:40Z window (07:00-09:00Z + 2h buffer)
+    // but free at the revised 11:40Z window reconciles its window and clears the conflict.
     const backupChauffeur = await factory.createChauffeur({
       phoneNumber: "+2348022222229",
       fleetOwnerId: owner.id,
@@ -820,6 +821,14 @@ describe("FlightAware E2E Tests", () => {
     await databaseService.user.update({
       where: { id: backupChauffeur.id },
       data: { chauffeurApprovalStatus: ChauffeurApprovalStatus.APPROVED },
+    });
+    const backupCar = await factory.createCar(owner.id);
+    await factory.createBooking(user2.id, backupCar.id, {
+      startDate: new Date("2031-06-15T07:00:00.000Z"),
+      endDate: new Date("2031-06-15T09:00:00.000Z"),
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      chauffeurId: backupChauffeur.id,
     });
     const bookingUpdateService = app.get(BookingUpdateService);
     await bookingUpdateService.assignChauffeur(conflictedBooking.id, owner.id, backupChauffeur.id);

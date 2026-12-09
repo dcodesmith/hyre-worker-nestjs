@@ -52,7 +52,7 @@ export class StatusChangeSchedulingService {
           flightCancelledOrDiverted
         ) {
           const existingJob = await this.statusUpdateQueue.getJob(jobId);
-          await existingJob?.remove();
+          await this.removeJobIfNotActive(existingJob);
           return;
         }
         effectiveActivationAt = booking.legs[0]?.legStartTime ?? booking.startDate;
@@ -68,12 +68,11 @@ export class StatusChangeSchedulingService {
 
     try {
       const existingJob = await this.statusUpdateQueue.getJob(jobId);
-      if (existingJob) {
-        await existingJob.remove();
-      }
+      const removedExisting = existingJob ? await this.removeJobIfNotActive(existingJob) : true;
+      const targetJobId = removedExisting ? jobId : `${jobId}-${effectiveActivationAt.getTime()}`;
 
       await this.statusUpdateQueue.add(ACTIVATE_AIRPORT_BOOKING, payload, {
-        jobId,
+        jobId: targetJobId,
         delay,
         removeOnComplete: 100,
         removeOnFail: 50,
@@ -101,33 +100,13 @@ export class StatusChangeSchedulingService {
   async scheduleAirportActivationsForFlight(
     flightId: string,
     activationAt: Date,
-    conflictedBookingIds: string[] = [],
+    _conflictedBookingIds: string[] = [],
   ): Promise<void> {
     let bookings: Array<{ id: string }>;
     try {
-      const removalResults = await Promise.allSettled(
-        conflictedBookingIds.map(async (bookingId) => {
-          const existingJob = await this.statusUpdateQueue.getJob(
-            this.getAirportActivationJobId(bookingId),
-          );
-          await existingJob?.remove();
-        }),
-      );
-      for (const [index, result] of removalResults.entries()) {
-        if (result.status === "rejected") {
-          this.logger.warn(
-            {
-              bookingId: conflictedBookingIds[index],
-              error: result.reason instanceof Error ? result.reason.message : String(result.reason),
-            },
-            "Failed to remove conflicted airport activation job",
-          );
-        }
-      }
       bookings = await this.databaseService.booking.findMany({
         where: {
           flightId,
-          id: { notIn: conflictedBookingIds },
           type: BookingType.AIRPORT_PICKUP,
           status: BookingStatus.CONFIRMED,
           paymentStatus: PaymentStatus.PAID,
@@ -163,6 +142,32 @@ export class StatusChangeSchedulingService {
       throw new Error(
         `Failed to schedule ${failedSchedulingResults.length} airport activations for flight ${flightId}: ${reason}`,
       );
+    }
+  }
+
+  private async removeJobIfNotActive(
+    job: Awaited<ReturnType<Queue<StatusUpdateJobData>["getJob"]>>,
+  ): Promise<boolean> {
+    if (!job) {
+      return true;
+    }
+    const state = typeof job.getState === "function" ? await job.getState() : undefined;
+    if (state === "active") {
+      return false;
+    }
+    try {
+      await job.remove();
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.toLowerCase().includes("lock")) {
+        this.logger.warn(
+          { jobId: job.id, error: message },
+          "Existing airport activation job locked",
+        );
+        return false;
+      }
+      throw error;
     }
   }
 

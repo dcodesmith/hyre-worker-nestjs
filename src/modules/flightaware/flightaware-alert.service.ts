@@ -1,21 +1,32 @@
+import { InjectQueue } from "@nestjs/bullmq";
 import { HttpStatus, Injectable, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { BookingStatus, BookingType, PaymentStatus } from "@prisma/client";
 import { AxiosInstance } from "axios";
+import type { Queue } from "bullmq";
 import { formatInTimeZone } from "date-fns-tz";
 import { PinoLogger } from "nestjs-pino";
 import type { EnvConfig } from "src/config/env.config";
 import { createHmacSignature } from "../../common/security/webhook-signature.helper";
+import { DISABLE_FLIGHT_ALERT_JOB, FLIGHT_ALERTS_QUEUE } from "../../config/constants";
 import { DatabaseService } from "../database/database.service";
 import { HttpClientService } from "../http-client/http-client.service";
 import { FlightAwareApiException, FlightRecordNotFoundException } from "./flightaware.error";
 import type { CreateAlertParams } from "./flightaware.interface";
+import type { DisableFlightAlertJobData, FlightAlertJobData } from "./flightaware-alert.interface";
 import { FlightAwareCacheService } from "./flightaware-cache.service";
 
 const ALERT_PROVISIONING_STALE_MS = 2 * 60 * 1000;
+const ACTIVE_PAID_AIRPORT_BOOKING_WHERE = {
+  deletedAt: null,
+  type: BookingType.AIRPORT_PICKUP,
+  paymentStatus: PaymentStatus.PAID,
+  status: { in: [BookingStatus.CONFIRMED, BookingStatus.ACTIVE] },
+};
 
 type FlightAlertClaim =
   | { kind: "existing"; alertId: string }
+  | { kind: "skipped" }
   | { kind: "claimed"; claimedAt: Date };
 
 @Injectable()
@@ -32,6 +43,9 @@ export class FlightAwareAlertService {
     private readonly httpClientService: HttpClientService,
     private readonly logger: PinoLogger,
     @Optional() private readonly cacheService?: FlightAwareCacheService,
+    @Optional()
+    @InjectQueue(FLIGHT_ALERTS_QUEUE)
+    private readonly flightAlertsQueue?: Queue<FlightAlertJobData | DisableFlightAlertJobData>,
   ) {
     this.logger.setContext(FlightAwareAlertService.name);
     this.apiKey = this.configService.get("FLIGHTAWARE_API_KEY", { infer: true });
@@ -186,7 +200,10 @@ export class FlightAwareAlertService {
     }
   }
 
-  async getOrCreateFlightAlert(flightId: string, params: CreateAlertParams): Promise<string> {
+  async getOrCreateFlightAlert(
+    flightId: string,
+    params: CreateAlertParams,
+  ): Promise<string | null> {
     this.logger.info(
       { flightId, flightNumber: params.flightNumber },
       "Getting or creating flight alert",
@@ -211,6 +228,15 @@ export class FlightAwareAlertService {
 
       if (flight.alertId && flight.alertEnabled) {
         return { kind: "existing", alertId: flight.alertId };
+      }
+
+      if (tx.booking?.count) {
+        const activeCount = await tx.booking.count({
+          where: { flightId, ...ACTIVE_PAID_AIRPORT_BOOKING_WHERE },
+        });
+        if (activeCount === 0) {
+          return { kind: "skipped" };
+        }
       }
 
       const claimedAt = new Date();
@@ -238,20 +264,22 @@ export class FlightAwareAlertService {
       return claim.alertId;
     }
 
+    if (claim.kind === "skipped") {
+      this.logger.info(
+        { flightId, flightNumber: params.flightNumber },
+        "Skipping FlightAware alert provisioning; no active paid bookings remain",
+      );
+      return null;
+    }
+
     let createdAlertId: string | null = null;
     try {
       createdAlertId = await this.createFlightAlert({ ...params, flightId });
-      const activePaidBookingWhere = {
-        deletedAt: null,
-        type: BookingType.AIRPORT_PICKUP,
-        paymentStatus: PaymentStatus.PAID,
-        status: { in: [BookingStatus.CONFIRMED, BookingStatus.ACTIVE] },
-      };
       const persisted = await this.databaseService.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lockId})`;
         if (tx.booking?.count) {
           const activeCount = await tx.booking.count({
-            where: { flightId, ...activePaidBookingWhere },
+            where: { flightId, ...ACTIVE_PAID_AIRPORT_BOOKING_WHERE },
           });
           if (activeCount === 0) {
             return { count: 0, noActiveBookings: true as const };
@@ -278,9 +306,9 @@ export class FlightAwareAlertService {
           { flightId, alertId: createdAlertId },
           "No active paid bookings remain after FlightAware alert creation; disabling alert",
         );
-        await this.disableFlightAlert(createdAlertId);
+        await this.disableOrQueueFlightAlertDeletion(createdAlertId, flightId);
         await this.releaseFlightAlertClaim(flightId, claim.claimedAt);
-        return createdAlertId;
+        return null;
       }
       if (persisted.count !== 1) {
         throw new Error(`Flight alert provisioning claim was lost for ${flightId}`);
@@ -289,22 +317,53 @@ export class FlightAwareAlertService {
       return createdAlertId;
     } catch (error) {
       if (createdAlertId) {
-        try {
-          await this.disableFlightAlert(createdAlertId);
-        } catch (cleanupError) {
-          this.logger.error(
-            {
-              flightId,
-              alertId: createdAlertId,
-              error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
-            },
-            "Failed to compensate orphaned FlightAware alert",
-          );
-        }
+        await this.disableOrQueueFlightAlertDeletion(createdAlertId, flightId);
       }
 
       await this.releaseFlightAlertClaim(flightId, claim.claimedAt);
       throw error;
+    }
+  }
+
+  private async disableOrQueueFlightAlertDeletion(
+    alertId: string,
+    flightId: string,
+  ): Promise<void> {
+    try {
+      await this.disableFlightAlert(alertId);
+    } catch (cleanupError) {
+      this.logger.error(
+        {
+          flightId,
+          alertId,
+          error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+        },
+        "Inline FlightAware alert deletion failed; queueing retry",
+      );
+      if (this.flightAlertsQueue) {
+        try {
+          await this.flightAlertsQueue.add(
+            DISABLE_FLIGHT_ALERT_JOB,
+            { alertId, flightId },
+            {
+              jobId: `disable-flight-alert-${alertId}`,
+              attempts: 5,
+              backoff: { type: "exponential", delay: 10_000 },
+              removeOnComplete: 100,
+              removeOnFail: 50,
+            },
+          );
+        } catch (queueError) {
+          this.logger.error(
+            {
+              flightId,
+              alertId,
+              error: queueError instanceof Error ? queueError.message : String(queueError),
+            },
+            "Failed to enqueue FlightAware alert deletion retry",
+          );
+        }
+      }
     }
   }
 
@@ -346,12 +405,7 @@ export class FlightAwareAlertService {
             _count: {
               select: {
                 bookings: {
-                  where: {
-                    deletedAt: null,
-                    type: BookingType.AIRPORT_PICKUP,
-                    paymentStatus: PaymentStatus.PAID,
-                    status: { in: [BookingStatus.CONFIRMED, BookingStatus.ACTIVE] },
-                  },
+                  where: ACTIVE_PAID_AIRPORT_BOOKING_WHERE,
                 },
               },
             },
@@ -373,7 +427,7 @@ export class FlightAwareAlertService {
         return;
       }
 
-      await this.disableFlightAlert(alertIdToDisable);
+      await this.disableOrQueueFlightAlertDeletion(alertIdToDisable, flightId);
     } catch (error) {
       this.logger.warn(
         { flightId, error: error instanceof Error ? error.message : String(error) },

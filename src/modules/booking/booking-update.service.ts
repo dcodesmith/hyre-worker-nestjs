@@ -127,46 +127,21 @@ export class BookingUpdateService {
   async assignChauffeur(bookingId: string, ownerId: string, chauffeurId: string) {
     try {
       const booking = await this.databaseService.$transaction(async (tx) => {
-        const booking = await tx.booking.findFirst({
-          where: {
-            id: bookingId,
-            deletedAt: null,
-            car: { ownerId },
-          },
-          select: {
-            id: true,
-            chauffeurId: true,
-            flightId: true,
-            status: true,
-            paymentStatus: true,
-            startDate: true,
-            endDate: true,
-          },
-        });
-
-        if (!booking) {
-          throw new BookingNotFoundException();
-        }
-
-        if (booking.status !== BookingStatus.CONFIRMED) {
-          throw new BookingUpdateNotAllowedException(
-            "Only confirmed bookings can be assigned a chauffeur",
-          );
-        }
-        if (!isAssignableBookingPaymentStatus(booking.paymentStatus)) {
-          throw new BookingUpdateNotAllowedException(
-            "This booking cannot be assigned a chauffeur in its current payment state",
-          );
-        }
+        const booking = await this.loadLockedAssignableBooking(tx, bookingId, ownerId);
+        const reconciliation = await this.prepareAirportConflictReconciliation(tx, booking);
+        const availabilityWindow = reconciliation ?? {
+          startDate: booking.startDate,
+          endDate: booking.endDate,
+        };
 
         const chauffeur = await tx.user.findFirst({
           where: {
             ...availableFleetChauffeurWhere({
               bookingId: booking.id,
               chauffeurId,
-              endDate: booking.endDate,
+              endDate: availabilityWindow.endDate,
               ownerId,
-              startDate: booking.startDate,
+              startDate: availabilityWindow.startDate,
             }),
           },
           select: {
@@ -202,7 +177,16 @@ export class BookingUpdateService {
             chauffeurId: booking.chauffeurId,
             car: { ownerId },
           },
-          data: { chauffeurId: chauffeur.id },
+          data: {
+            chauffeurId: chauffeur.id,
+            ...(reconciliation
+              ? {
+                  startDate: reconciliation.startDate,
+                  endDate: reconciliation.endDate,
+                  airportScheduleConflictAt: null,
+                }
+              : {}),
+          },
         });
 
         if (updated.count === 0) {
@@ -211,19 +195,28 @@ export class BookingUpdateService {
           );
         }
 
-        if (booking.flightId) {
-          await tx.$executeRaw`SELECT 1 FROM "Flight" WHERE "id" = ${booking.flightId} FOR UPDATE`;
+        if (reconciliation) {
+          const legDate = new Date(
+            Date.UTC(
+              reconciliation.startDate.getUTCFullYear(),
+              reconciliation.startDate.getUTCMonth(),
+              reconciliation.startDate.getUTCDate(),
+            ),
+          );
+          await tx.bookingLeg.update({
+            where: { id: reconciliation.legId },
+            data: {
+              legDate,
+              legStartTime: reconciliation.startDate,
+              legEndTime: reconciliation.endDate,
+            },
+          });
         }
 
-        const loadedBooking = await tx.booking.findUniqueOrThrow({
+        const updatedBooking = await tx.booking.findUniqueOrThrow({
           where: { id: booking.id },
           include: this.bookingDetailsInclude,
         });
-        const updatedBooking = await this.reconcileAirportConflictAfterAssignment(
-          tx,
-          loadedBooking,
-          chauffeur.id,
-        );
         if (booking.chauffeurId !== chauffeur.id) {
           await this.notificationOutboxService.create(
             this.chauffeurAssignedHandler,
@@ -824,27 +817,101 @@ export class BookingUpdateService {
     };
   }
 
-  private async reconcileAirportConflictAfterAssignment<
-    T extends {
-      id: string;
-      type: BookingType;
-      carId: string;
-      airportScheduleConflictAt: Date | null;
+  private async loadLockedAssignableBooking(
+    tx: Prisma.TransactionClient,
+    bookingId: string,
+    ownerId: string,
+  ) {
+    const bookingSelect = {
+      id: true,
+      carId: true,
+      type: true,
+      chauffeurId: true,
+      flightId: true,
+      status: true,
+      paymentStatus: true,
+      startDate: true,
+      endDate: true,
+      airportScheduleConflictAt: true,
       flight: {
+        select: {
+          actualArrival: true,
+          estimatedArrival: true,
+          scheduledArrival: true,
+        },
+      },
+      legs: {
+        select: { id: true, legStartTime: true, legEndTime: true },
+        orderBy: { legStartTime: "asc" as const },
+      },
+    };
+    const initialBooking = await tx.booking.findFirst({
+      where: {
+        id: bookingId,
+        deletedAt: null,
+        car: { ownerId },
+      },
+      select: bookingSelect,
+    });
+
+    if (!initialBooking) {
+      throw new BookingNotFoundException();
+    }
+    if (initialBooking.status !== BookingStatus.CONFIRMED) {
+      throw new BookingUpdateNotAllowedException(
+        "Only confirmed bookings can be assigned a chauffeur",
+      );
+    }
+    if (!isAssignableBookingPaymentStatus(initialBooking.paymentStatus)) {
+      throw new BookingUpdateNotAllowedException(
+        "This booking cannot be assigned a chauffeur in its current payment state",
+      );
+    }
+    if (!initialBooking.flightId) {
+      return initialBooking;
+    }
+
+    await tx.$executeRaw`SELECT 1 FROM "Flight" WHERE "id" = ${initialBooking.flightId} FOR UPDATE`;
+    const lockedBooking = await tx.booking.findFirst({
+      where: { id: bookingId, deletedAt: null, car: { ownerId } },
+      select: bookingSelect,
+    });
+    if (!lockedBooking) {
+      throw new BookingNotFoundException();
+    }
+    if (
+      lockedBooking.status !== BookingStatus.CONFIRMED ||
+      !isAssignableBookingPaymentStatus(lockedBooking.paymentStatus)
+    ) {
+      throw new BookingUpdateNotAllowedException("Booking changed during assignment. Please retry");
+    }
+    return lockedBooking;
+  }
+
+  private async prepareAirportConflictReconciliation(
+    tx: Prisma.TransactionClient,
+    booking: {
+      id: string;
+      type?: BookingType;
+      carId?: string;
+      airportScheduleConflictAt?: Date | null;
+      flight?: {
         actualArrival: Date | null;
         estimatedArrival: Date | null;
         scheduledArrival: Date;
       } | null;
-      legs: Array<{ id: string; legStartTime: Date; legEndTime: Date }>;
+      legs?: Array<{ id: string; legStartTime: Date; legEndTime: Date }>;
     },
-  >(tx: Prisma.TransactionClient, booking: T, chauffeurId: string): Promise<T> {
+  ): Promise<{ legId: string; startDate: Date; endDate: Date } | null> {
     if (
       booking.type !== BookingType.AIRPORT_PICKUP ||
       !booking.airportScheduleConflictAt ||
+      !booking.carId ||
       !booking.flight ||
+      !booking.legs ||
       booking.legs.length !== 1
     ) {
-      return booking;
+      return null;
     }
 
     await lockCarRow(tx, booking.carId);
@@ -856,16 +923,16 @@ export class BookingUpdateService {
     const reconciledStart = calculatePickupActivationTime(expectedArrival);
     const durationMs = leg.legEndTime.getTime() - leg.legStartTime.getTime();
     if (!reconciledStart || durationMs <= 0) {
-      return booking;
+      return null;
     }
 
     const reconciledEnd = new Date(reconciledStart.getTime() + durationMs);
     const turnaroundEnd = new Date(reconciledEnd.getTime() + 2 * 60 * 60 * 1000);
     const bufferedStart = new Date(reconciledStart.getTime() - 2 * 60 * 60 * 1000);
-    const conflict = await tx.booking.findFirst({
+    const carConflict = await tx.booking.findFirst({
       where: {
         id: { not: booking.id },
-        OR: [{ carId: booking.carId }, { chauffeurId }],
+        carId: booking.carId,
         deletedAt: null,
         status: {
           in: [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.ACTIVE],
@@ -875,36 +942,14 @@ export class BookingUpdateService {
       },
       select: { id: true },
     });
-    if (conflict) {
-      return booking;
+    if (carConflict) {
+      return null;
     }
 
-    const legDate = new Date(
-      Date.UTC(
-        reconciledStart.getUTCFullYear(),
-        reconciledStart.getUTCMonth(),
-        reconciledStart.getUTCDate(),
-      ),
-    );
-    await tx.booking.update({
-      where: { id: booking.id },
-      data: {
-        startDate: reconciledStart,
-        endDate: reconciledEnd,
-        airportScheduleConflictAt: null,
-      },
-    });
-    await tx.bookingLeg.update({
-      where: { id: leg.id },
-      data: {
-        legDate,
-        legStartTime: reconciledStart,
-        legEndTime: reconciledEnd,
-      },
-    });
-    return (await tx.booking.findUniqueOrThrow({
-      where: { id: booking.id },
-      include: this.bookingDetailsInclude,
-    })) as unknown as T;
+    return {
+      legId: leg.id,
+      startDate: reconciledStart,
+      endDate: reconciledEnd,
+    };
   }
 }
