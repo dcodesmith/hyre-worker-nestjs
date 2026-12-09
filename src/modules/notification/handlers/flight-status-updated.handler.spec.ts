@@ -118,10 +118,11 @@ describe("FlightStatusUpdatedHandler", () => {
     );
   });
 
-  it("still alerts owner and chauffeur for a guest booking", async () => {
+  it("alerts owner, chauffeur, and guest customer without creating an inbox item", async () => {
     const booking = createBooking({
       userId: null,
       user: null,
+      guestUser: { name: "Ada Guest", email: "ada@example.com", phoneNumber: "+2348011111111" },
       chauffeur: createChauffeur({ id: "chauffeur-1" }),
       car: createCar({ owner: createOwner({ id: "owner-1" }) }),
     });
@@ -145,8 +146,8 @@ describe("FlightStatusUpdatedHandler", () => {
       ],
     });
 
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(3);
     expect(events.every((event) => event.inbox === undefined)).toBe(true);
-    expect(events.map((event) => event.userId)).toEqual(["owner-1", "chauffeur-1"]);
+    expect(events.map((event) => event.userId)).toEqual(["owner-1", "chauffeur-1", null]);
   });
 });

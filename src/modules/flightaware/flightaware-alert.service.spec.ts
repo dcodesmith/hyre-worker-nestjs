@@ -80,7 +80,7 @@ describe("FlightAwareAlertService", () => {
         destination: "LOS",
         start: "2025-12-24",
         end: "2025-12-24",
-        eta: 0,
+        eta: 60,
         events: {
           arrival: true,
           cancelled: true,

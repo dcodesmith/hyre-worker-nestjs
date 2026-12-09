@@ -1251,7 +1251,7 @@ describe("NotificationService", () => {
       arrivalLocation: "LOS, Terminal 2, Gate G2",
     };
 
-    it("builds a deterministic customer push job targeting the booking", () => {
+    it("builds email, WhatsApp, and push delivery for signed-in customers", () => {
       const job = service.buildFlightUpdateJobData({
         statusEventId: "event-1",
         booking,
@@ -1266,12 +1266,18 @@ describe("NotificationService", () => {
         id: "flight-delayed-event-1-booking-1-customer-user-1",
         type: NotificationType.FLIGHT_DELAYED,
         audience: NotificationAudience.CUSTOMER,
-        channels: [NotificationChannel.PUSH],
+        channels: [
+          NotificationChannel.EMAIL,
+          NotificationChannel.WHATSAPP,
+          NotificationChannel.PUSH,
+        ],
         bookingId: "booking-1",
         recipients: {
           [CLIENT_RECIPIENT_TYPE]: {
             userId: "user-1",
             name: "Customer",
+            email: "john@example.com",
+            phoneNumber: "1234567890",
           },
         },
         pushPayload: {
@@ -1296,6 +1302,44 @@ describe("NotificationService", () => {
         },
       });
       expect(mockQueue.add).not.toHaveBeenCalled();
+    });
+
+    it("builds email and WhatsApp delivery without push for guest bookings", () => {
+      const guestBooking = createBooking({
+        id: "booking-guest-1",
+        bookingReference: "HYR-GUEST-1",
+        userId: null,
+        user: null,
+        guestUser: {
+          name: "Ada Guest",
+          email: "ada@example.com",
+          phoneNumber: "+2348099999999",
+        },
+        car: booking.car,
+      });
+      const job = service.buildFlightUpdateJobData({
+        statusEventId: "event-2",
+        booking: guestBooking,
+        recipientType: CLIENT_RECIPIENT_TYPE,
+        type: NotificationType.FLIGHT_CANCELLED,
+        title: "Your pickup flight was cancelled",
+        body: "BA74 has been cancelled.",
+        ...flightDetails,
+      });
+
+      expect(job).toMatchObject({
+        id: "flight-cancelled-event-2-booking-guest-1-customer-guest",
+        audience: NotificationAudience.CUSTOMER,
+        channels: [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP],
+        pushPayload: undefined,
+        recipients: {
+          [CLIENT_RECIPIENT_TYPE]: {
+            name: "Ada Guest",
+            email: "ada@example.com",
+            phoneNumber: "+2348099999999",
+          },
+        },
+      });
     });
 
     it("builds operational email and WhatsApp delivery for the fleet owner", () => {

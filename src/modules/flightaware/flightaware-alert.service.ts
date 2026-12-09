@@ -88,7 +88,7 @@ export class FlightAwareAlertService {
       ident: flightNumber.toUpperCase(),
       start: dateStr,
       end: dateStr,
-      eta: 0,
+      eta: 60,
       events: {
         arrival: true,
         cancelled: true,

@@ -434,6 +434,7 @@ export class NotificationProcessor extends WorkerHost {
       case NotificationType.REFUND_STATUS_CHANGED:
         return this.buildRefundStatusEmailHtml(templateData, recipient);
       case NotificationType.FLIGHT_ARRIVED:
+      case NotificationType.FLIGHT_APPROACHING:
       case NotificationType.FLIGHT_DEPARTED:
       case NotificationType.FLIGHT_DELAYED:
       case NotificationType.FLIGHT_CANCELLED:

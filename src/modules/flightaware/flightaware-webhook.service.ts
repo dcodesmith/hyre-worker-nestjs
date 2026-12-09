@@ -431,6 +431,20 @@ export class FlightAwareWebhookService {
     }
 
     if (
+      eventCode === "minutes_out" &&
+      newStatus !== FlightStatus.LANDED &&
+      newStatus !== FlightStatus.CANCELLED &&
+      newStatus !== FlightStatus.DIVERTED
+    ) {
+      const destination = previous.destinationCodeIATA ?? previous.destinationCode;
+      return {
+        type: NotificationType.FLIGHT_APPROACHING,
+        operationalTitle: "Pickup flight landing soon",
+        operationalBody: `${flightNumber} is about 60 minutes from landing at ${destination}. Prepare to head to the airport.`,
+      };
+    }
+
+    if (
       newStatus === FlightStatus.LANDED &&
       previous.status !== FlightStatus.LANDED &&
       AUTHORITATIVE_ARRIVAL_EVENT_CODES.has(eventCode)

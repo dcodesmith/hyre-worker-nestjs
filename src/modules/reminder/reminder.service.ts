@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { BookingStatus, BookingType, PaymentStatus } from "@prisma/client";
+import { BookingStatus, BookingType, FlightStatus, PaymentStatus } from "@prisma/client";
 import {
   addHours,
   addMinutes,
@@ -87,6 +87,14 @@ export class ReminderService {
             paymentStatus: PaymentStatus.PAID,
             deletedAt: null,
             chauffeur: { isNot: null },
+            OR: [
+              { flightId: null },
+              {
+                flight: {
+                  status: { notIn: [FlightStatus.CANCELLED, FlightStatus.DIVERTED] },
+                },
+              },
+            ],
           },
         },
         include: {
