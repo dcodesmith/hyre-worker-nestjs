@@ -993,10 +993,6 @@ describe("FlightAware E2E Tests", () => {
       status: BookingStatus.CONFIRMED,
       paymentStatus: PaymentStatus.PAID,
     });
-    await databaseService.booking.update({
-      where: { id: booking.id },
-      data: { flightId: flight.id, type: BookingType.AIRPORT_PICKUP },
-    });
 
     const httpClient = (
       flightAwareAlertService as unknown as {
@@ -1013,6 +1009,11 @@ describe("FlightAware E2E Tests", () => {
     const scheduler = app.get(FlightAwareAlertScheduler);
 
     try {
+      await databaseService.booking.update({
+        where: { id: booking.id },
+        data: { flightId: flight.id, type: BookingType.AIRPORT_PICKUP },
+      });
+
       await expect(
         flightAwareAlertService.getOrCreateFlightAlert(flight.id, {
           flightNumber: flight.flightNumber,
@@ -1030,6 +1031,7 @@ describe("FlightAware E2E Tests", () => {
         data: { alertLastAttemptAt: new Date(Date.now() - 20 * 60 * 1000) },
       });
 
+      addSpy.mockClear();
       await scheduler.reconcileMissingAlerts();
       expect(addSpy).not.toHaveBeenCalledWith(
         expect.anything(),
