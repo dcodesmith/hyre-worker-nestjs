@@ -9,11 +9,31 @@ export type FlightAwareRedisClient = Redis;
 
 const CACHE_KEY_PREFIX = "flightaware:search:v1";
 const AIRPORT_CACHE_KEY_PREFIX = "flightaware:airport:v1";
+const ALERT_PERMANENT_FAILURE_KEY_PREFIX = "flightaware:alert-perm-fail:v1";
 const LIVE_FLIGHT_TTL_SECONDS = 60;
 const SCHEDULED_FLIGHT_TTL_SECONDS = 24 * 60 * 60;
 const LIVE_WINDOW_LEAD_MS = 48 * 60 * 60 * 1000;
 const NOT_FOUND_TTL_SECONDS = 5 * 60;
 const AIRPORT_TTL_SECONDS = 30 * 24 * 60 * 60;
+const ALERT_PERMANENT_FAILURE_TTL_SECONDS = 5 * 24 * 60 * 60;
+
+export function buildFlightAlertParamsFingerprint(params: {
+  flightNumber: string;
+  departureTime: Date;
+  originCode?: string | null;
+  originTimezone?: string | null;
+  destinationCode?: string | null;
+  destinationIATA?: string | null;
+}): string {
+  const destination = (params.destinationIATA || params.destinationCode || "").trim().toUpperCase();
+  return [
+    params.flightNumber.trim().toUpperCase(),
+    params.departureTime.toISOString(),
+    (params.originCode ?? "").trim().toUpperCase(),
+    (params.originTimezone ?? "").trim(),
+    destination,
+  ].join("|");
+}
 
 export type CachedAirportInfo = {
   name?: string;
@@ -133,6 +153,33 @@ export class FlightAwareCacheService implements OnModuleDestroy {
     }
   }
 
+  async hasPermanentAlertFailure(flightId: string, fingerprint: string): Promise<boolean> {
+    const key = this.getAlertPermanentFailureKey(flightId);
+
+    try {
+      return (await this.redis.get(key)) === fingerprint;
+    } catch (error) {
+      this.logger.warn(
+        { key, error: error instanceof Error ? error.message : String(error) },
+        "Failed to read FlightAware permanent alert failure state",
+      );
+      return false;
+    }
+  }
+
+  async markPermanentAlertFailure(flightId: string, fingerprint: string): Promise<void> {
+    const key = this.getAlertPermanentFailureKey(flightId);
+
+    try {
+      await this.redis.setex(key, ALERT_PERMANENT_FAILURE_TTL_SECONDS, fingerprint);
+    } catch (error) {
+      this.logger.warn(
+        { key, error: error instanceof Error ? error.message : String(error) },
+        "Failed to write FlightAware permanent alert failure state",
+      );
+    }
+  }
+
   async onModuleDestroy(): Promise<void> {
     try {
       await this.redis.quit();
@@ -151,5 +198,9 @@ export class FlightAwareCacheService implements OnModuleDestroy {
 
   private getAirportCacheKey(code: string): string {
     return `${AIRPORT_CACHE_KEY_PREFIX}:${code.trim().toUpperCase()}`;
+  }
+
+  private getAlertPermanentFailureKey(flightId: string): string {
+    return `${ALERT_PERMANENT_FAILURE_KEY_PREFIX}:${flightId}`;
   }
 }

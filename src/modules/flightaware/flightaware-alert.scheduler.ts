@@ -1,5 +1,5 @@
 import { InjectQueue } from "@nestjs/bullmq";
-import { Injectable } from "@nestjs/common";
+import { Injectable, Optional } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { BookingStatus, BookingType, FlightStatus, PaymentStatus } from "@prisma/client";
 import { Queue } from "bullmq";
@@ -12,6 +12,10 @@ import { CREATE_FLIGHT_ALERT_JOB, FLIGHT_ALERTS_QUEUE } from "../../config/const
 import { DatabaseService } from "../database/database.service";
 import { FLIGHT_ALERT_LEAD_WINDOW_MS } from "./flightaware.const";
 import type { FlightAlertJobData } from "./flightaware-alert.interface";
+import {
+  buildFlightAlertParamsFingerprint,
+  FlightAwareCacheService,
+} from "./flightaware-cache.service";
 
 const RECONCILIATION_WINDOW_MS = 5 * 60 * 1000;
 const DEPARTURE_RECOVERY_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -24,6 +28,7 @@ export class FlightAwareAlertScheduler {
     @InjectQueue(FLIGHT_ALERTS_QUEUE)
     private readonly flightAlertQueue: Queue<FlightAlertJobData>,
     private readonly logger: PinoLogger,
+    @Optional() private readonly cacheService?: FlightAwareCacheService,
   ) {
     this.logger.setContext(FlightAwareAlertScheduler.name);
   }
@@ -84,6 +89,19 @@ export class FlightAwareAlertScheduler {
 
       for (const flight of flights) {
         if (!flight.scheduledDeparture) {
+          skipped += 1;
+          continue;
+        }
+
+        const paramsFingerprint = buildFlightAlertParamsFingerprint({
+          flightNumber: flight.flightNumber,
+          departureTime: flight.scheduledDeparture,
+          originCode: flight.originCode,
+          originTimezone: flight.originTimezone,
+          destinationCode: flight.destinationCode,
+          destinationIATA: flight.destinationCodeIATA,
+        });
+        if (await this.cacheService?.hasPermanentAlertFailure(flight.id, paramsFingerprint)) {
           skipped += 1;
           continue;
         }

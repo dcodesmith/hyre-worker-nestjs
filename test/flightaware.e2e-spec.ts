@@ -17,7 +17,7 @@ import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module";
 import { createHmacSignature } from "../src/common/security/webhook-signature.helper";
-import { NOTIFICATIONS_QUEUE } from "../src/config/constants";
+import { FLIGHT_ALERTS_QUEUE, NOTIFICATIONS_QUEUE } from "../src/config/constants";
 import { AuthEmailService } from "../src/modules/auth/auth-email.service";
 import { BookingCancellationService } from "../src/modules/booking/booking-cancellation.service";
 import { BookingPersistenceService } from "../src/modules/booking/booking-persistence.service";
@@ -25,6 +25,7 @@ import { BookingUpdateService } from "../src/modules/booking/booking-update.serv
 import { DatabaseService } from "../src/modules/database/database.service";
 import { EmailService } from "../src/modules/email/email.service";
 import { FlightAwareService } from "../src/modules/flightaware/flightaware.service";
+import { FlightAwareAlertScheduler } from "../src/modules/flightaware/flightaware-alert.scheduler";
 import { FlightAwareAlertService } from "../src/modules/flightaware/flightaware-alert.service";
 import { FlightAwareCacheService } from "../src/modules/flightaware/flightaware-cache.service";
 import { FLIGHT_SEARCH_THROTTLE_CONFIG } from "../src/modules/flightaware/flightaware-throttling.config";
@@ -961,5 +962,95 @@ describe("FlightAware E2E Tests", () => {
     });
     expect(updatedFlight.alertEnabled).toBe(false);
     expect(updatedFlight.alertDisabledAt).not.toBeNull();
+  });
+
+  it("suppresses reconciliation after a permanent 422 alert error until alert parameters change", async () => {
+    const user = await factory.createUser({ email: uniqueEmail("perm-fail-user") });
+    const owner = await factory.createFleetOwner();
+    const car = await factory.createCar(owner.id);
+
+    const departure = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const arrival = new Date(departure.getTime() + 6 * 60 * 60 * 1000);
+    const flight = await databaseService.flight.create({
+      data: {
+        flightNumber: "BA99",
+        flightDate: new Date(departure.toISOString().slice(0, 10)),
+        flightAwareFlightId: `BAW99-${randomUUID()}`,
+        originCode: "EGLL",
+        originCodeIATA: "LHR",
+        originTimezone: "Europe/London",
+        destinationCode: "DNMM",
+        destinationCodeIATA: "LOS",
+        scheduledDeparture: departure,
+        scheduledArrival: arrival,
+        status: FlightStatus.SCHEDULED,
+        alertEnabled: false,
+      },
+    });
+    const booking = await factory.createBooking(user.id, car.id, {
+      startDate: new Date(arrival.getTime() + 40 * 60 * 1000),
+      endDate: new Date(arrival.getTime() + 160 * 60 * 1000),
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+    });
+    await databaseService.booking.update({
+      where: { id: booking.id },
+      data: { flightId: flight.id, type: BookingType.AIRPORT_PICKUP },
+    });
+
+    const httpClient = (
+      flightAwareAlertService as unknown as {
+        httpClient: { post: (...args: unknown[]) => Promise<unknown> };
+      }
+    ).httpClient;
+    const postSpy = vi.spyOn(httpClient, "post").mockRejectedValueOnce({
+      isAxiosError: true,
+      message: "Unprocessable Entity",
+      response: { status: HttpStatus.UNPROCESSABLE_ENTITY, data: { detail: "Invalid ident" } },
+    });
+    const alertQueue = app.get<Queue>(getQueueToken(FLIGHT_ALERTS_QUEUE));
+    const addSpy = vi.spyOn(alertQueue, "add").mockResolvedValue({ id: "reconcile-job" } as Job);
+    const scheduler = app.get(FlightAwareAlertScheduler);
+
+    try {
+      await expect(
+        flightAwareAlertService.getOrCreateFlightAlert(flight.id, {
+          flightNumber: flight.flightNumber,
+          departureTime: departure,
+          originCode: flight.originCode,
+          originTimezone: flight.originTimezone ?? undefined,
+          destinationCode: flight.destinationCode,
+          destinationIATA: flight.destinationCodeIATA ?? undefined,
+        }),
+      ).rejects.toThrow("422");
+
+      // Backdate alertLastAttemptAt past the 15-minute backoff so scheduler sees the row.
+      await databaseService.flight.update({
+        where: { id: flight.id },
+        data: { alertLastAttemptAt: new Date(Date.now() - 20 * 60 * 1000) },
+      });
+
+      await scheduler.reconcileMissingAlerts();
+      expect(addSpy).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ flightId: flight.id }),
+        expect.anything(),
+      );
+
+      // Once alert parameters change (e.g. scheduledDeparture updated), reconciliation resumes.
+      await databaseService.flight.update({
+        where: { id: flight.id },
+        data: { scheduledDeparture: new Date(departure.getTime() + 60 * 60 * 1000) },
+      });
+      await scheduler.reconcileMissingAlerts();
+      expect(addSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ flightId: flight.id }),
+        expect.anything(),
+      );
+    } finally {
+      postSpy.mockRestore();
+      addSpy.mockRestore();
+    }
   });
 });

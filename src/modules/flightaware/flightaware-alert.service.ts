@@ -14,7 +14,10 @@ import { HttpClientService } from "../http-client/http-client.service";
 import { FlightAwareApiException, FlightRecordNotFoundException } from "./flightaware.error";
 import type { CreateAlertParams } from "./flightaware.interface";
 import type { DisableFlightAlertJobData, FlightAlertJobData } from "./flightaware-alert.interface";
-import { FlightAwareCacheService } from "./flightaware-cache.service";
+import {
+  buildFlightAlertParamsFingerprint,
+  FlightAwareCacheService,
+} from "./flightaware-cache.service";
 
 const ALERT_PROVISIONING_STALE_MS = 2 * 60 * 1000;
 const ACTIVE_PAID_AIRPORT_BOOKING_WHERE = {
@@ -209,6 +212,15 @@ export class FlightAwareAlertService {
       "Getting or creating flight alert",
     );
 
+    const paramsFingerprint = buildFlightAlertParamsFingerprint(params);
+    if (await this.cacheService?.hasPermanentAlertFailure(flightId, paramsFingerprint)) {
+      this.logger.info(
+        { flightId, flightNumber: params.flightNumber },
+        "Skipping FlightAware alert provisioning; permanent failure already recorded for these parameters",
+      );
+      return null;
+    }
+
     const lockId = this.getAdvisoryLockId(flightId);
 
     const claim = await this.databaseService.$transaction<FlightAlertClaim>(async (tx) => {
@@ -318,6 +330,9 @@ export class FlightAwareAlertService {
     } catch (error) {
       if (createdAlertId) {
         await this.disableOrQueueFlightAlertDeletion(createdAlertId, flightId);
+      }
+      if (error instanceof FlightAwareApiException && error.isPermanent) {
+        await this.cacheService?.markPermanentAlertFailure(flightId, paramsFingerprint);
       }
 
       await this.releaseFlightAlertClaim(flightId, claim.claimedAt);
