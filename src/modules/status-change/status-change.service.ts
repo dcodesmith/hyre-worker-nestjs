@@ -174,10 +174,12 @@ export class StatusChangeService {
           deletedAt: null,
           airportScheduleConflictAt: null,
           chauffeurId: { not: null },
-          ...(maxAllowedStartDate ? { startDate: { lte: maxAllowedStartDate } } : {}),
           OR: [
             { flightId: null },
-            { flight: { status: { notIn: [FlightStatus.CANCELLED, FlightStatus.DIVERTED] } } },
+            {
+              ...(maxAllowedStartDate ? { startDate: { lte: maxAllowedStartDate } } : {}),
+              flight: { status: { notIn: [FlightStatus.CANCELLED, FlightStatus.DIVERTED] } },
+            },
           ],
         },
         data: {
