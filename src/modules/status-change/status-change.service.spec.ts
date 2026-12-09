@@ -94,10 +94,7 @@ describe("StatusChangeService", () => {
         paymentStatus: PaymentStatus.PAID,
         deletedAt: null,
         chauffeurId: { not: null },
-        startDate: {
-          gte: expect.any(Date),
-          lte: expect.any(Date),
-        },
+        startDate: { lte: expect.any(Date) },
       }),
       include: {
         car: { include: { owner: true } },

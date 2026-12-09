@@ -42,38 +42,11 @@ export class StatusChangeService {
     this.logger.setContext(StatusChangeService.name);
   }
 
-  private getCurrentUtcHourWindow(): { gte: Date; lte: Date } {
-    const now = new Date();
-    const gte = new Date(
-      Date.UTC(
-        now.getUTCFullYear(),
-        now.getUTCMonth(),
-        now.getUTCDate(),
-        now.getUTCHours(),
-        0,
-        0,
-        0,
-      ),
-    );
-    const lte = new Date(
-      Date.UTC(
-        now.getUTCFullYear(),
-        now.getUTCMonth(),
-        now.getUTCDate(),
-        now.getUTCHours(),
-        59,
-        59,
-        999,
-      ),
-    );
-    return { gte, lte };
-  }
-
   async updateBookingsFromConfirmedToActive(timestamp?: string) {
     try {
-      const startDate = timestamp ? { lt: new Date(timestamp) } : this.getCurrentUtcHourWindow();
+      const startDate = { lte: timestamp ? new Date(timestamp) : new Date() };
 
-      // Find all confirmed bookings where start date falls within the current UTC hour window
+      // Find all confirmed bookings whose start date has arrived
       const bookingsToUpdate = await this.databaseService.booking.findMany({
         where: {
           status: BookingStatus.CONFIRMED,
