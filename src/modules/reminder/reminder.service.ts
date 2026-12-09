@@ -1,19 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { BookingStatus, BookingType, FlightStatus, PaymentStatus } from "@prisma/client";
-import {
-  addHours,
-  addMinutes,
-  endOfDay,
-  getHours,
-  getMilliseconds,
-  getMinutes,
-  getSeconds,
-  isValid,
-  isWithinInterval,
-  set,
-  startOfDay,
-  subMilliseconds,
-} from "date-fns";
+import { addHours, isValid, isWithinInterval } from "date-fns";
 import { PinoLogger } from "nestjs-pino";
 import pLimit from "p-limit";
 import { toLogError } from "../../common/logging/error-logging.helper";
@@ -55,35 +42,23 @@ export class ReminderService {
   async sendBookingStartReminders() {
     try {
       const now = new Date();
-      this.logger.info(
-        { now: now.toISOString(), currentDate: new Date().toISOString() },
-        "Preparing booking start reminder query",
-      );
-
-      const startOfToday = startOfDay(now);
-      const endOfToday = endOfDay(now);
-
-      this.logger.info(
-        { startOfToday: startOfToday.toISOString(), endOfToday: endOfToday.toISOString() },
-        "Checking for booking legs starting today",
-      );
-
       const oneHourFromNow = addHours(now, 1);
-      const windowEndTime = subMilliseconds(oneHourFromNow, 1);
 
-      // 1. Fetch BookingLegs for today whose parent booking meets criteria.
+      this.logger.info(
+        { now: now.toISOString(), oneHourFromNow: oneHourFromNow.toISOString() },
+        "Checking for booking legs starting within the next hour",
+      );
+
+      // Fetch legs starting within the next hour across both CONFIRMED bookings
+      // and already-ACTIVE multi-day bookings (Day 2+ legs).
       const legs = await this.databaseService.bookingLeg.findMany({
         where: {
-          legDate: {
-            gte: startOfToday,
-            lte: endOfToday,
-          },
           legStartTime: {
-            gte: now, // Leg start time is at or after the current moment
-            lte: windowEndTime, // Leg start time is at or before one hour from now
+            gte: now,
+            lte: oneHourFromNow,
           },
           booking: {
-            status: BookingStatus.CONFIRMED,
+            status: { in: [BookingStatus.CONFIRMED, BookingStatus.ACTIVE] },
             paymentStatus: PaymentStatus.PAID,
             deletedAt: null,
             chauffeur: { isNot: null },
@@ -110,7 +85,7 @@ export class ReminderService {
       });
 
       if (legs.length === 0) {
-        this.logger.info("No booking legs found for today matching initial criteria");
+        this.logger.info("No booking legs found matching start reminder window");
         return "No relevant booking legs today, so no start reminders to send.";
       }
 
@@ -139,55 +114,50 @@ export class ReminderService {
   async sendBookingEndReminders() {
     try {
       const now = new Date();
-
-      // Define UTC day boundaries for querying legDate
-      const todayUtcYear = now.getUTCFullYear();
-      const todayUtcMonth = now.getUTCMonth();
-      const todayUtcDay = now.getUTCDate();
-
-      const startOfTodayUTC = new Date(
-        Date.UTC(todayUtcYear, todayUtcMonth, todayUtcDay, 0, 0, 0, 0),
-      );
-      const endOfTodayUTC = new Date(
-        Date.UTC(todayUtcYear, todayUtcMonth, todayUtcDay, 23, 59, 59, 999),
-      );
-
-      // Define the reminder window (local time)
-      const reminderTargetTime = addMinutes(now, 60);
-      const reminderWindowStart = set(reminderTargetTime, {
-        seconds: 0,
-        milliseconds: 0,
-      });
-      const reminderWindowEnd = set(reminderTargetTime, {
-        seconds: 59,
-        milliseconds: 999,
-      });
+      const oneHourFromNow = addHours(now, 1);
       const reminderInterval = {
-        start: reminderWindowStart,
-        end: reminderWindowEnd,
+        start: now,
+        end: oneHourFromNow,
       };
 
       this.logger.info(
         {
-          reminderWindowStart: reminderWindowStart.toISOString(),
-          reminderWindowEnd: reminderWindowEnd.toISOString(),
+          reminderWindowStart: now.toISOString(),
+          reminderWindowEnd: oneHourFromNow.toISOString(),
         },
-        "Checking for booking legs ending today",
+        "Checking for booking legs ending within the next hour",
       );
 
-      // Fetch legs ending today with all necessary relations included
-      const legsEndingToday = await this.databaseService.bookingLeg.findMany({
+      // Query by actual legEndTime or active paid extensionEndTime so overnight
+      // (NIGHT / FULL_DAY / afternoon DAY) and extended legs are never dropped.
+      const candidateLegs = await this.databaseService.bookingLeg.findMany({
         where: {
-          legDate: {
-            gte: startOfTodayUTC,
-            lte: endOfTodayUTC,
-          },
           booking: {
             status: BookingStatus.ACTIVE,
             paymentStatus: PaymentStatus.PAID,
             type: { not: BookingType.AIRPORT_PICKUP },
             deletedAt: null,
           },
+          OR: [
+            {
+              legEndTime: {
+                gte: now,
+                lte: oneHourFromNow,
+              },
+            },
+            {
+              extensions: {
+                some: {
+                  paymentStatus: PaymentStatus.PAID,
+                  status: "ACTIVE",
+                  extensionEndTime: {
+                    gte: now,
+                    lte: oneHourFromNow,
+                  },
+                },
+              },
+            },
+          ],
         },
         include: {
           extensions: {
@@ -207,17 +177,17 @@ export class ReminderService {
         },
       });
 
-      if (legsEndingToday.length === 0) {
-        this.logger.info("No booking legs found for today meeting initial criteria");
+      if (candidateLegs.length === 0) {
+        this.logger.info("No booking legs found matching end reminder window");
         return "No relevant booking legs today, so no end reminders to send.";
       }
 
       this.logger.info(
-        { legsCount: legsEndingToday.length },
-        "Processing legs ending today for end reminders",
+        { legsCount: candidateLegs.length },
+        "Processing candidate legs for end reminders",
       );
 
-      const dueLegs = legsEndingToday.filter((leg) => {
+      const dueLegs = candidateLegs.filter((leg) => {
         const effectiveEndTime = this.calculateEffectiveEndTime(leg);
         return effectiveEndTime !== null && isWithinInterval(effectiveEndTime, reminderInterval);
       });
@@ -246,25 +216,11 @@ export class ReminderService {
 
   private calculateEffectiveEndTime(leg: {
     extensions?: Array<{ extensionEndTime: Date | null }>;
-    legDate: Date;
-    booking: { endDate: Date; id: string };
+    legEndTime: Date;
+    booking: { id: string };
     id: string;
   }): Date | null {
-    let effectiveEndTime: Date;
-
-    const latestActivePaidExtension = leg.extensions?.[0];
-
-    if (latestActivePaidExtension?.extensionEndTime) {
-      effectiveEndTime = latestActivePaidExtension.extensionEndTime;
-    } else {
-      const parentBookingEndDate = leg.booking.endDate;
-      effectiveEndTime = set(leg.legDate, {
-        hours: getHours(parentBookingEndDate),
-        minutes: getMinutes(parentBookingEndDate),
-        seconds: getSeconds(parentBookingEndDate),
-        milliseconds: getMilliseconds(parentBookingEndDate),
-      });
-    }
+    const effectiveEndTime = leg.extensions?.[0]?.extensionEndTime ?? leg.legEndTime;
 
     if (!isValid(effectiveEndTime)) {
       this.logger.warn(
