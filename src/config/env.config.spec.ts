@@ -739,3 +739,93 @@ describe("envSchema SLOW_QUERY_THRESHOLD_MS", () => {
     }
   });
 });
+
+describe("envSchema APP_REVIEW_EMAIL and APP_REVIEW_OTP", () => {
+  it("allows omitting or blanking both reviewer auth env vars", () => {
+    const omitted = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+    });
+    expect(omitted.APP_REVIEW_EMAIL).toBeUndefined();
+    expect(omitted.APP_REVIEW_OTP).toBeUndefined();
+
+    const blank = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      APP_REVIEW_EMAIL: "  ",
+      APP_REVIEW_OTP: "",
+    });
+    expect(blank.APP_REVIEW_EMAIL).toBeUndefined();
+    expect(blank.APP_REVIEW_OTP).toBeUndefined();
+  });
+
+  it("normalizes and accepts a valid reviewer email and 6-digit OTP pair", () => {
+    const parsed = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      APP_REVIEW_EMAIL: "  Reviewer@Tripdly.com ",
+      APP_REVIEW_OTP: "042917",
+    });
+
+    expect(parsed.APP_REVIEW_EMAIL).toBe("reviewer@tripdly.com");
+    expect(parsed.APP_REVIEW_OTP).toBe("042917");
+  });
+
+  it("rejects setting only APP_REVIEW_EMAIL or only APP_REVIEW_OTP", () => {
+    const onlyEmail = envSchema.safeParse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      APP_REVIEW_EMAIL: "reviewer@tripdly.com",
+    });
+    expect(onlyEmail.success).toBe(false);
+    if (!onlyEmail.success) {
+      expect(onlyEmail.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ["APP_REVIEW_OTP"],
+            message:
+              "APP_REVIEW_EMAIL and APP_REVIEW_OTP must be provided together or both omitted",
+          }),
+        ]),
+      );
+    }
+
+    const onlyOtp = envSchema.safeParse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      APP_REVIEW_OTP: "042917",
+    });
+    expect(onlyOtp.success).toBe(false);
+    if (!onlyOtp.success) {
+      expect(onlyOtp.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ["APP_REVIEW_EMAIL"],
+            message:
+              "APP_REVIEW_EMAIL and APP_REVIEW_OTP must be provided together or both omitted",
+          }),
+        ]),
+      );
+    }
+  });
+
+  it.each(["12345", "1234567", "12ab56", "abcdef"])("rejects invalid APP_REVIEW_OTP %s", (otp) => {
+    const result = envSchema.safeParse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      APP_REVIEW_EMAIL: "reviewer@tripdly.com",
+      APP_REVIEW_OTP: otp,
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects an invalid APP_REVIEW_EMAIL", () => {
+    const result = envSchema.safeParse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      APP_REVIEW_EMAIL: "not-an-email",
+      APP_REVIEW_OTP: "042917",
+    });
+    expect(result.success).toBe(false);
+  });
+});

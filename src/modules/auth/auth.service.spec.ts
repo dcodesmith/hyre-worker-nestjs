@@ -79,6 +79,8 @@ describe("AuthService", () => {
       typeof baseConfig & {
         APP_ENV: EnvConfig["APP_ENV"];
         LOCAL_WEB_ORIGINS: EnvConfig["LOCAL_WEB_ORIGINS"];
+        APP_REVIEW_EMAIL: EnvConfig["APP_REVIEW_EMAIL"];
+        APP_REVIEW_OTP: EnvConfig["APP_REVIEW_OTP"];
       }
     > = {},
   ) => {
@@ -1394,6 +1396,31 @@ describe("AuthService", () => {
       const roles = await service.getUserRoles("staff-1", "active-session-id");
 
       expect(roles).toEqual([USER]);
+    });
+  });
+
+  describe("reviewerAuth configuration", () => {
+    it("omits reviewerAuth when APP_REVIEW_EMAIL and APP_REVIEW_OTP are unset", () => {
+      const options = vi.mocked(createAuth).mock.calls.at(-1)?.[0];
+      expect(options).toBeDefined();
+      expect(options).not.toHaveProperty("reviewerAuth");
+    });
+
+    it("passes reviewerAuth to createAuth when both APP_REVIEW_EMAIL and APP_REVIEW_OTP are set", async () => {
+      vi.mocked(createAuth).mockClear();
+      await setupTestModule({
+        APP_REVIEW_EMAIL: "reviewer@tripdly.com",
+        APP_REVIEW_OTP: "042917",
+      });
+
+      expect(createAuth).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reviewerAuth: {
+            email: "reviewer@tripdly.com",
+            otp: "042917",
+          },
+        }),
+      );
     });
   });
 });

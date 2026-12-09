@@ -125,6 +125,19 @@ function setPendingRole(email: string, role: RoleName): void {
   pendingRoles.set(normalizePendingRoleEmail(email), { role, timestamp: Date.now() });
 }
 
+function getPendingRole(email: string): RoleName | undefined {
+  const normalizedEmail = normalizePendingRoleEmail(email);
+  const entry = pendingRoles.get(normalizedEmail);
+  if (!entry) {
+    return undefined;
+  }
+  if (Date.now() - entry.timestamp > PENDING_ROLE_TTL_MS) {
+    pendingRoles.delete(normalizedEmail);
+    return undefined;
+  }
+  return entry.role;
+}
+
 /**
  * Retrieves and removes the pending role for an email address.
  * Called from the database hook when a new user is created.
@@ -153,6 +166,11 @@ export interface AuthConfigOptions {
   enableRateLimit: boolean;
   /** Optional role validation callbacks for hooks */
   roleValidation?: RoleValidationCallbacks;
+  /** Optional static OTP account for App Store / Google Play review */
+  reviewerAuth?: {
+    email: string;
+    otp: string;
+  };
 }
 
 /**
@@ -269,7 +287,28 @@ export function createAuth(options: AuthConfigOptions) {
     secureCookies,
     enableRateLimit,
     roleValidation,
+    reviewerAuth,
   } = options;
+
+  const normalizedReviewerAuth =
+    reviewerAuth?.email.trim() && reviewerAuth.otp.trim()
+      ? {
+          email: normalizePendingRoleEmail(reviewerAuth.email),
+          otp: reviewerAuth.otp.trim(),
+        }
+      : null;
+
+  const isReviewerSignIn = (email: string, type: string): boolean => {
+    if (!normalizedReviewerAuth || type !== "sign-in") {
+      return false;
+    }
+    const normalizedEmail = normalizePendingRoleEmail(email);
+    if (normalizedEmail !== normalizedReviewerAuth.email) {
+      return false;
+    }
+    const pendingRole = getPendingRole(normalizedEmail);
+    return pendingRole === undefined || pendingRole === USER;
+  };
 
   // Create before hook middleware for role validation
   const beforeHook = roleValidation
@@ -433,7 +472,21 @@ export function createAuth(options: AuthConfigOptions) {
       emailOTP({
         expiresIn: EMAIL_OTP_EXPIRY_SECONDS,
         otpLength: 6,
-        async sendVerificationOTP({ email, otp }) {
+        ...(normalizedReviewerAuth
+          ? {
+              generateOTP({ email, type }) {
+                return isReviewerSignIn(email, type) ? normalizedReviewerAuth.otp : undefined;
+              },
+            }
+          : {}),
+        async sendVerificationOTP({ email, otp, type }) {
+          if (
+            normalizedReviewerAuth &&
+            isReviewerSignIn(email, type) &&
+            otp === normalizedReviewerAuth.otp
+          ) {
+            return;
+          }
           await sendOTPEmail(email, otp);
         },
       }),
