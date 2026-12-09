@@ -1237,5 +1237,16 @@ describe("Payments E2E Tests", () => {
       expect(response.text).toContain("Payment cancelled");
       expect(response.text).toContain("WhatsApp");
     });
+
+    it("falls back safely when status query parameter is repeated", async () => {
+      const response = await request(app.getHttpServer()).get(
+        "/api/payments/callback?status=successful&status=cancelled",
+      );
+
+      expect(response.status).toBe(HttpStatus.OK);
+      expect(response.headers["content-type"]).toContain("text/html");
+      expect(response.text).toContain("Payment update");
+      expect(response.text).toContain("WhatsApp");
+    });
   });
 });

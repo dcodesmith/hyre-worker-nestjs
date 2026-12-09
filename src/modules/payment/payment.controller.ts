@@ -52,11 +52,11 @@ function escapeHtml(value: string): string {
 }
 
 function renderPaymentCallbackPage(
-  status: string | undefined,
+  status: unknown,
   whatsappUrl: string | null,
   websiteUrl: string | undefined,
 ): string {
-  const normalizedStatus = status?.trim().toLowerCase();
+  const normalizedStatus = typeof status === "string" ? status.trim().toLowerCase() : undefined;
   let heading = "Payment update";
   let message =
     "We are checking your payment status and will send you an update on WhatsApp shortly.";
@@ -111,7 +111,7 @@ export class PaymentController {
   @Header("Content-Type", "text/html; charset=utf-8")
   @Header("Cache-Control", "private, no-store")
   @Header("Referrer-Policy", "no-referrer")
-  handlePaymentCallback(@Query("status") status?: string): string {
+  handlePaymentCallback(@Query("status") status?: unknown): string {
     const whatsappDigits = this.configService
       .get("TWILIO_WHATSAPP_NUMBER", { infer: true })
       ?.replaceAll(/\D/g, "");
