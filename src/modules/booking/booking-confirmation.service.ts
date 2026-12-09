@@ -14,6 +14,7 @@ import { CREATE_FLIGHT_ALERT_JOB, FLIGHT_ALERTS_QUEUE } from "../../config/const
 import { BOOKING_CONFIRMED_EVENT } from "../../shared/events/airport-activation.events";
 import type { BookingWithRelations } from "../../types";
 import { DatabaseService, lockCarRow } from "../database/database.service";
+import { FLIGHT_ALERT_LEAD_WINDOW_MS } from "../flightaware/flightaware.const";
 import type { FlightAlertJobData } from "../flightaware/flightaware-alert.interface";
 import { BookingConfirmedHandler } from "../notification/handlers/booking-confirmed.handler";
 import { ChauffeurAssignedHandler } from "../notification/handlers/chauffeur-assigned.handler";
@@ -128,6 +129,7 @@ export class BookingConfirmationService {
         include: {
           chauffeur: true,
           user: true,
+          flight: true,
           car: { include: { owner: true } },
           legs: { include: { extensions: true } },
         },
@@ -223,6 +225,7 @@ export class BookingConfirmationService {
           scheduledDeparture: true,
           originCode: true,
           originTimezone: true,
+          destinationCode: true,
           destinationCodeIATA: true,
         },
       });
@@ -230,6 +233,18 @@ export class BookingConfirmationService {
         this.logger.warn(
           { bookingId: booking.id, flightId: booking.flightId },
           "Paid airport booking has no schedulable flight alert",
+        );
+        return;
+      }
+
+      if (flight.scheduledDeparture.getTime() > Date.now() + FLIGHT_ALERT_LEAD_WINDOW_MS) {
+        this.logger.debug(
+          {
+            bookingId: booking.id,
+            flightId: flight.id,
+            scheduledDeparture: flight.scheduledDeparture.toISOString(),
+          },
+          "Deferring FlightAware alert creation until within lead window",
         );
         return;
       }
@@ -242,6 +257,7 @@ export class BookingConfirmationService {
           departureTime: flight.scheduledDeparture.toISOString(),
           originCode: flight.originCode,
           originTimezone: flight.originTimezone ?? undefined,
+          destinationCode: flight.destinationCode,
           destinationIATA: flight.destinationCodeIATA ?? undefined,
         },
         { jobId: `flight-alert-${flight.id}` },

@@ -72,6 +72,7 @@ export interface FlightAwareFlightLeg {
   aircraft_type?: string;
   status?: string;
   delay?: number;
+  cancelled?: boolean;
 }
 
 export interface FlightAwareResponse {
@@ -122,6 +123,7 @@ export interface CreateAlertParams {
   departureTime: Date;
   originCode?: string;
   originTimezone?: string;
+  destinationCode?: string;
   destinationIATA?: string;
 }
 

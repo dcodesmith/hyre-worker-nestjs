@@ -4,6 +4,7 @@ import {
   BookingStatus,
   BookingType,
   DomainOutboxEventType,
+  FlightStatus,
   PaymentStatus,
   Prisma,
   Status,
@@ -159,6 +160,11 @@ export class StatusChangeService {
         normalizedBookingId,
         completionTokenExpiresAt,
       );
+      const expectedActivationDate = activationAt ? new Date(activationAt) : null;
+      const maxAllowedStartDate =
+        expectedActivationDate && !Number.isNaN(expectedActivationDate.getTime())
+          ? new Date(expectedActivationDate.getTime() + 60_000)
+          : undefined;
       const updatedCount = await this.databaseService.booking.updateMany({
         where: {
           id: normalizedBookingId,
@@ -168,6 +174,13 @@ export class StatusChangeService {
           deletedAt: null,
           airportScheduleConflictAt: null,
           chauffeurId: { not: null },
+          OR: [
+            { flightId: null },
+            {
+              ...(maxAllowedStartDate ? { startDate: { lte: maxAllowedStartDate } } : {}),
+              flight: { status: { notIn: [FlightStatus.CANCELLED, FlightStatus.DIVERTED] } },
+            },
+          ],
         },
         data: {
           status: BookingStatus.ACTIVE,
@@ -186,6 +199,7 @@ export class StatusChangeService {
           car: { include: { owner: true } },
           user: true,
           chauffeur: true,
+          flight: true,
           legs: { include: { extensions: true } },
         },
       });

@@ -1,5 +1,5 @@
 import { Test, TestingModule } from "@nestjs/testing";
-import { BookingStatus, PaymentStatus, Status } from "@prisma/client";
+import { BookingStatus, BookingType, PaymentStatus, Status } from "@prisma/client";
 import { addHours } from "date-fns";
 import Decimal from "decimal.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -207,6 +207,7 @@ describe("ReminderService", () => {
             booking: {
               status: BookingStatus.ACTIVE,
               paymentStatus: PaymentStatus.PAID,
+              type: { not: BookingType.AIRPORT_PICKUP },
               deletedAt: null,
             },
           }),

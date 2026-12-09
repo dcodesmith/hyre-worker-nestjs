@@ -31,7 +31,9 @@ export function hasDraftChanged(oldDraft: BookingDraft, newDraft: BookingDraft):
   return keyFields.some((field) => oldDraft[field] !== newDraft[field]);
 }
 
-export function clearDerivedAirportFields(draft: BookingDraft): BookingDraft {
+export function clearDerivedAirportFields(
+  draft: BookingDraft,
+): BookingDraft & { __clear?: boolean } {
   const cleared = { ...draft };
   delete cleared.pickupDateTime;
   delete cleared.dropoffDateTime;
@@ -41,7 +43,7 @@ export function clearDerivedAirportFields(draft: BookingDraft): BookingDraft {
   delete cleared.durationDays;
   delete cleared.airportDistanceMeters;
   delete cleared.airportDriveIsEstimate;
-  return cleared;
+  return { ...cleared, __clear: true };
 }
 
 export function applyDerivedDraftFields(

@@ -224,10 +224,15 @@ describe("BookingPersistenceService", () => {
       ),
     ).resolves.toBe(flightRecordId);
     expect(upsert).toHaveBeenCalledWith({
-      where: { flightAwareFlightId: "fa-flight-1" },
+      where: {
+        flightNumber_flightDate: {
+          flightNumber: "BA74",
+          flightDate: new Date("2030-01-01T00:00:00.000Z"),
+        },
+      },
       create: expect.objectContaining({
         flightAwareFlightId: "fa-flight-1",
-        flightDate: departureTime,
+        flightDate: new Date("2030-01-01T00:00:00.000Z"),
         scheduledDeparture: departureTime,
         scheduledArrival: arrivalTime,
         originTimezone: "Europe/London",
@@ -242,7 +247,7 @@ describe("BookingPersistenceService", () => {
         scheduledDeparture: null,
       },
       data: {
-        flightDate: departureTime,
+        flightDate: new Date("2030-01-01T00:00:00.000Z"),
         scheduledDeparture: departureTime,
         originTimezone: "Europe/London",
       },

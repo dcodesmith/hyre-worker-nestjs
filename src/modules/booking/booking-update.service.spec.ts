@@ -850,12 +850,26 @@ describe("BookingUpdateService", () => {
         },
         select: {
           id: true,
+          carId: true,
+          type: true,
           chauffeurId: true,
           flightId: true,
           status: true,
           paymentStatus: true,
           startDate: true,
           endDate: true,
+          airportScheduleConflictAt: true,
+          flight: {
+            select: {
+              actualArrival: true,
+              estimatedArrival: true,
+              scheduledArrival: true,
+            },
+          },
+          legs: {
+            select: { id: true, legStartTime: true, legEndTime: true },
+            orderBy: { legStartTime: "asc" },
+          },
         },
       });
       expect(tx.user.findFirst).toHaveBeenCalledWith({

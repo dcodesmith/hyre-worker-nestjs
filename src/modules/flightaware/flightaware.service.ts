@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { AxiosInstance } from "axios";
-import { differenceInDays, formatDistanceToNow } from "date-fns";
+import { formatDistanceToNow } from "date-fns";
 import { PinoLogger } from "nestjs-pino";
 import { EnvConfig } from "src/config/env.config";
 import { HttpClientService } from "../http-client/http-client.service";
@@ -9,6 +9,8 @@ import {
   FLIGHT_NUMBER_REGEX,
   IATA_TO_ICAO_MAP,
   ISO_DATE_ONLY_REGEX,
+  normalizeFlightNumber,
+  parseFlightNumberParts,
   parseIsoDateOnlyToUtc,
   toFlightAwareDateTime,
 } from "./flightaware.const";
@@ -27,7 +29,7 @@ import type {
   SearchFlightResult,
   ValidatedFlight,
 } from "./flightaware.interface";
-import { FlightAwareCacheService } from "./flightaware-cache.service";
+import { type CachedAirportInfo, FlightAwareCacheService } from "./flightaware-cache.service";
 
 /**
  * Internal result type for flight validation (used for caching and internal processing).
@@ -91,11 +93,11 @@ export class FlightAwareService {
     options: { skipCache?: boolean } = {},
   ): Promise<ValidatedFlight> {
     // 1. Validate format
-    if (!this.isValidFlightNumberFormat(flightNumber)) {
+    const normalizedFlightNumber = normalizeFlightNumber(flightNumber);
+    if (!this.isValidFlightNumberFormat(normalizedFlightNumber)) {
       throw new InvalidFlightNumberException(flightNumber);
     }
 
-    const normalizedFlightNumber = flightNumber.toUpperCase();
     const normalizedPickupDate = this.normalizePickupDate(pickupDate);
 
     // 2. Check cache
@@ -119,18 +121,17 @@ export class FlightAwareService {
     );
 
     // 3. Calculate search window
-    const { startDate, endDate } = this.getPickupSearchWindow(normalizedPickupDate);
+    const { startDate, endDate, pickupDateEndUtc } =
+      this.getPickupSearchWindow(normalizedPickupDate);
 
-    // Determine which API to use based on how far in the future
+    // Use live API only when the full Lagos pickup date fits within AeroAPI's 48h live horizon.
     const now = new Date();
-    const diffDays = differenceInDays(startDate, now);
-    const useLiveAPI = diffDays < 2;
+    const maxEndDate = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+    const useLiveAPI = pickupDateEndUtc.getTime() <= maxEndDate.getTime();
 
     let result: InternalFlightResult;
 
     if (useLiveAPI) {
-      const maxEndDate = new Date(now);
-      maxEndDate.setUTCDate(maxEndDate.getUTCDate() + 2);
       const cappedEndDate = new Date(Math.min(endDate.getTime(), maxEndDate.getTime()));
 
       result = await this.fetchLiveFlight(
@@ -140,7 +141,12 @@ export class FlightAwareService {
         normalizedPickupDate,
       );
     } else {
-      result = await this.fetchScheduledFlight(normalizedFlightNumber, startDate, endDate);
+      result = await this.fetchScheduledFlight(
+        normalizedFlightNumber,
+        startDate,
+        endDate,
+        normalizedPickupDate,
+      );
     }
 
     // Convert result to exception or return flight
@@ -227,7 +233,11 @@ export class FlightAwareService {
 
   // Private methods
 
-  private getPickupSearchWindow(pickupDate: string): { startDate: Date; endDate: Date } {
+  private getPickupSearchWindow(pickupDate: string): {
+    startDate: Date;
+    endDate: Date;
+    pickupDateEndUtc: Date;
+  } {
     const isDateOnly = ISO_DATE_ONLY_REGEX.test(pickupDate);
     const dateOnlyUtc = parseIsoDateOnlyToUtc(pickupDate);
     if (isDateOnly && !dateOnlyUtc) {
@@ -243,7 +253,10 @@ export class FlightAwareService {
     endDate.setUTCDate(endDate.getUTCDate() + 1);
     endDate.setUTCHours(endDate.getUTCHours() + 12, 0, 0, 0);
 
-    return { startDate, endDate };
+    // End of calendar day in Africa/Lagos (UTC+1) is 23:00Z on the same UTC date.
+    const pickupDateEndUtc = new Date(baseUtcDate.getTime() + 23 * 60 * 60 * 1000);
+
+    return { startDate, endDate, pickupDateEndUtc };
   }
 
   private normalizePickupDate(value: string): string {
@@ -286,7 +299,7 @@ export class FlightAwareService {
     const end = toFlightAwareDateTime(endDate);
 
     const tryFlightNumber = async (flightNum: string): Promise<InternalFlightResult | null> => {
-      const apiUrl = `/flights/${flightNum}?start=${start}&end=${end}`;
+      const apiUrl = `/flights/${encodeURIComponent(flightNum)}?start=${start}&end=${end}`;
       this.logger.debug({ apiUrl }, "FlightAware LIVE API request");
 
       try {
@@ -334,23 +347,18 @@ export class FlightAwareService {
     flightNumber: string,
     startDate: Date,
     endDate: Date,
+    pickupDate: string,
   ): Promise<InternalFlightResult> {
     const startDateStr = startDate.toISOString().split("T")[0];
     const endDateStr = endDate.toISOString().split("T")[0];
 
     const tryScheduledFlight = async (flightNum: string): Promise<InternalFlightResult | null> => {
-      const match2 = /^([A-Z0-9]{2})(\d{1,5})$/i.exec(flightNum);
-      const match3 = /^([A-Z0-9]{3})(\d{1,5})$/i.exec(flightNum);
-      const match = match2 || match3;
-
-      if (!match) {
+      const parts = parseFlightNumberParts(flightNum);
+      if (!parts) {
         return { type: "notFound" };
       }
 
-      const airlineCode = match[1].toUpperCase();
-      const flightNumDigits = match[2];
-
-      const apiUrl = `/schedules/${startDateStr}/${endDateStr}?airline=${airlineCode}&flight_number=${flightNumDigits}`;
+      const apiUrl = `/schedules/${startDateStr}/${endDateStr}?airline=${encodeURIComponent(parts.airlineCode)}&flight_number=${encodeURIComponent(parts.flightNumDigits)}`;
       this.logger.debug({ apiUrl }, "FlightAware SCHEDULES API request");
 
       try {
@@ -361,7 +369,11 @@ export class FlightAwareService {
           return { type: "notFound" };
         }
 
-        const scheduledFlight = this.findScheduledFlight(data.scheduled, flightNum);
+        const scheduledFlight = this.findScheduledFlight(data.scheduled, flightNum, pickupDate);
+        if (!scheduledFlight) {
+          return { type: "notFound" };
+        }
+
         return await this.buildScheduledSuccessResult(scheduledFlight, flightNumber);
       } catch (error) {
         return this.handleApiError(error, flightNum, "fetchScheduledFlight");
@@ -381,24 +393,11 @@ export class FlightAwareService {
   }
 
   private convertIATAToICAO(flightNumber: string): string | null {
-    const match2 = /^([A-Z0-9]{2})(\d{1,5})$/i.exec(flightNumber);
-    const match3 = /^([A-Z0-9]{3})(\d{1,5})$/i.exec(flightNumber);
+    const parts = parseFlightNumberParts(flightNumber);
+    if (!parts) return null;
 
-    let airlineCode: string | null = null;
-    let flightNum: string | null = null;
-
-    if (match2?.[1]) {
-      airlineCode = match2[1].toUpperCase();
-      flightNum = match2[2];
-    } else if (match3?.[1]) {
-      airlineCode = match3[1].toUpperCase();
-      flightNum = match3[2];
-    }
-
-    if (!airlineCode || !flightNum) return null;
-
-    const icaoCode = IATA_TO_ICAO_MAP[airlineCode];
-    return icaoCode ? `${icaoCode}${flightNum}` : null;
+    const icaoCode = IATA_TO_ICAO_MAP[parts.airlineCode];
+    return icaoCode ? `${icaoCode}${parts.flightNumDigits}` : null;
   }
 
   private handleApiError(
@@ -437,11 +436,15 @@ export class FlightAwareService {
     nextFlightDate: string | null;
   } {
     const now = new Date();
-    let matchingFlight: FlightAwareFlightLeg | null = null;
+    const matchingFlights: FlightAwareFlightLeg[] = [];
     let landedFlight: FlightAwareFlightLeg | null = null;
     let nextFlightDate: string | null = null;
 
     for (const flight of flights) {
+      if (flight.cancelled) {
+        continue;
+      }
+
       const arrival = this.getFlightArrivalFields(flight);
       const scheduledArrivalDate = new Date(arrival.scheduledArrival);
       const currentArrivalDate = new Date(arrival.arrivalTime);
@@ -449,15 +452,28 @@ export class FlightAwareService {
 
       if (scheduledLocaleDateStr === pickupDateStr) {
         if (currentArrivalDate < now) {
-          landedFlight = flight;
+          if (
+            !landedFlight ||
+            this.isLagosDestination(flight.destination.code_iata, flight.destination.code)
+          ) {
+            landedFlight = flight;
+          }
         } else {
-          matchingFlight = flight;
-          break;
+          matchingFlights.push(flight);
         }
       } else if (currentArrivalDate > now && !nextFlightDate) {
         nextFlightDate = scheduledLocaleDateStr;
       }
     }
+
+    const upcomingLagosFlight = matchingFlights.find((flight) =>
+      this.isLagosDestination(flight.destination.code_iata, flight.destination.code),
+    );
+    const hasLandedLagosFlight =
+      landedFlight !== null &&
+      this.isLagosDestination(landedFlight.destination.code_iata, landedFlight.destination.code);
+    const matchingFlight =
+      upcomingLagosFlight ?? (hasLandedLagosFlight ? null : (matchingFlights[0] ?? null));
 
     return { matchingFlight, landedFlight, nextFlightDate };
   }
@@ -465,15 +481,39 @@ export class FlightAwareService {
   private findScheduledFlight(
     scheduled: FlightAwareScheduledFlight[],
     flightNum: string,
-  ): FlightAwareScheduledFlight {
+    pickupDateStr: string,
+  ): FlightAwareScheduledFlight | null {
     const normalizedFlight = flightNum.toUpperCase();
+    const matchingDate = scheduled.filter((flight) => {
+      const scheduledArrival = flight.scheduled_in ?? flight.scheduled_on;
+      if (!scheduledArrival) {
+        return false;
+      }
+      const arrivalDate = new Date(scheduledArrival);
+      return (
+        !Number.isNaN(arrivalDate.getTime()) &&
+        this.toLocaleDateString(arrivalDate) === pickupDateStr
+      );
+    });
+    if (matchingDate.length === 0) {
+      return null;
+    }
+
+    const lagosFlights = matchingDate.filter((flight) =>
+      this.isLagosDestination(flight.destination_iata ?? undefined, flight.destination),
+    );
+    const pool = lagosFlights.length > 0 ? lagosFlights : matchingDate;
+
     return (
-      scheduled.find(
+      pool.find(
         (flight) =>
           flight.ident_iata?.toUpperCase() === normalizedFlight ||
           flight.actual_ident_iata?.toUpperCase() === normalizedFlight ||
-          flight.ident?.toUpperCase() === normalizedFlight,
-      ) ?? scheduled[0]
+          flight.ident?.toUpperCase() === normalizedFlight ||
+          flight.ident_icao?.toUpperCase() === normalizedFlight,
+      ) ??
+      pool[0] ??
+      null
     );
   }
 
@@ -526,28 +566,27 @@ export class FlightAwareService {
     const actualArrival = scheduledFlight.actual_in ?? scheduledFlight.actual_on ?? undefined;
     const arrival = this.resolveArrivalTime(scheduledArrival, estimatedArrival, actualArrival);
 
-    // Fetch airport info for destination details
+    // Fetch cached airport info only for supported Lagos destinations so non-Lagos lookups don't waste AeroAPI calls.
     let destinationName: string | undefined;
     let destinationCity: string | undefined;
     let originName: string | undefined;
     let originTimezone: string | undefined;
 
-    const [destinationResult, originResult] = await Promise.allSettled([
-      this.httpClient.get<{ name?: string; city?: string }>(
-        `/airports/${scheduledFlight.destination}`,
-      ),
-      this.httpClient.get<{ name?: string; timezone?: string }>(
-        `/airports/${scheduledFlight.origin}`,
-      ),
-    ]);
+    if (
+      this.isLagosDestination(
+        scheduledFlight.destination_iata ?? undefined,
+        scheduledFlight.destination,
+      )
+    ) {
+      const [destinationInfo, originInfo] = await Promise.all([
+        this.getCachedAirportInfo(scheduledFlight.destination),
+        this.getCachedAirportInfo(scheduledFlight.origin),
+      ]);
 
-    if (destinationResult.status === "fulfilled") {
-      destinationName = destinationResult.value?.data?.name;
-      destinationCity = destinationResult.value?.data?.city;
-    }
-    if (originResult.status === "fulfilled") {
-      originName = originResult.value?.data?.name;
-      originTimezone = originResult.value?.data?.timezone;
+      destinationName = destinationInfo?.name;
+      destinationCity = destinationInfo?.city;
+      originName = originInfo?.name;
+      originTimezone = originInfo?.timezone;
     }
     const flightId =
       scheduledFlight.fa_flight_id || `${flightNumber}-${scheduledDeparture.replace(/\D/g, "")}`;
@@ -602,12 +641,52 @@ export class FlightAwareService {
     };
   }
 
+  private isLagosDestination(
+    destinationIATA: string | undefined,
+    destinationICAO: string | undefined,
+  ): boolean {
+    const code = this.normalizeDestinationCode(destinationIATA, destinationICAO);
+    return Boolean(code && SUPPORTED_PICKUP_DESTINATIONS.has(code));
+  }
+
+  private async getCachedAirportInfo(code: string): Promise<CachedAirportInfo | undefined> {
+    if (!code) {
+      return undefined;
+    }
+
+    const cached = await this.cacheService.getAirport?.(code);
+    if (cached) {
+      return cached;
+    }
+
+    try {
+      const response = await this.httpClient.get<CachedAirportInfo>(
+        `/airports/${encodeURIComponent(code)}`,
+      );
+      const info: CachedAirportInfo = {
+        name: response?.data?.name,
+        city: response?.data?.city,
+        timezone: response?.data?.timezone,
+      };
+      if (info.name || info.city || info.timezone) {
+        await this.cacheService.setAirport?.(code, info);
+      }
+      return info;
+    } catch {
+      return undefined;
+    }
+  }
+
   private normalizeDestinationCode(
     destinationIATA: string | undefined,
     destinationICAO: string | undefined,
   ): string | undefined {
-    const normalizedIata = destinationIATA?.trim();
-    return normalizedIata || (destinationICAO === "DNMM" ? "LOS" : undefined);
+    const normalizedIata = destinationIATA?.trim().toUpperCase();
+    if (normalizedIata) {
+      return normalizedIata;
+    }
+    const normalizedCode = destinationICAO?.trim().toUpperCase();
+    return normalizedCode === "DNMM" || normalizedCode === "LOS" ? "LOS" : undefined;
   }
 
   private getFlightArrivalFields(flight: FlightAwareFlightLeg): {
@@ -653,12 +732,12 @@ export class FlightAwareService {
 
   private toLocaleDateString(date: Date): string {
     const formatter = new Intl.DateTimeFormat("en-CA", {
-      timeZone: this.timezone,
+      timeZone: "Africa/Lagos",
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
     });
-    return formatter.format(date); // Returns "YYYY-MM-DD"
+    return formatter.format(date); // Returns "YYYY-MM-DD" in Africa/Lagos
   }
 
   private formatLocaleTime(timeUTC: string): string {

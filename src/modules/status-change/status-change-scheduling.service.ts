@@ -1,6 +1,6 @@
 import { InjectQueue } from "@nestjs/bullmq";
 import { Injectable } from "@nestjs/common";
-import { BookingStatus, BookingType, PaymentStatus } from "@prisma/client";
+import { BookingStatus, BookingType, FlightStatus, PaymentStatus } from "@prisma/client";
 import { Queue } from "bullmq";
 import { PinoLogger } from "nestjs-pino";
 import { ACTIVATE_AIRPORT_BOOKING, STATUS_UPDATES_QUEUE } from "../../config/constants";
@@ -20,22 +20,59 @@ export class StatusChangeSchedulingService {
   }
 
   async scheduleAirportActivation(bookingId: string, activationAt: Date): Promise<void> {
-    const delay = Math.max(0, activationAt.getTime() - Date.now());
     const jobId = this.getAirportActivationJobId(bookingId);
+    let effectiveActivationAt = activationAt;
+
+    if (this.databaseService.booking?.findUnique) {
+      const booking = await this.databaseService.booking.findUnique({
+        where: { id: bookingId },
+        select: {
+          status: true,
+          paymentStatus: true,
+          deletedAt: true,
+          airportScheduleConflictAt: true,
+          startDate: true,
+          flight: { select: { status: true } },
+          legs: {
+            select: { legStartTime: true },
+            orderBy: { legStartTime: "asc" },
+            take: 1,
+          },
+        },
+      });
+      if (booking) {
+        const flightCancelledOrDiverted =
+          booking.flight?.status === FlightStatus.CANCELLED ||
+          booking.flight?.status === FlightStatus.DIVERTED;
+        if (
+          booking.deletedAt !== null ||
+          booking.status !== BookingStatus.CONFIRMED ||
+          booking.paymentStatus !== PaymentStatus.PAID ||
+          booking.airportScheduleConflictAt !== null ||
+          flightCancelledOrDiverted
+        ) {
+          const existingJob = await this.statusUpdateQueue.getJob(jobId);
+          await this.removeJobIfNotActive(existingJob);
+          return;
+        }
+        effectiveActivationAt = booking.legs[0]?.legStartTime ?? booking.startDate;
+      }
+    }
+
+    const delay = Math.max(0, effectiveActivationAt.getTime() - Date.now());
     const payload: ActivateAirportBookingJobData = {
       type: ACTIVATE_AIRPORT_BOOKING,
       bookingId,
-      activationAt: activationAt.toISOString(),
+      activationAt: effectiveActivationAt.toISOString(),
     };
 
     try {
       const existingJob = await this.statusUpdateQueue.getJob(jobId);
-      if (existingJob) {
-        await existingJob.remove();
-      }
+      const removedExisting = existingJob ? await this.removeJobIfNotActive(existingJob) : true;
+      const targetJobId = removedExisting ? jobId : `${jobId}-${effectiveActivationAt.getTime()}`;
 
       await this.statusUpdateQueue.add(ACTIVATE_AIRPORT_BOOKING, payload, {
-        jobId,
+        jobId: targetJobId,
         delay,
         removeOnComplete: 100,
         removeOnFail: 50,
@@ -63,33 +100,13 @@ export class StatusChangeSchedulingService {
   async scheduleAirportActivationsForFlight(
     flightId: string,
     activationAt: Date,
-    conflictedBookingIds: string[] = [],
+    _conflictedBookingIds: string[] = [],
   ): Promise<void> {
     let bookings: Array<{ id: string }>;
     try {
-      const removalResults = await Promise.allSettled(
-        conflictedBookingIds.map(async (bookingId) => {
-          const existingJob = await this.statusUpdateQueue.getJob(
-            this.getAirportActivationJobId(bookingId),
-          );
-          await existingJob?.remove();
-        }),
-      );
-      for (const [index, result] of removalResults.entries()) {
-        if (result.status === "rejected") {
-          this.logger.warn(
-            {
-              bookingId: conflictedBookingIds[index],
-              error: result.reason instanceof Error ? result.reason.message : String(result.reason),
-            },
-            "Failed to remove conflicted airport activation job",
-          );
-        }
-      }
       bookings = await this.databaseService.booking.findMany({
         where: {
           flightId,
-          id: { notIn: conflictedBookingIds },
           type: BookingType.AIRPORT_PICKUP,
           status: BookingStatus.CONFIRMED,
           paymentStatus: PaymentStatus.PAID,
@@ -125,6 +142,32 @@ export class StatusChangeSchedulingService {
       throw new Error(
         `Failed to schedule ${failedSchedulingResults.length} airport activations for flight ${flightId}: ${reason}`,
       );
+    }
+  }
+
+  private async removeJobIfNotActive(
+    job: Awaited<ReturnType<Queue<StatusUpdateJobData>["getJob"]>>,
+  ): Promise<boolean> {
+    if (!job) {
+      return true;
+    }
+    const state = typeof job.getState === "function" ? await job.getState() : undefined;
+    if (state === "active") {
+      return false;
+    }
+    try {
+      await job.remove();
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.toLowerCase().includes("lock")) {
+        this.logger.warn(
+          { jobId: job.id, error: message },
+          "Existing airport activation job locked",
+        );
+        return false;
+      }
+      throw error;
     }
   }
 

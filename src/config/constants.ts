@@ -7,6 +7,7 @@ export const DOMAIN_OUTBOX_QUEUE = "domain-outbox-queue";
 export const FLIGHT_ALERTS_QUEUE = "flight-alerts-queue";
 export const WHATSAPP_AGENT_QUEUE = "whatsapp-agent-queue";
 export const CREATE_FLIGHT_ALERT_JOB = "create-flight-alert";
+export const DISABLE_FLIGHT_ALERT_JOB = "disable-flight-alert";
 export const PROCESS_WHATSAPP_INBOUND_JOB = "process-whatsapp-inbound";
 export const PROCESS_WHATSAPP_OUTBOX_JOB = "process-whatsapp-outbox";
 export const PROCESS_WHATSAPP_ACCOUNT_LINK_NOTIFICATION_JOB =

@@ -1,6 +1,14 @@
 import { Injectable } from "@nestjs/common";
-import { BookingType, NotificationInboxType, NotificationOutboxEventType } from "@prisma/client";
-import { formatFlightOperationalTime } from "../../../shared/flight-notification.helper";
+import {
+  BookingType,
+  type Flight,
+  NotificationInboxType,
+  NotificationOutboxEventType,
+} from "@prisma/client";
+import {
+  buildFlightArrivalLocation,
+  formatFlightOperationalTime,
+} from "../../../shared/flight-notification.helper";
 import type { BookingWithRelations } from "../../../types";
 import { CHAUFFEUR_RECIPIENT_TYPE } from "../notification.const";
 import { NotificationType } from "../notification.interface";
@@ -10,7 +18,7 @@ import type { HandlerEvent, OutboxEventHandler } from "./outbox-event-handler.in
 const SUBTYPE = "BOOKING_STATUS_CHANGED";
 
 export type BookingStatusChangedInput = {
-  booking: BookingWithRelations;
+  booking: BookingWithRelations & { flight?: Flight | null };
   oldStatus: string;
   newStatus: string;
   showReviewRequest?: boolean;
@@ -66,6 +74,18 @@ export class BookingStatusChangedHandler implements OutboxEventHandler<BookingSt
       booking.type === BookingType.AIRPORT_PICKUP &&
       booking.chauffeurId
     ) {
+      const expectedArrivalDate =
+        booking.flight?.actualArrival ??
+        booking.flight?.estimatedArrival ??
+        booking.flight?.scheduledArrival ??
+        booking.startDate;
+      const arrivalLocation = booking.flight
+        ? buildFlightArrivalLocation(
+            booking.flight.destinationCodeIATA ?? booking.flight.destinationCode,
+            booking.flight.arrivalTerminal,
+            booking.flight.arrivalGate,
+          )
+        : booking.pickupLocation;
       const chauffeurJob = this.notificationService.buildFlightUpdateJobData({
         statusEventId: `airport-active-${booking.updatedAt.toISOString()}`,
         booking,
@@ -74,9 +94,9 @@ export class BookingStatusChangedHandler implements OutboxEventHandler<BookingSt
         title: "Airport trip ready",
         body: "After drop-off, use your secure link to complete this trip.",
         flightNumber: booking.flightNumber ?? "Airport pickup",
-        expectedArrival: formatFlightOperationalTime(booking.startDate),
+        expectedArrival: formatFlightOperationalTime(expectedArrivalDate),
         pickupActivationTime: formatFlightOperationalTime(booking.startDate),
-        arrivalLocation: booking.pickupLocation,
+        arrivalLocation,
       });
       if (chauffeurJob) {
         chauffeurJob.airportCompletionLink = true;

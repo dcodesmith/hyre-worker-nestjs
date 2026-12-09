@@ -1,11 +1,18 @@
 import { OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Inject } from "@nestjs/common";
-import { Job } from "bullmq";
+import { Job, UnrecoverableError } from "bullmq";
 import { PinoLogger } from "nestjs-pino";
-import { CREATE_FLIGHT_ALERT_JOB, FLIGHT_ALERTS_QUEUE } from "../../config/constants";
+import {
+  CREATE_FLIGHT_ALERT_JOB,
+  DISABLE_FLIGHT_ALERT_JOB,
+  FLIGHT_ALERTS_QUEUE,
+} from "../../config/constants";
 import { captureTerminalJobFailure } from "../infra/queue-infra/bullmq-telemetry";
-import type { FlightAlertJobData } from "./flightaware-alert.interface";
+import { FlightAwareApiException, FlightRecordNotFoundException } from "./flightaware.error";
+import type { DisableFlightAlertJobData, FlightAlertJobData } from "./flightaware-alert.interface";
 import { FlightAwareAlertService } from "./flightaware-alert.service";
+
+type FlightAlertsQueueJobData = FlightAlertJobData | DisableFlightAlertJobData;
 
 @Processor(FLIGHT_ALERTS_QUEUE)
 export class FlightAlertProcessor extends WorkerHost {
@@ -17,35 +24,41 @@ export class FlightAlertProcessor extends WorkerHost {
     this.logger.setContext(FlightAlertProcessor.name);
   }
 
-  async process(job: Job<FlightAlertJobData, void, string>): Promise<{ success: boolean }> {
+  async process(job: Job<FlightAlertsQueueJobData, void, string>): Promise<{ success: boolean }> {
     this.logger.info(
       {
         jobName: job.name,
         jobId: job.id,
         flightId: job.data.flightId,
-        flightNumber: job.data.flightNumber,
       },
       "Processing flight alert job",
     );
 
     try {
       if (job.name === CREATE_FLIGHT_ALERT_JOB) {
-        const alertId = await this.flightAwareAlertService.getOrCreateFlightAlert(
-          job.data.flightId,
-          {
-            flightNumber: job.data.flightNumber,
-            departureTime: new Date(job.data.departureTime),
-            originCode: job.data.originCode,
-            originTimezone: job.data.originTimezone,
-            destinationIATA: job.data.destinationIATA,
-          },
-        );
+        const data = job.data as FlightAlertJobData;
+        const alertId = await this.flightAwareAlertService.getOrCreateFlightAlert(data.flightId, {
+          flightNumber: data.flightNumber,
+          departureTime: new Date(data.departureTime),
+          originCode: data.originCode,
+          originTimezone: data.originTimezone,
+          destinationCode: data.destinationCode,
+          destinationIATA: data.destinationIATA,
+        });
 
         this.logger.info(
-          { flightId: job.data.flightId, alertId },
-          "Flight alert created successfully",
+          { flightId: data.flightId, alertId },
+          alertId
+            ? "Flight alert created successfully"
+            : "Flight alert skipped (no active paid bookings)",
         );
 
+        return { success: true };
+      }
+
+      if (job.name === DISABLE_FLIGHT_ALERT_JOB) {
+        const data = job.data as DisableFlightAlertJobData;
+        await this.flightAwareAlertService.disableFlightAlert(data.alertId);
         return { success: true };
       }
 
@@ -56,18 +69,24 @@ export class FlightAlertProcessor extends WorkerHost {
           jobName: job.name,
           jobId: job.id,
           flightId: job.data.flightId,
-          flightNumber: job.data.flightNumber,
           error: error instanceof Error ? error.message : String(error),
           stack: error instanceof Error ? error.stack : undefined,
         },
         "Failed to process flight alert job",
       );
+      if (
+        error instanceof FlightRecordNotFoundException ||
+        (error instanceof FlightAwareApiException && error.isPermanent)
+      ) {
+        throw new UnrecoverableError(error.message);
+      }
+
       throw error; // Re-throw to trigger retry mechanism
     }
   }
 
   @OnWorkerEvent("completed")
-  onCompleted(job: Job<FlightAlertJobData>): void {
+  onCompleted(job: Job<FlightAlertsQueueJobData>): void {
     const duration = job.finishedOn && job.processedOn ? job.finishedOn - job.processedOn : "N/A";
     this.logger.info(
       { jobName: job.name, jobId: job.id, durationMs: duration, flightId: job.data.flightId },
@@ -76,7 +95,7 @@ export class FlightAlertProcessor extends WorkerHost {
   }
 
   @OnWorkerEvent("failed")
-  onFailed(job: Job<FlightAlertJobData> | undefined, error: Error): void {
+  onFailed(job: Job<FlightAlertsQueueJobData> | undefined, error: Error): void {
     captureTerminalJobFailure(job, error, FLIGHT_ALERTS_QUEUE);
     if (!job) {
       this.logger.error(
@@ -91,7 +110,6 @@ export class FlightAlertProcessor extends WorkerHost {
         jobName: job.name,
         jobId: job.id,
         flightId: job.data.flightId,
-        flightNumber: job.data.flightNumber,
         error: error.message,
         stack: error.stack,
         attempts: job.attemptsMade,
@@ -102,7 +120,7 @@ export class FlightAlertProcessor extends WorkerHost {
   }
 
   @OnWorkerEvent("active")
-  onActive(job: Job<FlightAlertJobData>): void {
+  onActive(job: Job<FlightAlertsQueueJobData>): void {
     this.logger.info(
       {
         jobName: job.name,
@@ -120,7 +138,7 @@ export class FlightAlertProcessor extends WorkerHost {
   }
 
   @OnWorkerEvent("progress")
-  onProgress(job: Job<FlightAlertJobData>, progress: number | object): void {
+  onProgress(job: Job<FlightAlertsQueueJobData>, progress: number | object): void {
     this.logger.debug(
       { jobName: job.name, jobId: job.id, flightId: job.data.flightId, progress },
       "Job progress",

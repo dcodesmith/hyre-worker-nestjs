@@ -25,6 +25,7 @@ export type FlightStatusUpdatedInput = {
     operationalBody: string;
     customerTitle?: string;
     customerBody?: string;
+    bookingIds?: string[];
   }>;
 };
 
@@ -38,7 +39,11 @@ export class FlightStatusUpdatedHandler implements OutboxEventHandler<FlightStat
     const events: HandlerEvent[] = [];
 
     for (const notification of input.notifications) {
+      const targetBookingIds = notification.bookingIds ? new Set(notification.bookingIds) : null;
       for (const booking of input.bookings) {
+        if (targetBookingIds && !targetBookingIds.has(booking.id)) {
+          continue;
+        }
         this.addOperationalEvent(events, input, booking, notification, FLEET_OWNER_RECIPIENT_TYPE);
         if (booking.chauffeur) {
           this.addOperationalEvent(events, input, booking, notification, CHAUFFEUR_RECIPIENT_TYPE);

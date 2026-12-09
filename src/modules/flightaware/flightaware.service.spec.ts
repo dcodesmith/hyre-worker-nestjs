@@ -92,10 +92,8 @@ describe("FlightAwareService", () => {
       expect(service.isValidFlightNumberFormat("")).toBe(false);
     });
 
-    it("should accept numeric-prefix codes like 123456", () => {
-      // The regex accepts 2-3 alphanumeric chars + 1-5 digits
-      // "12" + "3456" matches the pattern
-      expect(service.isValidFlightNumberFormat("123456")).toBe(true);
+    it("should reject all-numeric strings like 123456", () => {
+      expect(service.isValidFlightNumberFormat("123456")).toBe(false);
     });
   });
 

@@ -77,6 +77,7 @@ type FlightAlertRecord = {
   scheduledDeparture: Date | null;
   originCode: string;
   originTimezone: string | null;
+  destinationCode?: string;
   destinationCodeIATA: string | null;
 };
 
@@ -238,6 +239,7 @@ describe("BookingConfirmationService", () => {
         include: {
           chauffeur: true,
           user: true,
+          flight: true,
           car: { include: { owner: true } },
           legs: { include: { extensions: true } },
         },
@@ -571,14 +573,16 @@ describe("BookingConfirmationService", () => {
         ],
       });
 
+      const upcomingDeparture = new Date(Date.now() + 24 * 60 * 60 * 1000);
       vi.mocked(databaseService.booking.updateMany).mockResolvedValueOnce({ count: 1 });
       vi.mocked(databaseService.booking.findUnique).mockResolvedValueOnce(mockBooking);
       findFlightForAlert.mockResolvedValueOnce({
         id: "flight-1",
         flightNumber: "BA74",
-        scheduledDeparture: new Date("2030-01-01T08:00:00.000Z"),
+        scheduledDeparture: upcomingDeparture,
         originCode: "EGLL",
         originTimezone: "Europe/London",
+        destinationCode: "DNMM",
         destinationCodeIATA: "LOS",
       });
       flightAlertQueue.add.mockReturnValueOnce(new Promise(() => undefined));
@@ -596,9 +600,10 @@ describe("BookingConfirmationService", () => {
           {
             flightId: "flight-1",
             flightNumber: "BA74",
-            departureTime: "2030-01-01T08:00:00.000Z",
+            departureTime: upcomingDeparture.toISOString(),
             originCode: "EGLL",
             originTimezone: "Europe/London",
+            destinationCode: "DNMM",
             destinationIATA: "LOS",
           },
           { jobId: "flight-alert-flight-1" },

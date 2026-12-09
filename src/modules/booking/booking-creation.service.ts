@@ -451,6 +451,11 @@ export class BookingCreationService {
 
     const arrivalTime = new Date(flight.arrivalTime);
     const departureTime = new Date(flight.scheduledDeparture);
+    const scheduledArrival = new Date(flight.scheduledArrival);
+    const estimatedArrival = flight.estimatedArrival
+      ? new Date(flight.estimatedArrival)
+      : undefined;
+    const actualArrival = flight.actualArrival ? new Date(flight.actualArrival) : undefined;
     if (Number.isNaN(arrivalTime.getTime()) || Number.isNaN(departureTime.getTime())) {
       throw new FlightAwareApiException("FlightAware returned invalid flight timing data");
     }
@@ -459,6 +464,16 @@ export class BookingCreationService {
       flightId: flight.flightId,
       arrivalTime,
       departureTime,
+      scheduledArrival: Number.isNaN(scheduledArrival.getTime()) ? arrivalTime : scheduledArrival,
+      estimatedArrival:
+        estimatedArrival && !Number.isNaN(estimatedArrival.getTime())
+          ? estimatedArrival
+          : undefined,
+      actualArrival:
+        actualArrival && !Number.isNaN(actualArrival.getTime()) ? actualArrival : undefined,
+      delayMinutes: flight.delay,
+      aircraftType: flight.aircraftType,
+      isLive: flight.isLive,
       flightNumber: flight.flightNumber,
       originCode: flight.origin,
       originCodeIATA: flight.originIATA,
