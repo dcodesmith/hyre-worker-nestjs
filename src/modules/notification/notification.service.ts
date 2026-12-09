@@ -8,6 +8,7 @@ import { NOTIFICATIONS_QUEUE } from "src/config/constants";
 import type { EnvConfig } from "../../config/env.config";
 import {
   formatCurrency,
+  getCustomerDetails,
   normaliseBookingDetails,
   normaliseExtensionDetails,
 } from "../../shared/helper";
@@ -833,25 +834,20 @@ export class NotificationService {
     } else if (recipientType === FLEET_OWNER_RECIPIENT_TYPE) {
       audience = NotificationAudience.FLEET_OWNER;
     }
-    const channels =
-      audience === NotificationAudience.CUSTOMER
-        ? [NotificationChannel.PUSH]
-        : this.recipientChannelResolver
-            .resolve({
-              audience,
-              email: recipient.email,
-              phoneNumber: recipient.phoneNumber,
-              userId: recipient.userId,
-            })
-            .filter(
-              (channel) => channel !== NotificationChannel.WHATSAPP || this.flightWhatsAppEnabled,
-            );
+    const channels = this.recipientChannelResolver
+      .resolve({
+        audience,
+        email: recipient.email,
+        phoneNumber: recipient.phoneNumber,
+        userId: recipient.userId,
+      })
+      .filter((channel) => channel !== NotificationChannel.WHATSAPP || this.flightWhatsAppEnabled);
     if (channels.length === 0) {
       return null;
     }
 
     return {
-      id: `${type}-${statusEventId}-${booking.id}-${audience}-${recipient.userId}`,
+      id: `${type}-${statusEventId}-${booking.id}-${audience}-${recipient.userId ?? "guest"}`,
       type,
       audience,
       channels,
@@ -860,7 +856,7 @@ export class NotificationService {
         [recipientType]: recipient,
       },
       pushPayload:
-        audience === NotificationAudience.CUSTOMER
+        audience === NotificationAudience.CUSTOMER && recipient.userId
           ? {
               title,
               body,
@@ -885,15 +881,20 @@ export class NotificationService {
   private getFlightUpdateRecipient(
     booking: BookingWithRelations,
     recipientType: RecipientType,
-  ): { userId: string; name: string; email?: string; phoneNumber?: string } | null {
+  ): { userId?: string; name: string; email?: string; phoneNumber?: string } | null {
     if (recipientType === CLIENT_RECIPIENT_TYPE) {
-      const userId = booking.userId ?? booking.user?.id;
-      if (!userId) {
+      const userId = booking.userId ?? booking.user?.id ?? undefined;
+      const customer = getCustomerDetails(booking);
+      const email = customer.email || undefined;
+      const phoneNumber = customer.phone_number || undefined;
+      if (!userId && !email && !phoneNumber) {
         return null;
       }
       return {
-        userId,
-        name: booking.user?.name ?? "Customer",
+        ...(userId ? { userId } : {}),
+        name: customer.name || "Customer",
+        ...(email ? { email } : {}),
+        ...(phoneNumber ? { phoneNumber } : {}),
       };
     }
 

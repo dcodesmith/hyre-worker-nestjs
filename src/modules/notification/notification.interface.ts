@@ -29,6 +29,7 @@ export enum NotificationType {
   PAYOUT_STATUS_CHANGED = "payout-status-changed",
   REFUND_STATUS_CHANGED = "refund-status-changed",
   FLIGHT_ARRIVED = "flight-arrived",
+  FLIGHT_APPROACHING = "flight-approaching",
   FLIGHT_DEPARTED = "flight-departed",
   FLIGHT_DELAYED = "flight-delayed",
   FLIGHT_CANCELLED = "flight-cancelled",
@@ -43,6 +44,7 @@ export enum NotificationType {
 
 export type FlightNotificationType =
   | NotificationType.FLIGHT_ARRIVED
+  | NotificationType.FLIGHT_APPROACHING
   | NotificationType.FLIGHT_DEPARTED
   | NotificationType.FLIGHT_DELAYED
   | NotificationType.FLIGHT_CANCELLED

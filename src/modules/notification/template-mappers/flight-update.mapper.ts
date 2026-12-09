@@ -9,6 +9,7 @@ import { BaseTemplateMapper } from "./base-template-mapper";
 
 const FLIGHT_NOTIFICATION_TYPES = new Set<NotificationType>([
   NotificationType.FLIGHT_ARRIVED,
+  NotificationType.FLIGHT_APPROACHING,
   NotificationType.FLIGHT_DEPARTED,
   NotificationType.FLIGHT_DELAYED,
   NotificationType.FLIGHT_CANCELLED,

@@ -33,6 +33,7 @@ import { HttpClientService } from "../src/modules/http-client/http-client.servic
 import { NotificationProcessor } from "../src/modules/notification/notification.processor";
 import { NotificationOutboxService } from "../src/modules/notification/notification-outbox.service";
 import { WhatsAppService } from "../src/modules/notification/whatsapp.service";
+import { ReminderService } from "../src/modules/reminder/reminder.service";
 import { StatusChangeService } from "../src/modules/status-change/status-change.service";
 import { TestDataFactory, uniqueEmail } from "./helpers";
 
@@ -1055,4 +1056,224 @@ describe("FlightAware E2E Tests", () => {
       addSpy.mockRestore();
     }
   });
+
+  it("delivers email and WhatsApp flight disruption alerts to both signed-in and guest customers", async () => {
+    const signedInUser = await factory.createUser({
+      email: uniqueEmail("disrupt-signedin"),
+      phoneNumber: "+2348033333301",
+    });
+    const owner = await factory.createFleetOwner({ phoneNumber: "+2348033333302" });
+    const car1 = await factory.createCar(owner.id);
+    const car2 = await factory.createCar(owner.id);
+
+    const flight = await databaseService.flight.create({
+      data: {
+        flightNumber: "VS411",
+        flightDate: new Date("2031-08-10"),
+        flightAwareFlightId: "VIR411-disrupt-e2e",
+        originCode: "EGLL",
+        originCodeIATA: "LHR",
+        destinationCode: "DNMM",
+        destinationCodeIATA: "LOS",
+        scheduledArrival: new Date("2031-08-10T16:00:00.000Z"),
+        status: FlightStatus.EN_ROUTE,
+        alertId: "776655",
+        alertEnabled: true,
+      },
+    });
+
+    const signedInBooking = await factory.createBooking(signedInUser.id, car1.id, {
+      startDate: new Date("2031-08-10T16:40:00.000Z"),
+      endDate: new Date("2031-08-10T18:40:00.000Z"),
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+    });
+    await databaseService.booking.update({
+      where: { id: signedInBooking.id },
+      data: { flightId: flight.id, type: BookingType.AIRPORT_PICKUP },
+    });
+
+    const guestEmail = uniqueEmail("disrupt-guest");
+    const guestBooking = await databaseService.booking.create({
+      data: {
+        bookingReference: `GUEST-${randomUUID().slice(0, 8)}`,
+        carId: car2.id,
+        userId: null,
+        guestUser: {
+          name: "Tunde Guest",
+          email: guestEmail,
+          phoneNumber: "+2348033333309",
+        },
+        type: BookingType.AIRPORT_PICKUP,
+        status: BookingStatus.CONFIRMED,
+        paymentStatus: PaymentStatus.PAID,
+        startDate: new Date("2031-08-10T16:40:00.000Z"),
+        endDate: new Date("2031-08-10T18:40:00.000Z"),
+        pickupLocation: "Murtala Muhammed International Airport",
+        returnLocation: "Ikoyi, Lagos",
+        totalAmount: 120000,
+        flightId: flight.id,
+        flightNumber: "VS411",
+      },
+    });
+
+    const webhookRes = await request(app.getHttpServer())
+      .post(buildWebhookPath(flight.id))
+      .send({
+        alert_id: 776655,
+        event_code: "cancelled",
+        long_description: "VS411 cancelled.",
+        short_description: "VS411 cancelled",
+        summary: "Cancelled",
+        flight: {
+          ident: "VS411",
+          fa_flight_id: "VIR411-disrupt-e2e",
+          cancelled: true,
+          origin: "EGLL",
+          origin_iata: "LHR",
+          destination: "DNMM",
+          destination_iata: "LOS",
+        },
+      });
+    expect(webhookRes.status).toBe(HttpStatus.OK);
+
+    const customerOutboxRows = await databaseService.notificationOutboxEvent.findMany({
+      where: {
+        bookingId: { in: [signedInBooking.id, guestBooking.id] },
+        dedupeKey: { endsWith: ":client" },
+      },
+    });
+    expect(customerOutboxRows).toHaveLength(2);
+
+    const sendEmailSpy = vi
+      .spyOn(emailService, "sendEmail")
+      .mockResolvedValue({ data: { id: "customer-flight-email" }, error: null, headers: {} });
+    const sendWhatsAppSpy = vi.spyOn(whatsAppService, "sendMessage").mockResolvedValue(undefined);
+    await notificationsQueue.pause();
+    try {
+      await dispatchOutboxEvents(customerOutboxRows.map((row) => row.id));
+      for (const row of customerOutboxRows) {
+        const job = await notificationsQueue.getJob(`notification-outbox-${row.id}`);
+        expect(job).toBeDefined();
+        await notificationProcessor.process(job as Job);
+      }
+
+      expect(sendEmailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ to: signedInUser.email, html: expect.stringContaining("VS411") }),
+      );
+      expect(sendEmailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ to: guestEmail, html: expect.stringContaining("VS411") }),
+      );
+      expect(sendWhatsAppSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ to: "+2348033333301" }),
+      );
+      expect(sendWhatsAppSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ to: "+2348033333309" }),
+      );
+    } finally {
+      await notificationsQueue.resume();
+      sendEmailSpy.mockRestore();
+      sendWhatsAppSpy.mockRestore();
+    }
+
+    const signedInInbox = await databaseService.notificationInbox.count({
+      where: { userId: signedInUser.id },
+    });
+    expect(signedInInbox).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("alerts fleet owner and chauffeur on minutes_out without spamming customer, and skips start reminders for cancelled flights", async () => {
+    const user = await factory.createUser({ email: uniqueEmail("eta-user") });
+    const owner = await factory.createFleetOwner({ phoneNumber: "+2348044444401" });
+    const chauffeur = await factory.createChauffeur({ phoneNumber: "+2348044444402" });
+    const car = await factory.createCar(owner.id);
+
+    const soonStart = new Date(Date.now() + 30 * 60 * 1000);
+    const soonEnd = new Date(soonStart.getTime() + 90 * 60 * 1000);
+
+    const flight = await databaseService.flight.create({
+      data: {
+        flightNumber: "QR1405",
+        flightDate: new Date(soonStart.toISOString().slice(0, 10)),
+        flightAwareFlightId: `QTR1405-eta-${randomUUID()}`,
+        originCode: "OTHH",
+        originCodeIATA: "DOH",
+        destinationCode: "DNMM",
+        destinationCodeIATA: "LOS",
+        scheduledArrival: new Date(soonStart.getTime() - 40 * 60 * 1000),
+        status: FlightStatus.EN_ROUTE,
+        alertId: "665544",
+        alertEnabled: true,
+      },
+    });
+
+    const booking = await factory.createBooking(user.id, car.id, {
+      startDate: soonStart,
+      endDate: soonEnd,
+      status: BookingStatus.CONFIRMED,
+      paymentStatus: PaymentStatus.PAID,
+      chauffeurId: chauffeur.id,
+    });
+    await factory.createBookingLeg(booking.id, {
+      legDate: new Date(
+        Date.UTC(soonStart.getUTCFullYear(), soonStart.getUTCMonth(), soonStart.getUTCDate()),
+      ),
+      legStartTime: soonStart,
+      legEndTime: soonEnd,
+    });
+    await databaseService.booking.update({
+      where: { id: booking.id },
+      data: { flightId: flight.id, type: BookingType.AIRPORT_PICKUP },
+    });
+
+    const etaRes = await request(app.getHttpServer())
+      .post(buildWebhookPath(flight.id))
+      .send({
+        alert_id: 665544,
+        event_code: "minutes_out",
+        long_description: "QR1405 is 60 minutes from landing.",
+        short_description: "QR1405 landing soon",
+        summary: "60 minutes out",
+        flight: {
+          ident: "QR1405",
+          fa_flight_id: flight.flightAwareFlightId,
+          estimated_in: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          origin: "OTHH",
+          origin_iata: "DOH",
+          destination: "DNMM",
+          destination_iata: "LOS",
+        },
+      });
+    expect(etaRes.status).toBe(HttpStatus.OK);
+
+    const etaOutbox = await databaseService.notificationOutboxEvent.findMany({
+      where: {
+        bookingId: booking.id,
+        dedupeKey: { contains: "flight-approaching" },
+      },
+    });
+    expect(etaOutbox).toHaveLength(2);
+    expect(etaOutbox.some((row) => row.dedupeKey.endsWith(":fleetOwner"))).toBe(true);
+    expect(etaOutbox.some((row) => row.dedupeKey.endsWith(":chauffeur"))).toBe(true);
+    expect(etaOutbox.some((row) => row.dedupeKey.endsWith(":client"))).toBe(false);
+
+    // Mark the flight cancelled and verify start reminders skip this booking.
+    await databaseService.flight.update({
+      where: { id: flight.id },
+      data: { status: FlightStatus.CANCELLED },
+    });
+    await databaseService.bookingLeg.updateMany({
+      where: { bookingId: booking.id },
+      data: { legStartTime: soonStart, legEndTime: soonEnd },
+    });
+    const reminderService = app.get(ReminderService);
+    await reminderService.sendBookingStartReminders();
+    const startReminderOutbox = await databaseService.notificationOutboxEvent.findMany({
+      where: {
+        bookingId: booking.id,
+        dedupeKey: { contains: "booking-reminder" },
+      },
+    });
+    expect(startReminderOutbox).toHaveLength(0);
+  }, 60_000);
 });

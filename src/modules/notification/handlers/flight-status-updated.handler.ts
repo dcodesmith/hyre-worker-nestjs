@@ -94,11 +94,11 @@ export class FlightStatusUpdatedHandler implements OutboxEventHandler<FlightStat
     booking: BookingWithRelations,
     notification: FlightStatusUpdatedInput["notifications"][number],
   ): void {
-    const userId = booking.userId ?? booking.user?.id;
-    if (!userId || !notification.customerTitle || !notification.customerBody) {
+    if (!notification.customerTitle || !notification.customerBody) {
       return;
     }
 
+    const userId = booking.userId ?? booking.user?.id ?? null;
     const jobData = this.buildJobData(
       input,
       booking,
@@ -107,6 +107,10 @@ export class FlightStatusUpdatedHandler implements OutboxEventHandler<FlightStat
       notification.customerTitle,
       notification.customerBody,
     );
+    if (!userId && !jobData) {
+      return;
+    }
+
     const dedupeKey = this.buildDedupeKey(
       input,
       booking.id,
@@ -116,17 +120,21 @@ export class FlightStatusUpdatedHandler implements OutboxEventHandler<FlightStat
 
     events.push({
       jobData: jobData ?? undefined,
-      inbox: {
-        userId,
-        type: NotificationInboxType.BOOKING_LIFECYCLE,
-        title: notification.customerTitle,
-        body: notification.customerBody,
-        payload: {
-          bookingId: booking.id,
-          flightId: input.flightId,
-          notificationType: notification.type,
-        },
-      },
+      ...(userId
+        ? {
+            inbox: {
+              userId,
+              type: NotificationInboxType.BOOKING_LIFECYCLE,
+              title: notification.customerTitle,
+              body: notification.customerBody,
+              payload: {
+                bookingId: booking.id,
+                flightId: input.flightId,
+                notificationType: notification.type,
+              },
+            },
+          }
+        : {}),
       dedupeKey,
       userId,
       subtype: notification.type,
