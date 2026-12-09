@@ -34,7 +34,7 @@ export class BookingStatusMapper extends BaseTemplateMapper {
       "6": this.text(templateData.endDate),
       "7": this.text(templateData.pickupLocation),
       "8": this.text(templateData.returnLocation),
-      "9": this.text(templateData.totalAmount),
+      "9": recipientType === "chauffeur" ? "N/A" : this.text(templateData.totalAmount),
     };
   }
 }
