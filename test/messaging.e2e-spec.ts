@@ -98,9 +98,10 @@ describe("Messaging E2E Tests", () => {
       MessageStatus: "delivered",
     };
 
+    const otherRouteUrl = new URL("/api/webhook/twilio", configuredWebhookUrl).toString();
     const wrongRouteSignature = twilio.getExpectedTwilioSignature(
       twilioAuthToken,
-      configuredWebhookUrl,
+      otherRouteUrl,
       params,
     );
 
