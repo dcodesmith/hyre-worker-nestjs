@@ -1,4 +1,5 @@
 import { getQueueToken } from "@nestjs/bullmq";
+import { ConfigService } from "@nestjs/config";
 import { Test, type TestingModule } from "@nestjs/testing";
 import { WhatsAppDeliveryMode, WhatsAppMessageKind } from "@prisma/client";
 import type { Job } from "bullmq";
@@ -93,6 +94,9 @@ describe("WhatsAppProcessor", () => {
   let emailService: {
     sendEmail: ReturnType<typeof vi.fn>;
   };
+  let configService: {
+    get: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -133,6 +137,9 @@ describe("WhatsAppProcessor", () => {
     emailService = {
       sendEmail: vi.fn().mockResolvedValue({ data: { id: "email-1" } }),
     };
+    configService = {
+      get: vi.fn().mockReturnValue("ops@example.com"),
+    };
 
     moduleRef = await Test.createTestingModule({
       providers: [
@@ -164,6 +171,10 @@ describe("WhatsAppProcessor", () => {
         {
           provide: EmailService,
           useValue: emailService,
+        },
+        {
+          provide: ConfigService,
+          useValue: configService,
         },
       ],
     })
@@ -892,5 +903,122 @@ describe("WhatsAppProcessor", () => {
       error,
       WHATSAPP_AGENT_QUEUE,
     );
+  });
+
+  describe("handoff ops alert", () => {
+    it("sends ops alert email on transition into HANDOFF and escapes HTML", async () => {
+      persistenceService.acquireProcessingLock.mockResolvedValue(true);
+      persistenceService.markConversationHandoff.mockResolvedValue(true);
+      persistenceService.getInboundMessageContext.mockResolvedValue({
+        id: "msg-handoff-1",
+        conversationId: "conv-handoff-1",
+        body: "AGENT <urgent>",
+        kind: WhatsAppMessageKind.TEXT,
+        mediaUrl: null,
+        mediaContentType: null,
+        rawPayload: {},
+        conversation: {
+          id: "conv-handoff-1",
+          phoneE164: "+2348011112222",
+          profileName: "Ada <VIP>",
+          status: "ACTIVE",
+          windowExpiresAt: new Date("2026-03-01T00:00:00.000Z"),
+        },
+      });
+      orchestratorService.decide.mockResolvedValue({
+        enqueueOutbox: [],
+        markAsHandoff: { reason: "USER_REQUESTED_AGENT" },
+      });
+
+      await processor.process(
+        buildJob(PROCESS_WHATSAPP_INBOUND_JOB, {
+          conversationId: "conv-handoff-1",
+          messageId: "msg-handoff-1",
+          dedupeKey: "dedupe-handoff-1",
+        }),
+      );
+
+      expect(emailService.sendEmail).toHaveBeenCalledWith({
+        to: "ops@example.com",
+        subject: "WhatsApp handoff requested (+2348011112222)",
+        html: expect.stringContaining("Ada &lt;VIP&gt;"),
+        idempotencyKey: "whatsapp-handoff_conv-handoff-1_msg-handoff-1",
+      });
+      expect(emailService.sendEmail.mock.calls[0]?.[0]?.html).toContain("AGENT &lt;urgent&gt;");
+    });
+
+    it("does not send ops alert email when conversation was already in HANDOFF", async () => {
+      persistenceService.acquireProcessingLock.mockResolvedValue(true);
+      persistenceService.markConversationHandoff.mockResolvedValue(false);
+      persistenceService.getInboundMessageContext.mockResolvedValue({
+        id: "msg-handoff-2",
+        conversationId: "conv-handoff-1",
+        body: "AGENT",
+        kind: WhatsAppMessageKind.TEXT,
+        mediaUrl: null,
+        mediaContentType: null,
+        rawPayload: {},
+        conversation: {
+          id: "conv-handoff-1",
+          phoneE164: "+2348011112222",
+          profileName: "Ada",
+          status: "ACTIVE",
+          windowExpiresAt: new Date("2026-03-01T00:00:00.000Z"),
+        },
+      });
+      orchestratorService.decide.mockResolvedValue({
+        enqueueOutbox: [],
+        markAsHandoff: { reason: "USER_REQUESTED_AGENT" },
+      });
+
+      await processor.process(
+        buildJob(PROCESS_WHATSAPP_INBOUND_JOB, {
+          conversationId: "conv-handoff-1",
+          messageId: "msg-handoff-2",
+          dedupeKey: "dedupe-handoff-2",
+        }),
+      );
+
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it("swallows ops alert email errors so handoff processing still completes", async () => {
+      persistenceService.acquireProcessingLock.mockResolvedValue(true);
+      persistenceService.markConversationHandoff.mockResolvedValue(true);
+      emailService.sendEmail.mockRejectedValueOnce(new Error("smtp down"));
+      persistenceService.getInboundMessageContext.mockResolvedValue({
+        id: "msg-handoff-3",
+        conversationId: "conv-handoff-1",
+        body: "AGENT",
+        kind: WhatsAppMessageKind.TEXT,
+        mediaUrl: null,
+        mediaContentType: null,
+        rawPayload: {},
+        conversation: {
+          id: "conv-handoff-1",
+          phoneE164: "+2348011112222",
+          profileName: null,
+          status: "ACTIVE",
+          windowExpiresAt: new Date("2026-03-01T00:00:00.000Z"),
+        },
+      });
+      orchestratorService.decide.mockResolvedValue({
+        enqueueOutbox: [],
+        markAsHandoff: { reason: "USER_REQUESTED_AGENT" },
+      });
+
+      await expect(
+        processor.process(
+          buildJob(PROCESS_WHATSAPP_INBOUND_JOB, {
+            conversationId: "conv-handoff-1",
+            messageId: "msg-handoff-3",
+            dedupeKey: "dedupe-handoff-3",
+          }),
+        ),
+      ).resolves.toEqual({ success: true });
+
+      expect(persistenceService.markInboundMessageProcessed).toHaveBeenCalledWith("msg-handoff-3");
+      expect(persistenceService.markInboundMessageFailed).not.toHaveBeenCalled();
+    });
   });
 });

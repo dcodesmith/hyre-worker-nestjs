@@ -64,6 +64,8 @@ describe("BookingAgentOrchestratorService", () => {
 
     expect(result.markAsHandoff).toEqual({ reason: "USER_REQUESTED_AGENT" });
     expect(result.enqueueOutbox).toHaveLength(1);
+    expect(result.enqueueOutbox[0]?.textBody).toContain("support@tripdly.com");
+    expect(result.enqueueOutbox[0]?.textBody).toContain("RESET");
     expect(bookingAgentService.invoke).not.toHaveBeenCalled();
   });
 

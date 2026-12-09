@@ -5,6 +5,7 @@ import type { InboundMessageContext, OrchestratorResult } from "./booking-agent.
 import { BookingAgentWindowPolicyService } from "./booking-agent-window-policy.service";
 import { BookingAgentStateService } from "./conversation/booking-agent-state.service";
 import { BookingAgentTurnService } from "./conversation/booking-agent-turn.service";
+import { WHATSAPP_HANDOFF_MESSAGE } from "./conversation/conversation.const";
 
 const BOOKING_AGENT_ERROR_FALLBACK_TEXT =
   "I'm having trouble processing your request. Please try again or type AGENT to speak with someone.";
@@ -36,8 +37,7 @@ export class BookingAgentOrchestratorService {
         enqueueOutbox: [
           this.buildSingleOutboxReply(context, {
             dedupeKey: `handoff-ack:${context.messageId}`,
-            textBody:
-              "A Tripdly agent will join this chat shortly. Please share your booking reference if available.",
+            textBody: WHATSAPP_HANDOFF_MESSAGE,
           }),
         ],
         markAsHandoff: { reason: "USER_REQUESTED_AGENT" },
