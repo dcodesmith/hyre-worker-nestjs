@@ -81,11 +81,10 @@ export const formatCurrency = (amount: number) => {
   }).format(amount);
 };
 
-export function getCustomerDetails(
-  booking: Prisma.BookingGetPayload<{
-    include: { user: true; guestUser: true };
-  }>,
-): { email: string; name: string; phone_number: string } {
+export function getCustomerDetails(booking: {
+  guestUser: Prisma.JsonValue | null;
+  user?: { email?: string | null; name?: string | null; phoneNumber?: string | null } | null;
+}): { email: string; name: string; phone_number: string } {
   const guestDetails =
     booking.guestUser && typeof booking.guestUser === "object" && !Array.isArray(booking.guestUser)
       ? (booking.guestUser as GuestUserDetails)
