@@ -9,6 +9,7 @@ import type { EnvConfig } from "../../../config/env.config";
 export class TwilioWebhookGuard implements CanActivate {
   private readonly authToken: string | undefined;
   private readonly webhookUrl: string | undefined;
+  private readonly authBaseUrl: string | undefined;
 
   constructor(
     private readonly configService: ConfigService<EnvConfig>,
@@ -17,6 +18,7 @@ export class TwilioWebhookGuard implements CanActivate {
     this.logger.setContext(TwilioWebhookGuard.name);
     this.authToken = this.configService.get("TWILIO_AUTH_TOKEN", { infer: true });
     this.webhookUrl = this.configService.get("TWILIO_WEBHOOK_URL", { infer: true });
+    this.authBaseUrl = this.configService.get("AUTH_BASE_URL", { infer: true });
   }
 
   canActivate(context: ExecutionContext): boolean {
@@ -28,7 +30,8 @@ export class TwilioWebhookGuard implements CanActivate {
       return false;
     }
 
-    if (!this.webhookUrl) {
+    const candidateUrls = this.resolveCandidateUrls(request);
+    if (!this.authToken || candidateUrls.length === 0) {
       this.logger.error("Twilio webhook configuration is missing");
       return false;
     }
@@ -38,19 +41,45 @@ export class TwilioWebhookGuard implements CanActivate {
       this.logger.warn("Invalid Twilio webhook body");
       return false;
     }
-    const isValid = twilio.validateRequest(this.authToken, signature, this.webhookUrl, params);
+
+    const authToken = this.authToken;
+    const isValid = candidateUrls.some((url) =>
+      twilio.validateRequest(authToken, signature, url, params),
+    );
 
     if (!isValid) {
       this.logger.warn(
         {
           signaturePreview: this.getSignaturePreview(signature),
-          webhookUrl: this.webhookUrl,
+          candidateUrls,
         },
         "Invalid Twilio webhook signature",
       );
     }
 
     return isValid;
+  }
+
+  private resolveCandidateUrls(request: Request): string[] {
+    const requestPath = request.originalUrl || request.url;
+    if (!requestPath) {
+      return this.webhookUrl ? [this.webhookUrl] : [];
+    }
+
+    const normalizedPath = `/${requestPath.replace(/^\/+/, "")}`;
+    const candidates = new Set<string>();
+    for (const baseUrl of [this.webhookUrl, this.authBaseUrl]) {
+      if (!baseUrl) {
+        continue;
+      }
+      try {
+        candidates.add(new URL(normalizedPath, baseUrl).toString());
+      } catch {
+        // Ignore malformed configured URLs
+      }
+    }
+
+    return [...candidates];
   }
 
   private getSignature(request: Request): string | null {
