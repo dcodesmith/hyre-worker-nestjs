@@ -2,6 +2,10 @@ import { Injectable } from "@nestjs/common";
 import type { BookingType } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
 import { toLogError } from "../../common/logging/error-logging.helper";
+import {
+  getDefaultPickupTime,
+  normalizeBookingTimeWindow,
+} from "../../shared/booking-time-window.helper";
 import type { ExtractedAiSearchParams } from "../ai-search/ai-search.interface";
 import { AnalyticsChannel } from "../analytics/analytics-event.schema";
 import { calculateLegCount } from "../booking/booking.helper";
@@ -263,7 +267,14 @@ export class BookingAgentSearchService {
     if (!fromDate || !toDate) {
       return 1;
     }
-    return calculateLegCount(bookingType, fromDate, toDate);
+    const pickupTime = extracted.pickupTime ?? getDefaultPickupTime(bookingType);
+    const { startDate, endDate } = normalizeBookingTimeWindow({
+      bookingType,
+      startDate: fromDate,
+      endDate: toDate,
+      pickupTime,
+    });
+    return calculateLegCount(bookingType, startDate, endDate);
   }
 
   private resolveRatePerUnit(

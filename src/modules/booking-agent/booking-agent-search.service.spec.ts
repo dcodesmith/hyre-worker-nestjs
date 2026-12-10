@@ -436,6 +436,41 @@ describe("BookingAgentSearchService", () => {
     ]);
   });
 
+  it.each([
+    {
+      label: "date-only search dates",
+      from: "2028-09-01",
+      to: "2028-09-02",
+    },
+    {
+      label:
+        "Africa/Lagos midnight search dates (as produced by parseSearchDate under TZ=Africa/Lagos)",
+      from: "2028-09-01T00:00:00+01:00",
+      to: "2028-09-02T00:00:00+01:00",
+    },
+  ])("quotes 2 DAY legs for a 2-day DAY search with $label", async ({ from, to }) => {
+    carSearchService.searchCars.mockResolvedValue(
+      buildSearchResponse([buildCar("car_prado_black", { dayRate: 65000 })], exactSearchId),
+    );
+
+    const result = await service.searchVehiclesFromExtracted(
+      {
+        make: "Toyota",
+        model: "Prado",
+        color: "Black",
+        from,
+        to,
+        bookingType: "DAY",
+        pickupTime: "9:00 AM",
+      },
+      "Looking for: black toyota prado for 2 days",
+    );
+
+    expect(result.precondition).toBeNull();
+    expect(result.exactMatches[0]?.estimateBasis).toBe("2 DAY legs");
+    expect(result.exactMatches[0]?.estimatedSubtotal).toBe(130000);
+  });
+
   it("throws timeout when car search exceeds timeout window", async () => {
     const fromDate = makeIsoDate(10);
     const toDate = makeIsoDate(12);
