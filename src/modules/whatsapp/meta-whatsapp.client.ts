@@ -2,6 +2,13 @@ import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { PinoLogger } from "nestjs-pino";
 import type { EnvConfig } from "../../config/env.config";
+import type {
+  MetaGraphErrorPayload,
+  MetaMessagesResponsePayload,
+  MetaWhatsAppApiErrorOptions,
+  MetaWhatsAppSendResult,
+  SendMetaTemplateInput,
+} from "./whatsapp.interface";
 
 const META_GRAPH_API_BASE_URL = "https://graph.facebook.com";
 const DEFAULT_META_API_VERSION = "v22.0";
@@ -21,36 +28,6 @@ const RETRYABLE_META_ERROR_CODES = new Set<number>([
   131056, // Pair rate limit hit
 ]);
 
-export interface MetaWhatsAppSendResult {
-  messageId: string;
-}
-
-export interface SendMetaTemplateInput {
-  to: string;
-  templateName: string;
-  languageCode: string;
-  bodyParameters?: ReadonlyArray<string | number>;
-}
-
-interface MetaGraphErrorPayload {
-  error?: {
-    message?: string;
-    type?: string;
-    code?: number;
-    error_subcode?: number;
-    fbtrace_id?: string;
-    error_data?: {
-      details?: string;
-    };
-  };
-}
-
-interface MetaMessagesResponsePayload {
-  messages?: Array<{
-    id?: string;
-  }>;
-}
-
 export class MetaWhatsAppNotConfiguredError extends Error {
   readonly retryable = false;
 
@@ -67,17 +44,7 @@ export class MetaWhatsAppApiError extends Error {
   readonly fbtraceId?: string;
   readonly retryable: boolean;
 
-  constructor(
-    message: string,
-    options: {
-      status?: number;
-      code?: number;
-      subcode?: number;
-      fbtraceId?: string;
-      retryable: boolean;
-      cause?: unknown;
-    },
-  ) {
+  constructor(message: string, options: MetaWhatsAppApiErrorOptions) {
     super(message, options.cause ? { cause: options.cause } : undefined);
     this.name = "MetaWhatsAppApiError";
     this.status = options.status;

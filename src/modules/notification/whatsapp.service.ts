@@ -2,7 +2,8 @@ import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { PinoLogger } from "nestjs-pino";
 import type { EnvConfig } from "../../config/env.config";
-import { MetaWhatsAppClient, type MetaWhatsAppSendResult } from "../whatsapp/meta-whatsapp.client";
+import { MetaWhatsAppClient } from "../whatsapp/meta-whatsapp.client";
+import type { MetaWhatsAppSendResult } from "../whatsapp/whatsapp.interface";
 import { Template } from "./whatsapp.interface";
 
 export { Template } from "./whatsapp.interface";
