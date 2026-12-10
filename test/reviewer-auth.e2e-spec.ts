@@ -153,20 +153,35 @@ describe("Reviewer Static OTP Auth (e2e)", () => {
       expect(createdUser).toBeNull();
     });
 
-    it("rejects redeeming static reviewer OTP as admin while still allowing ordinary emailed admin OTP sign-in", async () => {
+    it("blocks static reviewer OTP for a dual-role [user, admin] account even when requesting as user, while allowing ordinary emailed OTP sign-in", async () => {
       await factory.createUser({
         email: REVIEWER_EMAIL,
         name: "Reviewer Dual Role",
         roles: ["user", "admin"],
       });
 
-      const sendStaticResponse = await request(app.getHttpServer())
+      const sendUserResponse = await request(app.getHttpServer())
         .post("/api/auth/email-otp/send-verification-otp")
         .set("X-Client-Type", "mobile")
         .send({ email: REVIEWER_EMAIL, type: "sign-in" });
 
-      expect(sendStaticResponse.status).toBe(HttpStatus.OK);
-      expect(mockSendOTPEmail).not.toHaveBeenCalled();
+      expect(sendUserResponse.status).toBe(HttpStatus.OK);
+      expect(mockSendOTPEmail).toHaveBeenCalledTimes(1);
+      expect(mockSendOTPEmail).toHaveBeenCalledWith(
+        REVIEWER_EMAIL,
+        expect.stringMatching(/^\d{6}$/),
+      );
+
+      const userOtp = mockSendOTPEmail.mock.calls[0]?.[1] as string;
+      expect(userOtp).not.toBe(REVIEWER_OTP);
+
+      const userStaticRedeem = await request(app.getHttpServer())
+        .post("/api/auth/sign-in/email-otp")
+        .set("X-Client-Type", "mobile")
+        .send({ email: REVIEWER_EMAIL, otp: REVIEWER_OTP });
+
+      expect(userStaticRedeem.status).toBe(HttpStatus.BAD_REQUEST);
+      expect(userStaticRedeem.body).toEqual({ code: "INVALID_OTP", message: "Invalid OTP" });
 
       const adminStaticRedeem = await request(app.getHttpServer())
         .post("/api/auth/sign-in/email-otp")
@@ -176,6 +191,16 @@ describe("Reviewer Static OTP Auth (e2e)", () => {
 
       expect(adminStaticRedeem.status).toBe(HttpStatus.BAD_REQUEST);
       expect(adminStaticRedeem.body).toEqual({ code: "INVALID_OTP", message: "Invalid OTP" });
+
+      const userVerifyResponse = await request(app.getHttpServer())
+        .post("/api/auth/sign-in/email-otp")
+        .set("X-Client-Type", "mobile")
+        .send({ email: REVIEWER_EMAIL, otp: userOtp });
+
+      expect(userVerifyResponse.status).toBe(HttpStatus.OK);
+      expect(userVerifyResponse.body.user?.email).toBe(REVIEWER_EMAIL);
+
+      mockSendOTPEmail.mockClear();
 
       const sendAdminResponse = await request(app.getHttpServer())
         .post("/api/auth/email-otp/send-verification-otp")
@@ -202,6 +227,70 @@ describe("Reviewer Static OTP Auth (e2e)", () => {
       expect(adminVerifyResponse.status).toBe(HttpStatus.OK);
       expect(adminVerifyResponse.body.user?.email).toBe(REVIEWER_EMAIL);
       expect(adminVerifyResponse.body.user?.roles).toContain("admin");
+    });
+
+    it("blocks static reviewer OTP for a dual-role [user, fleetOwner] account even when requesting as user", async () => {
+      await factory.createUser({
+        email: REVIEWER_EMAIL,
+        name: "Reviewer Fleet Owner",
+        roles: ["user", "fleetOwner"],
+      });
+
+      const sendResponse = await request(app.getHttpServer())
+        .post("/api/auth/email-otp/send-verification-otp")
+        .set("X-Client-Type", "mobile")
+        .send({ email: REVIEWER_EMAIL, type: "sign-in" });
+
+      expect(sendResponse.status).toBe(HttpStatus.OK);
+      expect(mockSendOTPEmail).toHaveBeenCalledTimes(1);
+
+      const issuedOtp = mockSendOTPEmail.mock.calls[0]?.[1] as string;
+      expect(issuedOtp).not.toBe(REVIEWER_OTP);
+
+      const staticRedeem = await request(app.getHttpServer())
+        .post("/api/auth/sign-in/email-otp")
+        .set("X-Client-Type", "mobile")
+        .send({ email: REVIEWER_EMAIL, otp: REVIEWER_OTP });
+
+      expect(staticRedeem.status).toBe(HttpStatus.BAD_REQUEST);
+      expect(staticRedeem.body).toEqual({ code: "INVALID_OTP", message: "Invalid OTP" });
+
+      const validRedeem = await request(app.getHttpServer())
+        .post("/api/auth/sign-in/email-otp")
+        .set("X-Client-Type", "mobile")
+        .send({ email: REVIEWER_EMAIL, otp: issuedOtp });
+
+      expect(validRedeem.status).toBe(HttpStatus.OK);
+      expect(validRedeem.body.user?.email).toBe(REVIEWER_EMAIL);
+    });
+
+    it("rejects redeeming an already-issued static reviewer OTP as user if an excluded role is added before redemption", async () => {
+      await factory.createUser({
+        email: REVIEWER_EMAIL,
+        name: "Reviewer User Only",
+        roles: ["user"],
+      });
+
+      const sendResponse = await request(app.getHttpServer())
+        .post("/api/auth/email-otp/send-verification-otp")
+        .set("X-Client-Type", "mobile")
+        .send({ email: REVIEWER_EMAIL, type: "sign-in" });
+
+      expect(sendResponse.status).toBe(HttpStatus.OK);
+      expect(mockSendOTPEmail).not.toHaveBeenCalled();
+
+      await databaseService.user.update({
+        where: { email: REVIEWER_EMAIL },
+        data: { roles: { connect: { name: "admin" } } },
+      });
+
+      const redeemResponse = await request(app.getHttpServer())
+        .post("/api/auth/sign-in/email-otp")
+        .set("X-Client-Type", "mobile")
+        .send({ email: REVIEWER_EMAIL, otp: REVIEWER_OTP });
+
+      expect(redeemResponse.status).toBe(HttpStatus.BAD_REQUEST);
+      expect(redeemResponse.body).toEqual({ code: "INVALID_OTP", message: "Invalid OTP" });
     });
 
     it("keeps non-reviewer emails unaffected: sends real OTP email and rejects APP_REVIEW_OTP", async () => {

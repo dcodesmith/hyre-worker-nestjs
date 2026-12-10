@@ -105,6 +105,7 @@ export class AuthService implements OnModuleInit {
       roleValidation: {
         validateRoleForClient: this.validateRoleForClient.bind(this),
         validateExistingUserRole: this.validateExistingUserRole.bind(this),
+        getUserRolesByEmail: this.getUserRolesByEmail.bind(this),
         isExistingUser: this.isExistingUser.bind(this),
         assignRoleToNewUser: this.assignRoleToNewUser.bind(this),
         assignReferralCodeToNewUser: this.assignReferralCodeToNewUser.bind(this),
@@ -338,6 +339,20 @@ export class AuthService implements OnModuleInit {
 
     // Existing user - must have the role
     return user.roles.some((r) => r.name === role);
+  }
+
+  async getUserRolesByEmail(email: string): Promise<RoleName[]> {
+    const user = await this.databaseService.user.findFirst({
+      where: {
+        email: {
+          equals: email.trim(),
+          mode: "insensitive",
+        },
+      },
+      select: { roles: { select: { name: true } } },
+    });
+
+    return user ? user.roles.map((r) => r.name as RoleName) : [];
   }
 
   async isExistingUser(email: string): Promise<boolean> {

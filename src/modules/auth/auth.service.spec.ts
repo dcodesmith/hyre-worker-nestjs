@@ -1423,4 +1423,39 @@ describe("AuthService", () => {
       );
     });
   });
+
+  describe("getUserRolesByEmail", () => {
+    beforeEach(() => {
+      mockDatabaseService.user = {
+        findUnique: vi.fn(),
+        findFirst: vi.fn(),
+      };
+    });
+
+    it("returns an empty array when no user exists for the email", async () => {
+      mockDatabaseService.user?.findFirst?.mockResolvedValue(null);
+
+      await expect(service.getUserRolesByEmail("missing@example.com")).resolves.toEqual([]);
+    });
+
+    it("returns stored roles using case-insensitive trimmed email lookup", async () => {
+      mockDatabaseService.user?.findFirst?.mockResolvedValue({
+        roles: [{ name: USER }, { name: ADMIN }],
+      });
+
+      await expect(service.getUserRolesByEmail("  Reviewer@Example.com  ")).resolves.toEqual([
+        USER,
+        ADMIN,
+      ]);
+      expect(mockDatabaseService.user?.findFirst).toHaveBeenCalledWith({
+        where: {
+          email: {
+            equals: "Reviewer@Example.com",
+            mode: "insensitive",
+          },
+        },
+        select: { roles: { select: { name: true } } },
+      });
+    });
+  });
 });

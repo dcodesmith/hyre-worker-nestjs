@@ -109,6 +109,7 @@ describe("createAuth reviewer static OTP concurrency", () => {
       roleValidation: {
         validateRoleForClient: vi.fn().mockReturnValue(true),
         validateExistingUserRole: vi.fn().mockResolvedValue(true),
+        getUserRolesByEmail: vi.fn().mockResolvedValue([]),
         isExistingUser: vi.fn().mockResolvedValue(false),
         assignRoleToNewUser: vi.fn().mockResolvedValue(undefined),
         assignReferralCodeToNewUser: vi.fn().mockResolvedValue("REF12345"),

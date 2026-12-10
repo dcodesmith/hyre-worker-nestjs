@@ -54,6 +54,8 @@ export interface RoleValidationCallbacks {
   validateRoleForClient: (params: ValidateRoleForClientParams) => boolean;
   /** Validates that an existing user has the requested role */
   validateExistingUserRole: (email: string, role: RoleName) => Promise<boolean>;
+  /** Gets all stored roles for a user by email (empty array if user does not exist) */
+  getUserRolesByEmail: (email: string) => Promise<RoleName[]>;
   /** Checks whether an email already belongs to a user */
   isExistingUser: (email: string) => Promise<boolean>;
   /** Assigns a role to a newly created user (called from databaseHooks.user.create.after) */
@@ -124,19 +126,6 @@ function setPendingRole(email: string, role: RoleName): void {
     cleanupExpiredPendingRoles();
   }
   pendingRoles.set(normalizePendingRoleEmail(email), { role, timestamp: Date.now() });
-}
-
-function getPendingRole(email: string): RoleName | undefined {
-  const normalizedEmail = normalizePendingRoleEmail(email);
-  const entry = pendingRoles.get(normalizedEmail);
-  if (!entry) {
-    return undefined;
-  }
-  if (Date.now() - entry.timestamp > PENDING_ROLE_TTL_MS) {
-    pendingRoles.delete(normalizedEmail);
-    return undefined;
-  }
-  return entry.role;
 }
 
 /**
@@ -315,7 +304,7 @@ export function createAuth(options: AuthConfigOptions) {
         }
       : null;
 
-  const requestRoles = new WeakMap<Request, RoleName>();
+  const reviewerEligibleRequests = new WeakSet<Request>();
   const reviewerOtpContexts = new WeakSet<object>();
 
   const isReviewerSignIn = (email: string, type: string, request?: Request): boolean => {
@@ -326,8 +315,51 @@ export function createAuth(options: AuthConfigOptions) {
     if (normalizedEmail !== normalizedReviewerAuth.email) {
       return false;
     }
-    const effectiveRole = request ? requestRoles.get(request) : getPendingRole(normalizedEmail);
-    return effectiveRole === undefined || effectiveRole === USER;
+    if (!roleValidation) {
+      return true;
+    }
+    return Boolean(request && reviewerEligibleRequests.has(request));
+  };
+
+  const validateReviewerAuthRequest = async ({
+    path,
+    email,
+    role,
+    body,
+    request,
+    callbacks,
+  }: {
+    path: string;
+    email: string;
+    role: RoleName;
+    body: unknown;
+    request?: Request;
+    callbacks: RoleValidationCallbacks;
+  }): Promise<void> => {
+    if (
+      !normalizedReviewerAuth ||
+      normalizePendingRoleEmail(email) !== normalizedReviewerAuth.email
+    ) {
+      return;
+    }
+
+    const existingRoles = await callbacks.getUserRolesByEmail(email);
+    const accountHasExcludedRole = existingRoles.some((existingRole) => existingRole !== USER);
+
+    if (
+      path === "/sign-in/email-otp" &&
+      (role !== USER || accountHasExcludedRole) &&
+      extractOtp(body)?.trim() === normalizedReviewerAuth.otp
+    ) {
+      throw new APIError("BAD_REQUEST", {
+        code: "INVALID_OTP",
+        message: "Invalid OTP",
+      });
+    }
+
+    if (request && role === USER && !accountHasExcludedRole) {
+      reviewerEligibleRequests.add(request);
+    }
   };
 
   // Create before hook middleware for role validation
@@ -361,22 +393,14 @@ export function createAuth(options: AuthConfigOptions) {
             });
           }
 
-          if (
-            normalizedReviewerAuth &&
-            path === "/sign-in/email-otp" &&
-            role !== USER &&
-            normalizePendingRoleEmail(email) === normalizedReviewerAuth.email &&
-            extractOtp(ctx.body)?.trim() === normalizedReviewerAuth.otp
-          ) {
-            throw new APIError("BAD_REQUEST", {
-              code: "INVALID_OTP",
-              message: "Invalid OTP",
-            });
-          }
-
-          if (ctx.request) {
-            requestRoles.set(ctx.request, role);
-          }
+          await validateReviewerAuthRequest({
+            path,
+            email,
+            role,
+            body: ctx.body,
+            request: ctx.request,
+            callbacks: roleValidation,
+          });
 
           // Store the validated role for the database hook to retrieve later.
           // This is necessary because Better Auth's email-otp plugin strips
