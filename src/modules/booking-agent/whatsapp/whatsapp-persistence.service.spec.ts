@@ -619,4 +619,29 @@ describe("WhatsAppPersistenceService", () => {
       }),
     });
   });
+
+  it("returns true only on transition into HANDOFF", async () => {
+    databaseService.whatsAppConversation.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.markConversationHandoff("conv-1", "USER_REQUESTED_AGENT")).resolves.toBe(
+      true,
+    );
+    await expect(service.markConversationHandoff("conv-1", "USER_REQUESTED_AGENT")).resolves.toBe(
+      false,
+    );
+
+    expect(databaseService.whatsAppConversation.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "conv-1",
+        status: { not: "HANDOFF" },
+      },
+      data: {
+        status: "HANDOFF",
+        handoffReason: "USER_REQUESTED_AGENT",
+        handoffAt: expect.any(Date),
+      },
+    });
+  });
 });

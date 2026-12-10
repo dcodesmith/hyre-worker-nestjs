@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Injectable } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { WhatsAppDeliveryMode, WhatsAppMessageKind } from "@prisma/client";
 import { Job, type Queue } from "bullmq";
 import { PinoLogger } from "nestjs-pino";
@@ -13,6 +14,7 @@ import {
   PROCESS_WHATSAPP_OUTBOX_JOB,
   WHATSAPP_AGENT_QUEUE,
 } from "../../../config/constants";
+import type { EnvConfig } from "../../../config/env.config";
 import { EmailService } from "../../email/email.service";
 import { captureTerminalJobFailure } from "../../infra/queue-infra/bullmq-telemetry";
 import {
@@ -51,9 +53,20 @@ type WhatsAppAgentJobData =
   | ProcessWhatsAppInactivityNudgeJobData
   | ProcessWhatsAppInactivityClearJobData;
 
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 @Injectable()
 @Processor(WHATSAPP_AGENT_QUEUE, { concurrency: 10 })
 export class WhatsAppProcessor extends WorkerHost {
+  private readonly operationsEmail: string;
+
   constructor(
     private readonly persistenceService: WhatsAppPersistenceService,
     private readonly bookingAgentOrchestratorService: BookingAgentOrchestratorService,
@@ -61,11 +74,13 @@ export class WhatsAppProcessor extends WorkerHost {
     private readonly senderService: WhatsAppSenderService,
     private readonly audioTranscriptionService: WhatsAppAudioTranscriptionService,
     private readonly emailService: EmailService,
+    configService: ConfigService<EnvConfig>,
     private readonly logger: PinoLogger,
     @InjectQueue(WHATSAPP_AGENT_QUEUE)
     private readonly whatsappAgentQueue: Queue<WhatsAppAgentJobData>,
   ) {
     super();
+    this.operationsEmail = configService.get("OPERATIONS_EMAIL", { infer: true }) ?? "";
     this.logger.setContext(WhatsAppProcessor.name);
   }
 
@@ -157,7 +172,7 @@ export class WhatsAppProcessor extends WorkerHost {
       const orchestratorContext = await this.buildOrchestratorContext(context, traceId);
 
       const result = await this.bookingAgentOrchestratorService.decide(orchestratorContext);
-      await this.handleInboundOrchestratorResult(result, context.conversationId, messageId);
+      await this.handleInboundOrchestratorResult(result, context);
       if (isHandoffReset) {
         await this.persistenceService.clearConversationHandoff(conversationId);
       }
@@ -235,22 +250,64 @@ export class WhatsAppProcessor extends WorkerHost {
 
   private async handleInboundOrchestratorResult(
     result: OrchestratorResult,
-    conversationId: string,
-    messageId: string,
+    context: InboundMessageContextRecord,
   ): Promise<void> {
     for (const outbound of result.enqueueOutbox) {
       await this.senderService.enqueueOutbound(outbound);
     }
 
     if (result.markAsHandoff) {
-      await this.persistenceService.markConversationHandoff(
-        conversationId,
+      const transitioned = await this.persistenceService.markConversationHandoff(
+        context.conversationId,
         result.markAsHandoff.reason,
       );
+      if (transitioned) {
+        await this.notifyOperationsOfHandoff(context, result.markAsHandoff.reason);
+      }
     }
 
     if (!result.markAsHandoff && this.isNudgeableStage(result.resultingStage)) {
-      await this.scheduleInactivityNudge(conversationId, messageId);
+      await this.scheduleInactivityNudge(context.conversationId, context.id);
+    }
+  }
+
+  private async notifyOperationsOfHandoff(
+    context: InboundMessageContextRecord,
+    reason: string,
+  ): Promise<void> {
+    if (!this.operationsEmail) {
+      this.logger.warn(
+        { conversationId: context.conversationId, reason },
+        "Skipping WhatsApp handoff ops alert because OPERATIONS_EMAIL is not configured",
+      );
+      return;
+    }
+
+    const phone = escapeHtml(context.conversation.phoneE164);
+    const profileName = context.conversation.profileName
+      ? escapeHtml(context.conversation.profileName)
+      : "Unknown";
+    const messageText = context.body ? escapeHtml(context.body) : "(no text)";
+    const escapedReason = escapeHtml(reason);
+    const escapedConversationId = escapeHtml(context.conversationId);
+
+    try {
+      await this.emailService.sendEmail({
+        to: this.operationsEmail,
+        subject: `WhatsApp handoff requested (${context.conversation.phoneE164})`,
+        html: `<p>A customer requested human assistance on WhatsApp.</p><ul><li><strong>Phone:</strong> ${phone}</li><li><strong>Name:</strong> ${profileName}</li><li><strong>Reason:</strong> ${escapedReason}</li><li><strong>Message:</strong> ${messageText}</li><li><strong>Conversation ID:</strong> ${escapedConversationId}</li></ul>`,
+        idempotencyKey: `whatsapp-handoff_${context.conversationId}_${context.id}`,
+      });
+    } catch (error) {
+      this.logger.warn(
+        {
+          conversationId: context.conversationId,
+          messageId: context.id,
+          reason,
+          err: toLogError(error),
+        },
+        "Failed to send WhatsApp handoff ops alert email",
+      );
     }
   }
 

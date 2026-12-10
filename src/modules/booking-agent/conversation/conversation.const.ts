@@ -11,6 +11,8 @@ export const BOOKING_AGENT_RESPONSE_MAX_TOKENS = 4096;
 export const BOOKING_AGENT_MODEL_TIMEOUT_MS = 10_000;
 export const BOOKING_AGENT_MODEL_MAX_RETRIES = 1;
 export const BOOKING_AGENT_ANY_VEHICLE_PREFERENCE = "ANY";
+export const WHATSAPP_HANDOFF_MESSAGE =
+  "A Tripdly agent has been notified and will join this chat shortly. Please share your booking reference if available, or email support@tripdly.com for urgent help. Reply RESET anytime to restart the automated assistant.";
 const BOOKING_AGENT_SERVICE_UNAVAILABLE_PREFIX = "This service is temporarily unavailable.";
 
 /**

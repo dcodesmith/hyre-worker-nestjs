@@ -32,6 +32,7 @@ export const INBOUND_MESSAGE_CONTEXT_SELECT = Prisma.validator<Prisma.WhatsAppMe
     select: {
       id: true,
       phoneE164: true,
+      profileName: true,
       status: true,
       windowExpiresAt: true,
       lastInboundAt: true,
@@ -561,15 +562,19 @@ export class WhatsAppPersistenceService {
     return message;
   }
 
-  async markConversationHandoff(conversationId: string, reason: string): Promise<void> {
-    await this.databaseService.whatsAppConversation.update({
-      where: { id: conversationId },
+  async markConversationHandoff(conversationId: string, reason: string): Promise<boolean> {
+    const result = await this.databaseService.whatsAppConversation.updateMany({
+      where: {
+        id: conversationId,
+        status: { not: "HANDOFF" },
+      },
       data: {
         status: "HANDOFF",
         handoffReason: reason,
         handoffAt: new Date(),
       },
     });
+    return result.count > 0;
   }
 
   async clearConversationHandoff(conversationId: string): Promise<void> {
