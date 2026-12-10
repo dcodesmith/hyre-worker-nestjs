@@ -1,46 +1,52 @@
+import { HttpStatus } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Test } from "@nestjs/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import {
-  MetaWhatsAppApiError,
+  createAxiosErrorWithRequest,
+  createAxiosErrorWithResponse,
+  createMockAxiosInstance,
+  createMockHttpClientService,
+} from "../http-client/http-client.fixtures";
+import { HttpClientService } from "../http-client/http-client.service";
+import {
   MetaWhatsAppClient,
-  MetaWhatsAppNotConfiguredError,
   normalizeMetaRecipientPhone,
   sanitizeMetaTemplateParameter,
 } from "./meta-whatsapp.client";
-
-async function createClient(
-  config: Record<string, string | undefined>,
-): Promise<MetaWhatsAppClient> {
-  const module = await Test.createTestingModule({
-    providers: [
-      MetaWhatsAppClient,
-      {
-        provide: ConfigService,
-        useValue: {
-          get: vi.fn((key: string) => config[key]),
-        },
-      },
-    ],
-  })
-    .useMocker(mockPinoLoggerToken)
-    .compile();
-
-  return module.get(MetaWhatsAppClient);
-}
+import { MetaWhatsAppApiError, MetaWhatsAppNotConfiguredError } from "./whatsapp.error";
 
 describe("MetaWhatsAppClient", () => {
-  const fetchMock = vi.fn<typeof fetch>();
+  let mockHttpClient: ReturnType<typeof createMockAxiosInstance>;
+  let mockHttpClientService: ReturnType<typeof createMockHttpClientService>;
 
   beforeEach(() => {
-    vi.stubGlobal("fetch", fetchMock);
-    fetchMock.mockReset();
+    mockHttpClient = createMockAxiosInstance();
+    mockHttpClientService = createMockHttpClientService(mockHttpClient);
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
+  async function createClient(
+    config: Record<string, string | undefined>,
+  ): Promise<MetaWhatsAppClient> {
+    const module = await Test.createTestingModule({
+      providers: [
+        MetaWhatsAppClient,
+        {
+          provide: ConfigService,
+          useValue: { get: vi.fn((key: string) => config[key]) },
+        },
+        {
+          provide: HttpClientService,
+          useValue: mockHttpClientService,
+        },
+      ],
+    })
+      .useMocker(mockPinoLoggerToken)
+      .compile();
+
+    return module.get(MetaWhatsAppClient);
+  }
 
   it("normalizes recipient phone numbers and rejects invalid ones", () => {
     expect(normalizeMetaRecipientPhone("+234 801-234-5678")).toBe("2348012345678");
@@ -74,19 +80,24 @@ describe("MetaWhatsAppClient", () => {
     ).rejects.toThrow(MetaWhatsAppNotConfiguredError);
   });
 
-  it("sends a Meta template payload with sanitized body parameters and returns wamid", async () => {
+  it("creates an HttpClientService instance and sends a Meta template payload", async () => {
     const client = await createClient({
       META_WHATSAPP_ACCESS_TOKEN: "meta-access-token",
       META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
       META_WHATSAPP_API_VERSION: "v22.0",
     });
 
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ messages: [{ id: "wamid.HBgM2348012345678" }] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+    expect(mockHttpClientService.createClient).toHaveBeenCalledWith({
+      baseURL: "https://graph.facebook.com/v22.0",
+      timeout: 15_000,
+      headers: { Authorization: "Bearer meta-access-token" },
+      serviceName: "MetaWhatsApp",
+    });
+
+    mockHttpClient.post.mockResolvedValueOnce({
+      status: 200,
+      data: { messages: [{ id: "wamid.HBgM2348012345678" }] },
+    });
 
     const result = await client.sendTemplate({
       to: "+2348012345678",
@@ -96,16 +107,7 @@ describe("MetaWhatsAppClient", () => {
     });
 
     expect(result).toEqual({ messageId: "wamid.HBgM2348012345678" });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("https://graph.facebook.com/v22.0/109876543210/messages");
-    expect(init?.method).toBe("POST");
-    expect(init?.headers).toEqual({
-      Authorization: "Bearer meta-access-token",
-      "Content-Type": "application/json",
-    });
-    expect(JSON.parse(String(init?.body))).toEqual({
+    expect(mockHttpClient.post).toHaveBeenCalledWith("/109876543210/messages", {
       messaging_product: "whatsapp",
       recipient_type: "individual",
       to: "2348012345678",
@@ -133,9 +135,10 @@ describe("MetaWhatsAppClient", () => {
       META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
     });
 
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ messages: [{ id: "wamid.123" }] }), { status: 200 }),
-    );
+    mockHttpClient.post.mockResolvedValueOnce({
+      status: 200,
+      data: { messages: [{ id: "wamid.123" }] },
+    });
 
     await client.sendTemplate({
       to: "+2348012345678",
@@ -144,11 +147,15 @@ describe("MetaWhatsAppClient", () => {
       bodyParameters: [],
     });
 
-    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(body.template).toEqual({
-      name: "simple_notice",
-      language: { code: "en" },
-    });
+    expect(mockHttpClient.post).toHaveBeenCalledWith(
+      "/109876543210/messages",
+      expect.objectContaining({
+        template: {
+          name: "simple_notice",
+          language: { code: "en" },
+        },
+      }),
+    );
   });
 
   it("throws non-retryable MetaWhatsAppNotConfiguredError when credentials are absent", async () => {
@@ -165,7 +172,7 @@ describe("MetaWhatsAppClient", () => {
       name: "MetaWhatsAppNotConfiguredError",
       retryable: false,
     });
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockHttpClient.post).not.toHaveBeenCalled();
   });
 
   it("marks permanent 4xx Meta errors as non-retryable and transient 429/5xx errors as retryable", async () => {
@@ -174,17 +181,14 @@ describe("MetaWhatsAppClient", () => {
       META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
     });
 
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          error: {
-            message: "Template name does not exist in the translation",
-            code: 132001,
-            fbtrace_id: "trace-perm",
-          },
-        }),
-        { status: 404 },
-      ),
+    mockHttpClient.post.mockRejectedValueOnce(
+      createAxiosErrorWithResponse(HttpStatus.NOT_FOUND, {
+        error: {
+          message: "Template name does not exist in the translation",
+          code: 132001,
+          fbtrace_id: "trace-perm",
+        },
+      }),
     );
 
     await expect(
@@ -201,17 +205,14 @@ describe("MetaWhatsAppClient", () => {
       retryable: false,
     });
 
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          error: {
-            message: "Throughput limit reached",
-            code: 130429,
-            fbtrace_id: "trace-rate",
-          },
-        }),
-        { status: 429 },
-      ),
+    mockHttpClient.post.mockRejectedValueOnce(
+      createAxiosErrorWithResponse(HttpStatus.TOO_MANY_REQUESTS, {
+        error: {
+          message: "Throughput limit reached",
+          code: 130429,
+          fbtrace_id: "trace-rate",
+        },
+      }),
     );
 
     await expect(
@@ -234,7 +235,7 @@ describe("MetaWhatsAppClient", () => {
       META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
     });
 
-    fetchMock.mockRejectedValueOnce(new Error("socket hang up"));
+    mockHttpClient.post.mockRejectedValueOnce(createAxiosErrorWithRequest("socket hang up"));
 
     await expect(
       client.sendTemplate({

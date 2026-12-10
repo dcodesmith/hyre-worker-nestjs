@@ -23,10 +23,7 @@ import { createBookingCompletionToken } from "../booking/booking-completion-toke
 import { DatabaseService } from "../database/database.service";
 import { EmailService } from "../email/email.service";
 import { captureTerminalJobFailure } from "../infra/queue-infra/bullmq-telemetry";
-import {
-  MetaWhatsAppApiError,
-  MetaWhatsAppNotConfiguredError,
-} from "../whatsapp/meta-whatsapp.client";
+import { MetaWhatsAppApiError, MetaWhatsAppNotConfiguredError } from "../whatsapp/whatsapp.error";
 import {
   CHAUFFEUR_RECIPIENT_TYPE,
   CLIENT_RECIPIENT_TYPE,

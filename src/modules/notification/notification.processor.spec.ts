@@ -18,7 +18,7 @@ vi.mock("../infra/queue-infra/bullmq-telemetry", () => ({
   captureTerminalJobFailure: captureTerminalJobFailureMock,
 }));
 
-import { MetaWhatsAppApiError } from "../whatsapp/meta-whatsapp.client";
+import { MetaWhatsAppApiError } from "../whatsapp/whatsapp.error";
 import {
   CHAUFFEUR_RECIPIENT_TYPE,
   CLIENT_RECIPIENT_TYPE,

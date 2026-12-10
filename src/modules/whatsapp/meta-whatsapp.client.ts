@@ -1,59 +1,25 @@
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import axios, { type AxiosInstance } from "axios";
 import { PinoLogger } from "nestjs-pino";
 import type { EnvConfig } from "../../config/env.config";
+import { maskPhone } from "../../shared/helper";
+import { HttpClientService } from "../http-client/http-client.service";
+import {
+  DEFAULT_META_API_VERSION,
+  META_API_VERSION_REGEX,
+  META_GRAPH_API_BASE_URL,
+  META_PHONE_NUMBER_ID_REGEX,
+  META_REQUEST_TIMEOUT_MS,
+  RETRYABLE_META_ERROR_CODES,
+} from "./whatsapp.const";
+import { MetaWhatsAppApiError, MetaWhatsAppNotConfiguredError } from "./whatsapp.error";
 import type {
   MetaGraphErrorPayload,
   MetaMessagesResponsePayload,
-  MetaWhatsAppApiErrorOptions,
   MetaWhatsAppSendResult,
   SendMetaTemplateInput,
 } from "./whatsapp.interface";
-
-const META_GRAPH_API_BASE_URL = "https://graph.facebook.com";
-const DEFAULT_META_API_VERSION = "v22.0";
-const REQUEST_TIMEOUT_MS = 15_000;
-const META_API_VERSION_REGEX = /^v\d+\.\d+$/;
-const META_PHONE_NUMBER_ID_REGEX = /^\d{5,32}$/;
-
-// Transient Meta Graph / WhatsApp Cloud API error codes that are safe to retry.
-const RETRYABLE_META_ERROR_CODES = new Set<number>([
-  1, // API Unknown temporary error
-  2, // API Service temporary error
-  4, // Application request limit reached
-  17, // User request limit reached
-  130429, // Throughput limit reached
-  131016, // Service temporarily unavailable
-  131048, // Spam rate limit hit
-  131056, // Pair rate limit hit
-]);
-
-export class MetaWhatsAppNotConfiguredError extends Error {
-  readonly retryable = false;
-
-  constructor(message = "Meta WhatsApp Cloud API is not configured") {
-    super(message);
-    this.name = "MetaWhatsAppNotConfiguredError";
-  }
-}
-
-export class MetaWhatsAppApiError extends Error {
-  readonly status?: number;
-  readonly code?: number;
-  readonly subcode?: number;
-  readonly fbtraceId?: string;
-  readonly retryable: boolean;
-
-  constructor(message: string, options: MetaWhatsAppApiErrorOptions) {
-    super(message, options.cause ? { cause: options.cause } : undefined);
-    this.name = "MetaWhatsAppApiError";
-    this.status = options.status;
-    this.code = options.code;
-    this.subcode = options.subcode;
-    this.fbtraceId = options.fbtraceId;
-    this.retryable = options.retryable;
-  }
-}
 
 export function normalizeMetaRecipientPhone(rawPhone: string): string {
   const digits = rawPhone.replaceAll(/\D/g, "");
@@ -85,21 +51,14 @@ function isRetryableMetaError(status: number, code?: number): boolean {
   return code !== undefined && RETRYABLE_META_ERROR_CODES.has(code);
 }
 
-function maskPhone(digits: string): string {
-  if (digits.length <= 4) {
-    return "****";
-  }
-  return `${"*".repeat(digits.length - 4)}${digits.slice(-4)}`;
-}
-
 @Injectable()
 export class MetaWhatsAppClient {
-  private readonly accessToken?: string;
   private readonly phoneNumberId?: string;
-  private readonly apiVersion: string;
+  private readonly httpClient?: AxiosInstance;
 
   constructor(
     configService: ConfigService<EnvConfig>,
+    httpClientService: HttpClientService,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(MetaWhatsAppClient.name);
@@ -119,13 +78,21 @@ export class MetaWhatsAppClient {
       throw new MetaWhatsAppNotConfiguredError("Invalid META_WHATSAPP_PHONE_NUMBER_ID format");
     }
 
-    this.accessToken = token || undefined;
-    this.phoneNumberId = phoneNumberId || undefined;
-    this.apiVersion = apiVersion;
+    if (token && phoneNumberId) {
+      this.phoneNumberId = phoneNumberId;
+      this.httpClient = httpClientService.createClient({
+        baseURL: `${META_GRAPH_API_BASE_URL}/${apiVersion}`,
+        timeout: META_REQUEST_TIMEOUT_MS,
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        serviceName: "MetaWhatsApp",
+      });
+    }
   }
 
   isConfigured(): boolean {
-    return Boolean(this.accessToken && this.phoneNumberId);
+    return Boolean(this.httpClient && this.phoneNumberId);
   }
 
   async sendTemplate(input: SendMetaTemplateInput): Promise<MetaWhatsAppSendResult> {
@@ -135,122 +102,93 @@ export class MetaWhatsAppClient {
       text: sanitizeMetaTemplateParameter(value),
     }));
 
-    const payload: Record<string, unknown> = {
-      messaging_product: "whatsapp",
-      recipient_type: "individual",
-      to: recipient,
-      type: "template",
-      template: {
-        name: input.templateName,
-        language: { code: input.languageCode },
-        ...(parameters.length > 0
-          ? {
-              components: [
-                {
-                  type: "body",
-                  parameters,
-                },
-              ],
-            }
-          : {}),
+    return this.postMessage(
+      {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: recipient,
+        type: "template",
+        template: {
+          name: input.templateName,
+          language: { code: input.languageCode },
+          ...(parameters.length > 0 ? { components: [{ type: "body", parameters }] } : {}),
+        },
       },
-    };
-
-    const result = await this.postMessage(payload, {
-      recipient: maskPhone(recipient),
-      templateName: input.templateName,
-    });
-
-    return result;
+      { recipient: maskPhone(recipient), templateName: input.templateName },
+    );
   }
 
   private async postMessage(
     payload: Record<string, unknown>,
     logContext: Record<string, unknown>,
   ): Promise<MetaWhatsAppSendResult> {
-    if (!this.accessToken || !this.phoneNumberId) {
+    if (!this.httpClient || !this.phoneNumberId) {
       throw new MetaWhatsAppNotConfiguredError();
     }
 
-    const url = `${META_GRAPH_API_BASE_URL}/${this.apiVersion}/${this.phoneNumberId}/messages`;
-
-    let response: Response;
     try {
-      response = await fetch(url, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      this.logger.warn(
-        { ...logContext, reason },
-        "Meta WhatsApp Cloud API request failed before receiving a response",
+      const response = await this.httpClient.post<MetaMessagesResponsePayload>(
+        `/${this.phoneNumberId}/messages`,
+        payload,
       );
-      throw new MetaWhatsAppApiError(`Meta WhatsApp request failed: ${reason}`, {
-        retryable: true,
-        cause: error,
-      });
-    }
 
-    const rawText = await response.text();
-    let parsed: unknown = null;
-    if (rawText.length > 0) {
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        parsed = null;
+      const messageId = response.data?.messages?.[0]?.id;
+      if (!messageId) {
+        throw new MetaWhatsAppApiError(
+          "Meta WhatsApp Cloud API returned success without a message ID",
+          { status: response.status, retryable: true },
+        );
       }
-    }
 
-    if (!response.ok) {
-      const metaError = (parsed as MetaGraphErrorPayload | null)?.error;
+      return { messageId };
+    } catch (error) {
+      if (error instanceof MetaWhatsAppApiError) {
+        throw error;
+      }
+      throw this.toMetaApiError(error, logContext);
+    }
+  }
+
+  private toMetaApiError(
+    error: unknown,
+    logContext: Record<string, unknown>,
+  ): MetaWhatsAppApiError {
+    if (axios.isAxiosError<MetaGraphErrorPayload>(error) && error.response) {
+      const { status, data } = error.response;
+      const metaError = data?.error;
       const code = metaError?.code;
       const subcode = metaError?.error_subcode;
       const fbtraceId = metaError?.fbtrace_id;
       const details = metaError?.error_data?.details;
-      const baseMessage = metaError?.message ?? `HTTP ${response.status}`;
+      const baseMessage = metaError?.message ?? `HTTP ${status}`;
       const message = details
-        ? `Meta WhatsApp API error (${response.status}): ${baseMessage} — ${details}`
-        : `Meta WhatsApp API error (${response.status}): ${baseMessage}`;
-      const retryable = isRetryableMetaError(response.status, code);
+        ? `Meta WhatsApp API error (${status}): ${baseMessage} — ${details}`
+        : `Meta WhatsApp API error (${status}): ${baseMessage}`;
+      const retryable = isRetryableMetaError(status, code);
 
       this.logger.error(
-        {
-          ...logContext,
-          status: response.status,
-          metaCode: code,
-          metaSubcode: subcode,
-          fbtraceId,
-          retryable,
-        },
+        { ...logContext, status, metaCode: code, metaSubcode: subcode, fbtraceId, retryable },
         message,
       );
 
-      throw new MetaWhatsAppApiError(message, {
-        status: response.status,
+      return new MetaWhatsAppApiError(message, {
+        status,
         code,
         subcode,
         fbtraceId,
         retryable,
+        cause: error,
       });
     }
 
-    const messageId = (parsed as MetaMessagesResponsePayload | null)?.messages?.[0]?.id;
-    if (!messageId) {
-      throw new MetaWhatsAppApiError(
-        "Meta WhatsApp Cloud API returned success without a message ID",
-        {
-          status: response.status,
-          retryable: true,
-        },
-      );
-    }
-
-    return { messageId };
+    const reason = error instanceof Error ? error.message : String(error);
+    this.logger.warn(
+      { ...logContext, reason },
+      "Meta WhatsApp Cloud API request failed before receiving a response",
+    );
+    return new MetaWhatsAppApiError(`Meta WhatsApp request failed: ${reason}`, {
+      retryable: true,
+      cause: error,
+    });
   }
 }

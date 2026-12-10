@@ -2,7 +2,8 @@ import { ConfigService } from "@nestjs/config";
 import { Test, type TestingModule } from "@nestjs/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
-import { MetaWhatsAppApiError, MetaWhatsAppClient } from "../whatsapp/meta-whatsapp.client";
+import { MetaWhatsAppClient } from "../whatsapp/meta-whatsapp.client";
+import { MetaWhatsAppApiError } from "../whatsapp/whatsapp.error";
 import { META_WHATSAPP_TEMPLATE_NAMES, Template, WhatsAppService } from "./whatsapp.service";
 
 describe("WhatsAppService", () => {

@@ -13,3 +13,9 @@ export enum Template {
   PayoutSucceeded = "payoutSucceeded",
   RefundSucceeded = "refundSucceeded",
 }
+
+export interface SendWhatsAppMessageInput {
+  to: string;
+  variables: Record<string, string | number>;
+  templateKey: Template;
+}
