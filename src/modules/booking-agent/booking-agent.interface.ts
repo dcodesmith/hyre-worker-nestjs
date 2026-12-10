@@ -1,4 +1,4 @@
-import type { WhatsAppDeliveryMode, WhatsAppMessageKind } from "@prisma/client";
+import type { WhatsAppMessageKind } from "@prisma/client";
 import { ExtractedAiSearchParams } from "../ai-search/ai-search.interface";
 import type { MetaInteractiveMessagePayload } from "../whatsapp/whatsapp.interface";
 
@@ -119,15 +119,24 @@ export type WhatsAppAgentJobData =
   | ProcessWhatsAppInactivityNudgeJobData
   | ProcessWhatsAppInactivityClearJobData;
 
-export interface CreateOutboxInput {
+export interface FreeFormOutboxInput {
   conversationId: string;
   dedupeKey: string;
-  mode: WhatsAppDeliveryMode;
-  textBody?: string;
+  mode: "FREE_FORM";
+  textBody: string;
   metaInteractive?: MetaInteractiveMessagePayload;
-  templateName?: string;
-  templateVariables?: Record<string, string | number>;
 }
+
+export interface TemplateOutboxInput {
+  conversationId: string;
+  dedupeKey: string;
+  mode: "TEMPLATE";
+  templateName: string;
+  templateVariables?: Record<string, string | number>;
+  textBody?: string;
+}
+
+export type CreateOutboxInput = FreeFormOutboxInput | TemplateOutboxInput;
 
 export interface OutboxDispatchPayload {
   id: string;

@@ -381,14 +381,16 @@ export class WhatsAppPersistenceService {
         mode: input.mode,
         textBody: input.textBody ?? null,
         mediaUrl: null,
-        templateName: input.templateName ?? null,
+        templateName: input.mode === "TEMPLATE" ? input.templateName : null,
         maxAttempts,
-        templateVariables: input.templateVariables
-          ? (input.templateVariables as unknown as Prisma.InputJsonValue)
-          : undefined,
-        payload: input.metaInteractive
-          ? ({ interactive: input.metaInteractive } as unknown as Prisma.InputJsonValue)
-          : undefined,
+        templateVariables:
+          input.mode === "TEMPLATE" && input.templateVariables
+            ? (input.templateVariables as unknown as Prisma.InputJsonValue)
+            : undefined,
+        payload:
+          input.mode === "FREE_FORM" && input.metaInteractive
+            ? ({ interactive: input.metaInteractive } as unknown as Prisma.InputJsonValue)
+            : undefined,
         updatedAt: now,
       },
       select: { id: true },

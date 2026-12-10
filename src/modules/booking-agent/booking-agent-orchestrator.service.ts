@@ -101,18 +101,7 @@ export class BookingAgentOrchestratorService {
       }
 
       const outboxItems: OrchestratorResult["enqueueOutbox"] = result.outboxItems.map(
-        (outboxItem) => {
-          const delivery = this.resolveOutboundDelivery(
-            context.windowExpiresAt,
-            outboxItem.templateName,
-            outboxItem.dedupeKey,
-          );
-          return {
-            ...outboxItem,
-            mode: delivery.mode,
-            templateName: delivery.templateName,
-          };
-        },
+        (outboxItem) => this.normalizeOutboundItem(context.windowExpiresAt, outboxItem),
       );
 
       if (result.error && outboxItems.length === 0) {
@@ -160,47 +149,42 @@ export class BookingAgentOrchestratorService {
       textBody: string;
     },
   ): OrchestratorResult["enqueueOutbox"][number] {
-    const delivery = this.resolveOutboundDelivery(
-      context.windowExpiresAt,
-      undefined,
-      input.dedupeKey,
-    );
-    return {
+    return this.normalizeOutboundItem(context.windowExpiresAt, {
       conversationId: context.conversationId,
       dedupeKey: input.dedupeKey,
-      mode: delivery.mode,
+      mode: WhatsAppDeliveryMode.FREE_FORM,
       textBody: input.textBody,
-      templateName: delivery.templateName,
-      templateVariables: undefined,
-    };
+    });
   }
 
-  private resolveOutboundDelivery(
+  private normalizeOutboundItem(
     windowExpiresAt: Date | null | undefined,
-    templateName: string | undefined,
-    dedupeKey: string,
-  ): { mode: WhatsAppDeliveryMode; templateName: string | undefined } {
-    if (templateName?.trim()) {
-      return {
-        mode: WhatsAppDeliveryMode.TEMPLATE,
-        templateName: templateName.trim(),
-      };
+    item: OrchestratorResult["enqueueOutbox"][number],
+  ): OrchestratorResult["enqueueOutbox"][number] {
+    if (item.mode === WhatsAppDeliveryMode.TEMPLATE) {
+      const trimmedTemplate = item.templateName.trim();
+      if (trimmedTemplate) {
+        return { ...item, templateName: trimmedTemplate };
+      }
     }
 
     const windowMode = this.windowPolicyService.resolveOutboundMode(windowExpiresAt);
     if (windowMode === WhatsAppDeliveryMode.TEMPLATE) {
       this.logger.warn(
-        {
-          dedupeKey,
-          strippedTemplateName: templateName,
-        },
+        { dedupeKey: item.dedupeKey },
         "Closed WhatsApp window requires a template; falling back to FREE_FORM",
       );
     }
 
-    return {
-      mode: WhatsAppDeliveryMode.FREE_FORM,
-      templateName: undefined,
-    };
+    if (item.mode === WhatsAppDeliveryMode.TEMPLATE) {
+      return {
+        conversationId: item.conversationId,
+        dedupeKey: item.dedupeKey,
+        mode: WhatsAppDeliveryMode.FREE_FORM,
+        textBody: item.textBody ?? BOOKING_AGENT_ERROR_FALLBACK_TEXT,
+      };
+    }
+
+    return item;
   }
 }

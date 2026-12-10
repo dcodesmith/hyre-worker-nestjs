@@ -773,8 +773,8 @@ export class NotificationProcessor extends WorkerHost {
     const invalidTokenSet = new Set(result.invalidTokens);
     const tokenErrorMap = new Map(
       deliveryErrors
-        .filter((error): error is typeof error & { token: string } => Boolean(error.token))
-        .map((error) => [error.token, error]),
+        .filter((entry): entry is typeof entry & { token: string } => Boolean(entry.token))
+        .map((entry) => [entry.token, entry]),
     );
     const perRecipientResults: NotificationRecipientResult[] = uniquePushRecipients.map(
       ({ recipient, pushToken }) => {

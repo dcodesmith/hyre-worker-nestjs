@@ -1,0 +1,13 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["src/main.ts", "src/templates/email-previews/*.tsx", "scripts/*.eval.ts"],
+  "project": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "scripts/**/*.ts"],
+  "ignoreExportsUsedInFile": true,
+  "ignoreDependencies": [
+    "@better-auth/prisma-adapter",
+    "@flydotio/dockerfile",
+    "express",
+    "pino-opentelemetry-transport",
+    "pino-pretty"
+  ]
+}

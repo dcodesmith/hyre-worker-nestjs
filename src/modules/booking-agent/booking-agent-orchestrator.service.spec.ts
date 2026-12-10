@@ -125,8 +125,8 @@ describe("BookingAgentOrchestratorService", () => {
         {
           conversationId: "conv_1",
           dedupeKey: "booking-agent:msg_1:template",
-          mode: WhatsAppDeliveryMode.FREE_FORM,
-          templateName: "booking_confirmation",
+          mode: WhatsAppDeliveryMode.TEMPLATE,
+          templateName: " booking_confirmation ",
           templateVariables: { "1": "Toyota Prado" },
         },
       ],
@@ -138,8 +138,10 @@ describe("BookingAgentOrchestratorService", () => {
 
     const result = await service.decide(buildContext());
 
-    expect(result.enqueueOutbox[0]?.mode).toBe(WhatsAppDeliveryMode.TEMPLATE);
-    expect(result.enqueueOutbox[0]?.templateName).toBe("booking_confirmation");
+    expect(result.enqueueOutbox[0]).toMatchObject({
+      mode: WhatsAppDeliveryMode.TEMPLATE,
+      templateName: "booking_confirmation",
+    });
     expect(windowPolicyService.resolveOutboundMode).not.toHaveBeenCalled();
   });
 
@@ -219,7 +221,6 @@ describe("BookingAgentOrchestratorService", () => {
       expect.objectContaining({
         dedupeKey: "booking-agent:msg_1",
         mode: WhatsAppDeliveryMode.FREE_FORM,
-        templateName: undefined,
       }),
     ]);
   });
