@@ -58,6 +58,22 @@ const localWebOriginSchema = z
   .refine((value) => localWebOrigin(value) !== null, { error: LOCAL_WEB_ORIGIN_ERROR })
   .transform((value) => localWebOrigin(value) ?? value);
 const optionalSentryDsn = optionalUrl(/^https?$/, "SENTRY_DSN must use http:// or https://");
+const optionalAppReviewEmail = z.preprocess((value) => {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed.toLowerCase();
+}, z.email("APP_REVIEW_EMAIL must be a valid email").optional());
+const optionalAppReviewOtp = z.preprocess(
+  (value) => {
+    if (typeof value !== "string") return value;
+    const trimmed = value.trim();
+    return trimmed === "" ? undefined : trimmed;
+  },
+  z
+    .string()
+    .regex(/^\d{6}$/, "APP_REVIEW_OTP must be a 6-digit numeric code")
+    .optional(),
+);
 const requiredTwilioContentSidKeys = [
   "TWILIO_BOOKING_STATUS_UPDATE_CONTENT_SID",
   "TWILIO_CLIENT_BOOKING_LEG_START_REMINDER_CONTENT_SID",
@@ -312,6 +328,8 @@ export const envSchema = z
       )
       .pipe(z.array(localWebOriginSchema).transform((origins) => [...new Set(origins)])),
     SENDER_NAME: z.string().min(2, "SENDER_NAME is required"),
+    APP_REVIEW_EMAIL: optionalAppReviewEmail,
+    APP_REVIEW_OTP: optionalAppReviewOtp,
 
     // Cloudflare R2 object storage
     R2_ACCOUNT_ID: z.string().min(1, "R2_ACCOUNT_ID is required"),
@@ -351,6 +369,8 @@ export const envSchema = z
     const hasPassword = typeof env.BULL_BOARD_PASSWORD === "string";
     const hasSmtpUser = typeof env.SMTP_USER === "string";
     const hasSmtpPass = typeof env.SMTP_PASS === "string";
+    const hasAppReviewEmail = typeof env.APP_REVIEW_EMAIL === "string";
+    const hasAppReviewOtp = typeof env.APP_REVIEW_OTP === "string";
     const provider = env.EMAIL_PROVIDER ?? (env.NODE_ENV === "production" ? "resend" : "smtp");
 
     if (hasUsername !== hasPassword) {
@@ -367,6 +387,14 @@ export const envSchema = z
         code: "custom",
         path: hasSmtpUser ? ["SMTP_PASS"] : ["SMTP_USER"],
         message: "SMTP_USER and SMTP_PASS must be provided together or both omitted",
+      });
+    }
+
+    if (hasAppReviewEmail !== hasAppReviewOtp) {
+      ctx.addIssue({
+        code: "custom",
+        path: hasAppReviewEmail ? ["APP_REVIEW_OTP"] : ["APP_REVIEW_EMAIL"],
+        message: "APP_REVIEW_EMAIL and APP_REVIEW_OTP must be provided together or both omitted",
       });
     }
 

@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { APIError, betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
@@ -53,6 +54,8 @@ export interface RoleValidationCallbacks {
   validateRoleForClient: (params: ValidateRoleForClientParams) => boolean;
   /** Validates that an existing user has the requested role */
   validateExistingUserRole: (email: string, role: RoleName) => Promise<boolean>;
+  /** Gets all stored roles for a user by email (empty array if user does not exist) */
+  getUserRolesByEmail: (email: string) => Promise<RoleName[]>;
   /** Checks whether an email already belongs to a user */
   isExistingUser: (email: string) => Promise<boolean>;
   /** Assigns a role to a newly created user (called from databaseHooks.user.create.after) */
@@ -153,6 +156,11 @@ export interface AuthConfigOptions {
   enableRateLimit: boolean;
   /** Optional role validation callbacks for hooks */
   roleValidation?: RoleValidationCallbacks;
+  /** Optional static OTP account for App Store / Google Play review */
+  reviewerAuth?: {
+    email: string;
+    otp: string;
+  };
 }
 
 /**
@@ -192,6 +200,22 @@ function extractReferralCode(body: unknown): string | undefined {
     return typeof referralCode === "string" ? referralCode.trim().toUpperCase() : undefined;
   }
   return undefined;
+}
+
+function extractOtp(body: unknown): string | undefined {
+  if (body && typeof body === "object" && "otp" in body) {
+    const otp = (body as { otp: unknown }).otp;
+    return typeof otp === "string" ? otp : undefined;
+  }
+  return undefined;
+}
+
+function generateRandomOtpExcluding(excludedOtp: string): string {
+  let otp = String(randomInt(0, 1_000_000)).padStart(6, "0");
+  while (otp === excludedOtp) {
+    otp = String(randomInt(0, 1_000_000)).padStart(6, "0");
+  }
+  return otp;
 }
 
 async function capturePendingReferral({
@@ -269,7 +293,74 @@ export function createAuth(options: AuthConfigOptions) {
     secureCookies,
     enableRateLimit,
     roleValidation,
+    reviewerAuth,
   } = options;
+
+  const normalizedReviewerAuth =
+    reviewerAuth?.email.trim() && reviewerAuth.otp.trim()
+      ? {
+          email: normalizePendingRoleEmail(reviewerAuth.email),
+          otp: reviewerAuth.otp.trim(),
+        }
+      : null;
+
+  const reviewerEligibleRequests = new WeakSet<Request>();
+  const reviewerOtpContexts = new WeakSet<object>();
+
+  const isReviewerSignIn = (email: string, type: string, request?: Request): boolean => {
+    if (!normalizedReviewerAuth || type !== "sign-in") {
+      return false;
+    }
+    const normalizedEmail = normalizePendingRoleEmail(email);
+    if (normalizedEmail !== normalizedReviewerAuth.email) {
+      return false;
+    }
+    if (!roleValidation) {
+      return true;
+    }
+    return Boolean(request && reviewerEligibleRequests.has(request));
+  };
+
+  const validateReviewerAuthRequest = async ({
+    path,
+    email,
+    role,
+    body,
+    request,
+    callbacks,
+  }: {
+    path: string;
+    email: string;
+    role: RoleName;
+    body: unknown;
+    request?: Request;
+    callbacks: RoleValidationCallbacks;
+  }): Promise<void> => {
+    if (
+      !normalizedReviewerAuth ||
+      normalizePendingRoleEmail(email) !== normalizedReviewerAuth.email
+    ) {
+      return;
+    }
+
+    const existingRoles = await callbacks.getUserRolesByEmail(email);
+    const accountHasExcludedRole = existingRoles.some((existingRole) => existingRole !== USER);
+
+    if (
+      path === "/sign-in/email-otp" &&
+      (role !== USER || accountHasExcludedRole) &&
+      extractOtp(body)?.trim() === normalizedReviewerAuth.otp
+    ) {
+      throw new APIError("BAD_REQUEST", {
+        code: "INVALID_OTP",
+        message: "Invalid OTP",
+      });
+    }
+
+    if (request && role === USER && !accountHasExcludedRole) {
+      reviewerEligibleRequests.add(request);
+    }
+  };
 
   // Create before hook middleware for role validation
   const beforeHook = roleValidation
@@ -301,6 +392,15 @@ export function createAuth(options: AuthConfigOptions) {
               message: `User does not have the "${role}" role`,
             });
           }
+
+          await validateReviewerAuthRequest({
+            path,
+            email,
+            role,
+            body: ctx.body,
+            request: ctx.request,
+            callbacks: roleValidation,
+          });
 
           // Store the validated role for the database hook to retrieve later.
           // This is necessary because Better Auth's email-otp plugin strips
@@ -433,7 +533,35 @@ export function createAuth(options: AuthConfigOptions) {
       emailOTP({
         expiresIn: EMAIL_OTP_EXPIRY_SECONDS,
         otpLength: 6,
-        async sendVerificationOTP({ email, otp }) {
+        ...(normalizedReviewerAuth
+          ? {
+              generateOTP({ email, type }, ctx) {
+                const normalizedEmail = normalizePendingRoleEmail(email);
+                if (normalizedEmail !== normalizedReviewerAuth.email) {
+                  return undefined;
+                }
+                if (isReviewerSignIn(email, type, ctx?.request)) {
+                  if (ctx) {
+                    reviewerOtpContexts.add(ctx);
+                  }
+                  return normalizedReviewerAuth.otp;
+                }
+                return generateRandomOtpExcluding(normalizedReviewerAuth.otp);
+              },
+            }
+          : {}),
+        async sendVerificationOTP({ email, otp, type }, ctx) {
+          const shouldSuppressEmail = ctx
+            ? reviewerOtpContexts.has(ctx)
+            : Boolean(
+                normalizedReviewerAuth &&
+                  type === "sign-in" &&
+                  normalizePendingRoleEmail(email) === normalizedReviewerAuth.email &&
+                  otp === normalizedReviewerAuth.otp,
+              );
+          if (shouldSuppressEmail) {
+            return;
+          }
           await sendOTPEmail(email, otp);
         },
       }),
