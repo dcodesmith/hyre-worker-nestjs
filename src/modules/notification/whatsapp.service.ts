@@ -1,88 +1,57 @@
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { PinoLogger } from "nestjs-pino";
-import twilio, { type Twilio } from "twilio";
-import { MessageInstance } from "twilio/lib/rest/api/v2010/account/message";
-import { toLogError } from "../../common/logging/error-logging.helper";
 import type { EnvConfig } from "../../config/env.config";
+import { MetaWhatsAppClient, type MetaWhatsAppSendResult } from "../whatsapp/meta-whatsapp.client";
 import { Template } from "./whatsapp.interface";
 
 export { Template } from "./whatsapp.interface";
 
+export const META_WHATSAPP_TEMPLATE_NAMES: Record<Template, string> = {
+  [Template.BookingStatusUpdate]: "booking_status_update",
+  [Template.ClientBookingLegStartReminder]: "client_booking_leg_start_reminder",
+  [Template.ChauffeurBookingLegStartReminder]: "chauffeur_booking_leg_start_reminder",
+  [Template.ClientBookingLegEndReminder]: "client_booking_leg_end_reminder",
+  [Template.ChauffeurBookingLegEndReminder]: "chauffeur_booking_leg_end_reminder",
+  [Template.BookingConfirmation]: "booking_confirmation",
+  [Template.BookingCancellationClient]: "booking_cancellation_client",
+  [Template.BookingCancellationFleetOwner]: "booking_cancellation_fleet_owner",
+  [Template.FleetOwnerBookingNotification]: "fleet_owner_booking_notification",
+  [Template.BookingExtensionConfirmation]: "booking_extension_confirmation",
+  [Template.FlightOperationalUpdate]: "flight_operational_update",
+  [Template.PayoutSucceeded]: "payout_succeeded",
+  [Template.RefundSucceeded]: "refund_succeeded",
+};
+
+const DEFAULT_TEMPLATE_LANGUAGE = "en";
+
+function toOrderedBodyParameters(
+  variables: Record<string, string | number>,
+): Array<string | number> {
+  return Object.entries(variables)
+    .map(([key, value]) => ({ index: Number(key), value }))
+    .filter((entry) => Number.isInteger(entry.index) && entry.index > 0)
+    .sort((a, b) => a.index - b.index)
+    .map((entry) => entry.value);
+}
+
 @Injectable()
 export class WhatsAppService {
-  private readonly twilioClient: Twilio;
-  private readonly whatsAppNumber: string;
-  private readonly contentSidMap: Partial<Record<Template, string>>;
+  private readonly templateLanguage: string;
 
   constructor(
-    private readonly configService: ConfigService<EnvConfig, true>,
+    private readonly metaClient: MetaWhatsAppClient,
+    configService: ConfigService<EnvConfig>,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(WhatsAppService.name);
-    const accountSid = this.configService.get("TWILIO_ACCOUNT_SID", { infer: true });
-    const authToken = this.configService.get("TWILIO_AUTH_TOKEN", { infer: true });
-    this.whatsAppNumber = this.configService.get("TWILIO_WHATSAPP_NUMBER", { infer: true });
-    this.contentSidMap = {
-      [Template.BookingStatusUpdate]: this.configService.get(
-        "TWILIO_BOOKING_STATUS_UPDATE_CONTENT_SID",
-        { infer: true },
-      ),
-      [Template.ClientBookingLegStartReminder]: this.configService.get(
-        "TWILIO_CLIENT_BOOKING_LEG_START_REMINDER_CONTENT_SID",
-        { infer: true },
-      ),
-      [Template.ChauffeurBookingLegStartReminder]: this.configService.get(
-        "TWILIO_CHAUFFEUR_BOOKING_LEG_START_REMINDER_CONTENT_SID",
-        { infer: true },
-      ),
-      [Template.ClientBookingLegEndReminder]: this.configService.get(
-        "TWILIO_CLIENT_BOOKING_LEG_END_REMINDER_CONTENT_SID",
-        { infer: true },
-      ),
-      [Template.ChauffeurBookingLegEndReminder]: this.configService.get(
-        "TWILIO_CHAUFFEUR_BOOKING_LEG_END_REMINDER_CONTENT_SID",
-        { infer: true },
-      ),
-      [Template.BookingConfirmation]: this.configService.get(
-        "TWILIO_BOOKING_CONFIRMATION_CONTENT_SID",
-        { infer: true },
-      ),
-      [Template.BookingCancellationClient]: this.configService.get(
-        "TWILIO_BOOKING_CANCELLATION_CLIENT_CONTENT_SID",
-        { infer: true },
-      ),
-      [Template.BookingCancellationFleetOwner]: this.configService.get(
-        "TWILIO_BOOKING_CANCELLATION_FLEET_OWNER_CONTENT_SID",
-        { infer: true },
-      ),
-      [Template.FleetOwnerBookingNotification]: this.configService.get(
-        "TWILIO_FLEET_OWNER_BOOKING_NOTIFICATION_CONTENT_SID",
-        { infer: true },
-      ),
-      [Template.BookingExtensionConfirmation]: this.configService.get(
-        "TWILIO_BOOKING_EXTENSION_CONFIRMATION_CONTENT_SID",
-        { infer: true },
-      ),
-      [Template.FlightOperationalUpdate]: this.configService.get(
-        "TWILIO_FLIGHT_OPERATIONAL_UPDATE_CONTENT_SID",
-        { infer: true },
-      ),
-      [Template.PayoutSucceeded]: this.configService.get("TWILIO_PAYOUT_SUCCEEDED_CONTENT_SID", {
-        infer: true,
-      }),
-      [Template.RefundSucceeded]: this.configService.get("TWILIO_REFUND_SUCCEEDED_CONTENT_SID", {
-        infer: true,
-      }),
-    };
+    this.templateLanguage =
+      configService.get("META_WHATSAPP_TEMPLATE_LANGUAGE", { infer: true }) ||
+      DEFAULT_TEMPLATE_LANGUAGE;
+  }
 
-    try {
-      this.twilioClient = twilio(accountSid, authToken);
-      this.logger.info("Twilio client initialized successfully");
-    } catch (error) {
-      this.logger.error({ err: toLogError(error) }, "Failed to initialize Twilio client");
-      throw error;
-    }
+  isConfigured(): boolean {
+    return this.metaClient.isConfigured();
   }
 
   async sendMessage({
@@ -93,37 +62,43 @@ export class WhatsAppService {
     to: string;
     variables: Record<string, string | number>;
     templateKey: Template;
-  }): Promise<MessageInstance | null> {
-    const contentSid = this.contentSidMap[templateKey];
+  }): Promise<MetaWhatsAppSendResult | undefined> {
+    const templateName = META_WHATSAPP_TEMPLATE_NAMES[templateKey];
     const maskedRecipient = this.maskPhone(to);
 
-    if (!contentSid) {
-      this.logger.error({ templateKey }, "Could not find SID for template key");
+    if (!templateName) {
+      this.logger.error({ templateKey }, "Could not find Meta template name for template key");
       throw new Error(`WhatsApp template is not configured: ${templateKey}`);
     }
 
     this.logger.info(
-      { recipient: maskedRecipient, templateKey, contentSid },
-      "Attempting to send WhatsApp template",
+      {
+        recipient: maskedRecipient,
+        templateKey,
+        templateName,
+        languageCode: this.templateLanguage,
+      },
+      "Attempting to send Meta WhatsApp template",
     );
 
-    const message = await this.twilioClient.messages.create({
-      to: `whatsapp:${to}`,
-      from: `whatsapp:${this.whatsAppNumber}`,
-      contentSid,
-      contentVariables: JSON.stringify(variables),
+    const result = await this.metaClient.sendTemplate({
+      to,
+      templateName,
+      languageCode: this.templateLanguage,
+      bodyParameters: toOrderedBodyParameters(variables),
     });
 
     this.logger.info(
       {
-        sid: message.sid,
-        status: message.status,
+        messageId: result.messageId,
         recipient: maskedRecipient,
         templateKey,
+        templateName,
       },
-      "WhatsApp message sent successfully",
+      "Meta WhatsApp template sent successfully",
     );
-    return message;
+
+    return result;
   }
 
   private maskPhone(value: string): string {

@@ -6,6 +6,7 @@ import { ConfigModule } from "@nestjs/config";
 import { NOTIFICATIONS_QUEUE } from "src/config/constants";
 import { AuthModule } from "../auth/auth.module";
 import { EmailModule } from "../email/email.module";
+import { WhatsAppCloudModule } from "../whatsapp/whatsapp-cloud.module";
 import { BookingCancellationHandler } from "./handlers/booking-cancellation.handler";
 import { BookingConfirmedHandler } from "./handlers/booking-confirmed.handler";
 import { BookingExtensionConfirmedHandler } from "./handlers/booking-extension-confirmed.handler";
@@ -49,6 +50,7 @@ import { WhatsAppService } from "./whatsapp.service";
     }),
     AuthModule,
     EmailModule,
+    WhatsAppCloudModule,
   ],
   controllers: [PushTokenController],
   providers: [

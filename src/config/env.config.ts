@@ -13,6 +13,39 @@ const optionalNonEmptyString = z.preprocess(
   (value) => (value === "" ? undefined : value),
   z.string().min(1).optional(),
 );
+const optionalBooleanFlag = (errorMessage: string) =>
+  z
+    .preprocess((val) => {
+      if (val === "") return undefined;
+      if (typeof val === "string") {
+        const normalized = val.toLowerCase();
+        if (normalized === "true") return true;
+        if (normalized === "false") return false;
+      }
+      return val;
+    }, z.boolean(errorMessage))
+    .default(false);
+const optionalMetaPhoneNumberId = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z
+    .string()
+    .regex(/^\d{5,32}$/, "META_WHATSAPP_PHONE_NUMBER_ID must contain only digits")
+    .optional(),
+);
+const metaApiVersionSchema = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z
+    .string()
+    .regex(/^v\d+\.\d+$/, "META_WHATSAPP_API_VERSION must match format v<major>.<minor>")
+    .default("v22.0"),
+);
+const metaTemplateLanguageSchema = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z
+    .string()
+    .regex(/^[a-z]{2}(_[A-Z]{2})?$/, "META_WHATSAPP_TEMPLATE_LANGUAGE must look like en or en_US")
+    .default("en"),
+);
 const encryptionKeySchema = z.string().refine((value) => {
   try {
     return /^[A-Za-z0-9+/]{43}=$/.test(value) && Buffer.from(value, "base64").length === 32;
@@ -74,19 +107,6 @@ const optionalAppReviewOtp = z.preprocess(
     .regex(/^\d{6}$/, "APP_REVIEW_OTP must be a 6-digit numeric code")
     .optional(),
 );
-const requiredTwilioContentSidKeys = [
-  "TWILIO_BOOKING_STATUS_UPDATE_CONTENT_SID",
-  "TWILIO_CLIENT_BOOKING_LEG_START_REMINDER_CONTENT_SID",
-  "TWILIO_CHAUFFEUR_BOOKING_LEG_START_REMINDER_CONTENT_SID",
-  "TWILIO_CLIENT_BOOKING_LEG_END_REMINDER_CONTENT_SID",
-  "TWILIO_CHAUFFEUR_BOOKING_LEG_END_REMINDER_CONTENT_SID",
-  "TWILIO_BOOKING_CONFIRMATION_CONTENT_SID",
-  "TWILIO_BOOKING_CANCELLATION_CLIENT_CONTENT_SID",
-  "TWILIO_BOOKING_CANCELLATION_FLEET_OWNER_CONTENT_SID",
-  "TWILIO_FLEET_OWNER_BOOKING_NOTIFICATION_CONTENT_SID",
-  "TWILIO_BOOKING_EXTENSION_CONFIRMATION_CONTENT_SID",
-  "TWILIO_AGENT_PAY_NOW_CONTENT_SID",
-] as const;
 
 type EnvIssueContext = {
   addIssue(issue: { code: "custom"; path: string[]; message: string }): void;
@@ -137,14 +157,13 @@ function validateProductionConfiguration(env: Record<string, unknown>, ctx: EnvI
     });
   }
 
-  for (const key of requiredTwilioContentSidKeys) {
-    if (!env[key]) {
-      ctx.addIssue({
-        code: "custom",
-        path: [key],
-        message: `${key} is required in production`,
-      });
-    }
+  if (env.APP_ENV === "production") {
+    requireEnvKeys(
+      env,
+      ctx,
+      ["META_WHATSAPP_ACCESS_TOKEN", "META_WHATSAPP_PHONE_NUMBER_ID"],
+      "for Meta WhatsApp Cloud API in production",
+    );
   }
 }
 
@@ -167,16 +186,7 @@ export const envSchema = z
     RESEND_FROM_EMAIL: z.email("RESEND_FROM_EMAIL must be a valid email").optional(),
     SMTP_HOST: z.string().default("127.0.0.1"),
     SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(1025),
-    SMTP_SECURE: z
-      .preprocess((val) => {
-        if (typeof val === "string") {
-          const normalized = val.toLowerCase();
-          if (normalized === "true") return true;
-          if (normalized === "false") return false;
-        }
-        return val;
-      }, z.boolean("SMTP_SECURE must be a boolean or 'true'/'false'"))
-      .default(false),
+    SMTP_SECURE: optionalBooleanFlag("SMTP_SECURE must be a boolean or 'true'/'false'"),
     SMTP_USER: z.string().min(1).optional(),
     SMTP_PASS: z.string().min(1).optional(),
 
@@ -225,28 +235,25 @@ export const envSchema = z
       ),
     BOOKING_MODIFICATION_CUTOFF_HOURS: z.coerce.number().int().positive().default(12),
 
+    // Twilio Verify (SMS OTP) + temporary booking-agent settings until PR 2 removes them
     TWILIO_ACCOUNT_SID: z.string().min(1, "TWILIO_ACCOUNT_SID is required"),
     TWILIO_AUTH_TOKEN: z.string().min(1, "TWILIO_AUTH_TOKEN is required"),
     TWILIO_VERIFY_SERVICE_SID: z.string().min(1, "TWILIO_VERIFY_SERVICE_SID is required"),
-    TWILIO_SECRET: z.string().min(1, "TWILIO_SECRET is required"),
-    TWILIO_WHATSAPP_NUMBER: z.string().min(1, "TWILIO_WHATSAPP_NUMBER is required"),
+    TWILIO_WHATSAPP_NUMBER: optionalNonEmptyString,
     TWILIO_WEBHOOK_URL: z.url("TWILIO_WEBHOOK_URL must be a valid URL").optional(),
     TWILIO_API_KEY_SID: optionalNonEmptyString,
     TWILIO_API_KEY_SECRET: optionalNonEmptyString,
-    TWILIO_BOOKING_STATUS_UPDATE_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_CLIENT_BOOKING_LEG_START_REMINDER_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_CHAUFFEUR_BOOKING_LEG_START_REMINDER_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_CLIENT_BOOKING_LEG_END_REMINDER_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_CHAUFFEUR_BOOKING_LEG_END_REMINDER_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_BOOKING_CONFIRMATION_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_BOOKING_CANCELLATION_CLIENT_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_BOOKING_CANCELLATION_FLEET_OWNER_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_FLEET_OWNER_BOOKING_NOTIFICATION_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_BOOKING_EXTENSION_CONFIRMATION_CONTENT_SID: optionalTwilioContentSidSchema,
     TWILIO_AGENT_PAY_NOW_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_FLIGHT_OPERATIONAL_UPDATE_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_PAYOUT_SUCCEEDED_CONTENT_SID: optionalTwilioContentSidSchema,
-    TWILIO_REFUND_SUCCEEDED_CONTENT_SID: optionalTwilioContentSidSchema,
+
+    // Meta WhatsApp Cloud API
+    META_WHATSAPP_ACCESS_TOKEN: optionalNonEmptyString,
+    META_WHATSAPP_PHONE_NUMBER_ID: optionalMetaPhoneNumberId,
+    META_WHATSAPP_API_VERSION: metaApiVersionSchema,
+    META_WHATSAPP_TEMPLATE_LANGUAGE: metaTemplateLanguageSchema,
+    WHATSAPP_BUSINESS_NUMBER: optionalNonEmptyString,
+    WHATSAPP_BOOKING_AGENT_ENABLED: optionalBooleanFlag(
+      "WHATSAPP_BOOKING_AGENT_ENABLED must be a boolean or 'true'/'false'",
+    ),
 
     FLUTTERWAVE_SECRET_KEY: z.string().min(1, "FLUTTERWAVE_SECRET_KEY is required"),
     FLUTTERWAVE_PUBLIC_KEY: z.string().min(1, "FLUTTERWAVE_PUBLIC_KEY is required"),
@@ -387,6 +394,17 @@ export const envSchema = z
         code: "custom",
         path: hasSmtpUser ? ["SMTP_PASS"] : ["SMTP_USER"],
         message: "SMTP_USER and SMTP_PASS must be provided together or both omitted",
+      });
+    }
+
+    const hasMetaToken = typeof env.META_WHATSAPP_ACCESS_TOKEN === "string";
+    const hasMetaPhoneId = typeof env.META_WHATSAPP_PHONE_NUMBER_ID === "string";
+    if (hasMetaToken !== hasMetaPhoneId) {
+      ctx.addIssue({
+        code: "custom",
+        path: hasMetaToken ? ["META_WHATSAPP_PHONE_NUMBER_ID"] : ["META_WHATSAPP_ACCESS_TOKEN"],
+        message:
+          "META_WHATSAPP_ACCESS_TOKEN and META_WHATSAPP_PHONE_NUMBER_ID must be provided together or both omitted",
       });
     }
 

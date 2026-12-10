@@ -2,72 +2,106 @@ import { ConfigService } from "@nestjs/config";
 import { Test, type TestingModule } from "@nestjs/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
-import { Template, WhatsAppService } from "./whatsapp.service";
-
-const twilioMocks = vi.hoisted(() => ({
-  createMessage: vi.fn(),
-}));
-
-vi.mock("twilio", () => ({
-  default: vi.fn(() => ({
-    messages: {
-      create: twilioMocks.createMessage,
-    },
-  })),
-}));
-
-async function createService(
-  contentSids: Record<string, string | undefined> = {},
-): Promise<WhatsAppService> {
-  const module: TestingModule = await Test.createTestingModule({
-    providers: [
-      WhatsAppService,
-      {
-        provide: ConfigService,
-        useValue: {
-          get: vi.fn((key: string) => {
-            if (key === "TWILIO_ACCOUNT_SID") return "AC123";
-            if (key === "TWILIO_AUTH_TOKEN") return "token";
-            if (key === "TWILIO_WHATSAPP_NUMBER") return "+14155238886";
-            return contentSids[key];
-          }),
-        },
-      },
-    ],
-  })
-    .useMocker(mockPinoLoggerToken)
-    .compile();
-
-  return module.get(WhatsAppService);
-}
+import { MetaWhatsAppApiError, MetaWhatsAppClient } from "../whatsapp/meta-whatsapp.client";
+import { META_WHATSAPP_TEMPLATE_NAMES, Template, WhatsAppService } from "./whatsapp.service";
 
 describe("WhatsAppService", () => {
   let service: WhatsAppService;
-  const flightTemplateSid = "HX1234567890abcdef1234567890abcdef";
+  let sendTemplateMock: ReturnType<typeof vi.fn>;
+  let isConfiguredMock: ReturnType<typeof vi.fn>;
+
+  async function createService(language?: string): Promise<WhatsAppService> {
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        WhatsAppService,
+        {
+          provide: MetaWhatsAppClient,
+          useValue: {
+            sendTemplate: sendTemplateMock,
+            isConfigured: isConfiguredMock,
+          },
+        },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: vi.fn((key: string) =>
+              key === "META_WHATSAPP_TEMPLATE_LANGUAGE" ? language : undefined,
+            ),
+          },
+        },
+      ],
+    })
+      .useMocker(mockPinoLoggerToken)
+      .compile();
+
+    return module.get(WhatsAppService);
+  }
 
   beforeEach(async () => {
-    twilioMocks.createMessage.mockReset();
-    twilioMocks.createMessage.mockResolvedValue({ sid: "SM123", status: "queued" });
-    service = await createService({
-      TWILIO_FLIGHT_OPERATIONAL_UPDATE_CONTENT_SID: flightTemplateSid,
+    sendTemplateMock = vi.fn().mockResolvedValue({ messageId: "wamid.123" });
+    isConfiguredMock = vi.fn().mockReturnValue(true);
+    service = await createService();
+  });
+
+  it("maps every Template enum entry to a canonical Meta snake_case template name", () => {
+    for (const templateKey of Object.values(Template)) {
+      expect(META_WHATSAPP_TEMPLATE_NAMES[templateKey]).toMatch(/^[a-z0-9_]+$/);
+    }
+  });
+
+  it("sends numerically ordered body parameters to MetaWhatsAppClient", async () => {
+    const result = await service.sendMessage({
+      to: "+2348012345678",
+      templateKey: Template.FlightOperationalUpdate,
+      variables: {
+        "10": "tenth",
+        "2": "BA74",
+        "1": "Ada",
+        "3": "TRP-100",
+      },
+    });
+
+    expect(result).toEqual({ messageId: "wamid.123" });
+    expect(sendTemplateMock).toHaveBeenCalledExactlyOnceWith({
+      to: "+2348012345678",
+      templateName: "flight_operational_update",
+      languageCode: "en",
+      bodyParameters: ["Ada", "BA74", "TRP-100", "tenth"],
     });
   });
 
-  it("rejects delivery when the operational template is not configured", async () => {
-    service = await createService();
+  it("respects META_WHATSAPP_TEMPLATE_LANGUAGE when configured", async () => {
+    service = await createService("en_GB");
 
+    await service.sendMessage({
+      to: "+2348012345678",
+      templateKey: Template.BookingConfirmation,
+      variables: { "1": "Ada" },
+    });
+
+    expect(sendTemplateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        templateName: "booking_confirmation",
+        languageCode: "en_GB",
+      }),
+    );
+  });
+
+  it("rejects unknown template keys before calling Meta", async () => {
     await expect(
       service.sendMessage({
         to: "+2348012345678",
-        templateKey: Template.FlightOperationalUpdate,
+        templateKey: "unknownTemplate" as Template,
         variables: {},
       }),
     ).rejects.toThrow("WhatsApp template is not configured");
-    expect(twilioMocks.createMessage).not.toHaveBeenCalled();
+    expect(sendTemplateMock).not.toHaveBeenCalled();
   });
 
-  it("propagates Twilio failures so BullMQ can retry", async () => {
-    twilioMocks.createMessage.mockRejectedValueOnce(new Error("Twilio unavailable"));
+  it("propagates Meta API errors so BullMQ can classify retryability", async () => {
+    sendTemplateMock.mockRejectedValueOnce(
+      new MetaWhatsAppApiError("Meta unavailable", { status: 503, retryable: true }),
+    );
 
     await expect(
       service.sendMessage({
@@ -75,6 +109,6 @@ describe("WhatsAppService", () => {
         templateKey: Template.FlightOperationalUpdate,
         variables: {},
       }),
-    ).rejects.toThrow("Twilio unavailable");
+    ).rejects.toThrow("Meta unavailable");
   });
 });
