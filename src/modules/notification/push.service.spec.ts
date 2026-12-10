@@ -75,6 +75,22 @@ describe("PushService", () => {
         },
       ],
     });
+    expect(chunkPushNotificationsMock).toHaveBeenCalledWith([
+      expect.objectContaining({
+        to: "ExponentPushToken[a]",
+        sound: "default",
+        channelId: "default",
+        title: "Title",
+        body: "Body",
+      }),
+      expect.objectContaining({
+        to: "ExponentPushToken[b]",
+        sound: "default",
+        channelId: "default",
+        title: "Title",
+        body: "Body",
+      }),
+    ]);
     expect(sendPushNotificationsAsyncMock).toHaveBeenCalledTimes(1);
   });
 
@@ -100,6 +116,15 @@ describe("PushService", () => {
         },
       ],
     });
+    expect(chunkPushNotificationsMock).toHaveBeenCalledWith([
+      expect.objectContaining({
+        to: "ExponentPushToken[a]",
+        sound: "default",
+        channelId: "default",
+        title: "Title",
+        body: "Body",
+      }),
+    ]);
     expect(sendPushNotificationsAsyncMock).toHaveBeenCalledTimes(1);
   });
 

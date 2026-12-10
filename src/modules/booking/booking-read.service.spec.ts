@@ -1,4 +1,5 @@
 import { Test, type TestingModule } from "@nestjs/testing";
+import { PaymentStatus } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import { DatabaseService } from "../database/database.service";
@@ -176,9 +177,21 @@ describe("BookingReadService", () => {
         where: expect.objectContaining({
           userId: "user-1",
           deletedAt: null,
+          paymentStatus: {
+            in: expect.arrayContaining([
+              PaymentStatus.PAID,
+              PaymentStatus.REFUND_PROCESSING,
+              PaymentStatus.REFUND_FAILED,
+              PaymentStatus.PARTIALLY_REFUNDED,
+              PaymentStatus.REFUNDED,
+            ]),
+          },
         }),
       }),
     );
+    const paymentStatusIn =
+      databaseServiceMock.booking.findMany.mock.calls[0]?.[0]?.where?.paymentStatus?.in ?? [];
+    expect(paymentStatusIn).not.toContain(PaymentStatus.UNPAID);
     expect(bookingModificationPolicyServiceMock.getEligibility).toHaveBeenCalledWith(
       expect.objectContaining({ id: "booking-1" }),
       true,

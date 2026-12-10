@@ -356,7 +356,10 @@ describe("Email rendering end-to-end (all 16 templates)", () => {
         "₦245,000.00",
         `Ref ${booking.bookingReference}`,
         `/bookings/${booking.id}`,
+        "Need to make a change? Email support@tripdly.com or manage your booking online.",
+        'href="mailto:support@tripdly.com"',
       ],
+      mustNotContain: ["Reply to this email"],
     });
 
     const ownerEmail = await waitForCapturedEmail(

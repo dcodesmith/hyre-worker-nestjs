@@ -344,7 +344,7 @@ export function BookingConfirmationEmail({
 }: {
   readonly booking: NormalisedBookingDetails;
 }) {
-  const { websiteUrl } = getEmailPublicEnv();
+  const { websiteUrl, supportEmail } = getEmailPublicEnv();
   const firstName = firstNameFrom(booking.customerName);
   const bookingUrl = makeWebsiteUrl(websiteUrl, `/bookings/${booking.id}`);
   const previewText = `Your ride is booked for ${booking.startDate}`;
@@ -386,7 +386,11 @@ export function BookingConfirmationEmail({
       <Hr className="my-6 border-t border-solid border-[#EFEFF1]" />
 
       <Text className="text-[12px] leading-[18px] text-[#9A9A9F] m-0">
-        Need to make a change? Reply to this email or{" "}
+        Need to make a change? Email{" "}
+        <Link href={`mailto:${supportEmail}`} className="text-[#0B0B0F] font-medium underline">
+          {supportEmail}
+        </Link>{" "}
+        or{" "}
         {bookingUrl ? (
           <Link href={bookingUrl} className="text-[#0B0B0F] font-medium underline">
             manage your booking online

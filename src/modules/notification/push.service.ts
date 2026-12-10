@@ -35,6 +35,7 @@ export class PushService {
     const messages: ExpoPushMessage[] = validTokens.map((token) => ({
       to: token,
       sound: "default",
+      channelId: "default",
       title: input.title,
       body: input.body,
       data: input.data,
