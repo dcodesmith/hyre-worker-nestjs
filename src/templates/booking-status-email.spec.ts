@@ -65,6 +65,7 @@ describe("renderBookingConfirmationEmail", () => {
   it("directs customers to email support@tripdly.com instead of replying to a no-reply address", async () => {
     vi.stubEnv("WEBSITE_URL", "https://tripdly.com");
     vi.stubEnv("DOMAIN", "https://api.tripdly.com");
+    vi.stubEnv("SUPPORT_EMAIL", "support@tripdly.com");
 
     const html = await renderBookingConfirmationEmail(sampleBooking);
 
