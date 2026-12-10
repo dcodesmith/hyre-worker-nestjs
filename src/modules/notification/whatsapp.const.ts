@@ -15,3 +15,19 @@ export const META_WHATSAPP_TEMPLATE_NAMES: Record<Template, string> = {
   [Template.PayoutSucceeded]: "payout_succeeded",
   [Template.RefundSucceeded]: "refund_succeeded",
 };
+
+export const META_WHATSAPP_TEMPLATE_PARAM_COUNTS: Record<Template, number> = {
+  [Template.BookingStatusUpdate]: 9,
+  [Template.ClientBookingLegStartReminder]: 7,
+  [Template.ChauffeurBookingLegStartReminder]: 7,
+  [Template.ClientBookingLegEndReminder]: 8,
+  [Template.ChauffeurBookingLegEndReminder]: 7,
+  [Template.BookingConfirmation]: 7,
+  [Template.BookingCancellationClient]: 8,
+  [Template.BookingCancellationFleetOwner]: 9,
+  [Template.FleetOwnerBookingNotification]: 9,
+  [Template.BookingExtensionConfirmation]: 6,
+  [Template.FlightOperationalUpdate]: 8,
+  [Template.PayoutSucceeded]: 3,
+  [Template.RefundSucceeded]: 3,
+};

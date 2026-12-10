@@ -254,7 +254,8 @@ describe("Email rendering end-to-end (all 16 templates)", () => {
       })
       .overrideProvider(WhatsAppService)
       .useValue({
-        sendMessage: vi.fn().mockResolvedValue({ sid: "mock-wa-sid" }),
+        isConfigured: vi.fn().mockReturnValue(true),
+        sendMessage: vi.fn().mockResolvedValue({ messageId: "wamid.mock" }),
       })
       .overrideProvider(PushService)
       .useValue({

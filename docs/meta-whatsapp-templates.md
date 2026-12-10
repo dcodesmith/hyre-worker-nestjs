@@ -138,6 +138,8 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
 - **Variables (6):** `{{1}}` Customer name, `{{2}}` Car name, `{{3}}` Leg date, `{{4}}` Extension hours label (e.g. `2 hours`), `{{5}}` Previous end time, `{{6}}` New end time
 - **Body:**
   > Hi {{1}}, your Tripdly booking for {{2}} on {{3}} has been extended by {{4}} ({{5}} to {{6}}).
+  >
+  > Open the Tripdly app or website for your updated trip details.
 
 ## 11. `flight_operational_update`
 - **Recipient:** Customer, Chauffeur, or Fleet Owner

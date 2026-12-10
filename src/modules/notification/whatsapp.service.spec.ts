@@ -55,10 +55,14 @@ describe("WhatsAppService", () => {
       to: "+2348012345678",
       templateKey: Template.FlightOperationalUpdate,
       variables: {
-        "10": "tenth",
+        "8": "LOS Terminal 2",
         "2": "BA74",
         "1": "Ada",
+        "5": "Flight delayed by 45 minutes.",
         "3": "TRP-100",
+        "7": "14:45 WAT",
+        "4": "Flight Delayed",
+        "6": "15:15 WAT",
       },
     });
 
@@ -67,7 +71,16 @@ describe("WhatsAppService", () => {
       to: "+2348012345678",
       templateName: "flight_operational_update",
       languageCode: "en",
-      bodyParameters: ["Ada", "BA74", "TRP-100", "tenth"],
+      bodyParameters: [
+        "Ada",
+        "BA74",
+        "TRP-100",
+        "Flight Delayed",
+        "Flight delayed by 45 minutes.",
+        "15:15 WAT",
+        "14:45 WAT",
+        "LOS Terminal 2",
+      ],
     });
   });
 
@@ -76,16 +89,45 @@ describe("WhatsAppService", () => {
 
     await service.sendMessage({
       to: "+2348012345678",
-      templateKey: Template.BookingConfirmation,
-      variables: { "1": "Ada" },
+      templateKey: Template.RefundSucceeded,
+      variables: { "1": "Ada", "2": "₦50,000", "3": "BK-12345678" },
     });
 
     expect(sendTemplateMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        templateName: "booking_confirmation",
+        templateName: "refund_succeeded",
         languageCode: "en_GB",
+        bodyParameters: ["Ada", "₦50,000", "BK-12345678"],
       }),
     );
+  });
+
+  it("rejects missing or extra template variables as non-retryable before calling Meta", async () => {
+    await expect(
+      service.sendMessage({
+        to: "+2348012345678",
+        templateKey: Template.RefundSucceeded,
+        variables: { "1": "Ada", "3": "BK-12345678" },
+      }),
+    ).rejects.toMatchObject({
+      name: "MetaWhatsAppApiError",
+      status: 400,
+      retryable: false,
+    });
+
+    await expect(
+      service.sendMessage({
+        to: "+2348012345678",
+        templateKey: Template.RefundSucceeded,
+        variables: { "1": "Ada", "2": "₦50,000", "3": "BK-12345678", "4": "extra" },
+      }),
+    ).rejects.toMatchObject({
+      name: "MetaWhatsAppApiError",
+      status: 400,
+      retryable: false,
+    });
+
+    expect(sendTemplateMock).not.toHaveBeenCalled();
   });
 
   it("rejects unknown template keys before calling Meta", async () => {
@@ -107,8 +149,8 @@ describe("WhatsAppService", () => {
     await expect(
       service.sendMessage({
         to: "+2348012345678",
-        templateKey: Template.FlightOperationalUpdate,
-        variables: {},
+        templateKey: Template.PayoutSucceeded,
+        variables: { "1": "Tunde", "2": "₦120,000", "3": "BK-99999999" },
       }),
     ).rejects.toThrow("Meta unavailable");
   });

@@ -11,6 +11,7 @@ import {
   META_GRAPH_API_BASE_URL,
   META_PHONE_NUMBER_ID_REGEX,
   META_REQUEST_TIMEOUT_MS,
+  META_TEMPLATE_PARAMETER_MAX_CHARS,
   RETRYABLE_META_ERROR_CODES,
 } from "./whatsapp.const";
 import { MetaWhatsAppApiError, MetaWhatsAppNotConfiguredError } from "./whatsapp.error";
@@ -34,14 +35,22 @@ export function normalizeMetaRecipientPhone(rawPhone: string): string {
 
 /**
  * Meta rejects template text parameters that are empty, contain newlines/tabs,
- * or include more than four consecutive spaces (errors #131009 / #132018).
+ * include more than four consecutive spaces (errors #131009 / #132018), or push
+ * the rendered template body over 1,024 characters (error #132005).
  */
 export function sanitizeMetaTemplateParameter(value: string | number | null | undefined): string {
   const cleaned = String(value ?? "")
     .replaceAll(/[\r\n\t]+/g, " ")
     .replaceAll(/ {5,}/g, "    ")
     .trim();
-  return cleaned.length > 0 ? cleaned : "N/A";
+  if (cleaned.length === 0) {
+    return "N/A";
+  }
+  if (cleaned.length <= META_TEMPLATE_PARAMETER_MAX_CHARS) {
+    return cleaned;
+  }
+  const truncated = cleaned.slice(0, META_TEMPLATE_PARAMETER_MAX_CHARS - 3).trimEnd();
+  return truncated.length > 0 ? `${truncated}...` : "N/A";
 }
 
 function isRetryableMetaError(status: number, code?: number): boolean {

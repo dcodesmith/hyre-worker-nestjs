@@ -1,7 +1,16 @@
 import { Logger } from "@nestjs/common";
 import { z } from "zod";
+import {
+  DEFAULT_META_API_VERSION,
+  DEFAULT_META_TEMPLATE_LANGUAGE,
+  META_API_VERSION_REGEX,
+  META_PHONE_NUMBER_ID_REGEX,
+  META_TEMPLATE_LANGUAGE_REGEX,
+} from "../modules/whatsapp/whatsapp.const";
 
 const logger = new Logger("EnvConfig");
+const trimToUndefined = (value: unknown) =>
+  typeof value === "string" ? value.trim() || undefined : value;
 const twilioContentSidSchema = z
   .string()
   .regex(/^HX[a-fA-F0-9]{32}$/, "Invalid Twilio Content SID");
@@ -9,10 +18,7 @@ const optionalTwilioContentSidSchema = z.preprocess(
   (value) => (value === "" ? undefined : value),
   twilioContentSidSchema.optional(),
 );
-const optionalNonEmptyString = z.preprocess(
-  (value) => (typeof value === "string" ? value.trim() || undefined : value),
-  z.string().min(1).optional(),
-);
+const optionalNonEmptyString = z.preprocess(trimToUndefined, z.string().min(1).optional());
 const optionalBooleanFlag = (errorMessage: string) =>
   z.preprocess((val) => {
     if (val === "") return undefined;
@@ -25,25 +31,28 @@ const optionalBooleanFlag = (errorMessage: string) =>
     return val;
   }, z.boolean(errorMessage).default(false));
 const optionalMetaPhoneNumberId = z.preprocess(
-  (value) => (value === "" ? undefined : value),
+  trimToUndefined,
   z
     .string()
-    .regex(/^\d{5,32}$/, "META_WHATSAPP_PHONE_NUMBER_ID must contain only digits")
+    .regex(META_PHONE_NUMBER_ID_REGEX, "META_WHATSAPP_PHONE_NUMBER_ID must contain only digits")
     .optional(),
 );
 const metaApiVersionSchema = z.preprocess(
-  (value) => (value === "" ? undefined : value),
+  trimToUndefined,
   z
     .string()
-    .regex(/^v\d+\.\d+$/, "META_WHATSAPP_API_VERSION must match format v<major>.<minor>")
-    .default("v22.0"),
+    .regex(META_API_VERSION_REGEX, "META_WHATSAPP_API_VERSION must match format v<major>.<minor>")
+    .default(DEFAULT_META_API_VERSION),
 );
 const metaTemplateLanguageSchema = z.preprocess(
-  (value) => (value === "" ? undefined : value),
+  trimToUndefined,
   z
     .string()
-    .regex(/^[a-z]{2}(_[A-Z]{2})?$/, "META_WHATSAPP_TEMPLATE_LANGUAGE must look like en or en_US")
-    .default("en"),
+    .regex(
+      META_TEMPLATE_LANGUAGE_REGEX,
+      "META_WHATSAPP_TEMPLATE_LANGUAGE must look like en or en_US",
+    )
+    .default(DEFAULT_META_TEMPLATE_LANGUAGE),
 );
 const encryptionKeySchema = z.string().refine((value) => {
   try {

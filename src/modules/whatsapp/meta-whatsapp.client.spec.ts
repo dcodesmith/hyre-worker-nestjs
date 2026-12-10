@@ -61,6 +61,10 @@ describe("MetaWhatsAppClient", () => {
     expect(sanitizeMetaTemplateParameter("   \n\t  ")).toBe("N/A");
     expect(sanitizeMetaTemplateParameter(undefined)).toBe("N/A");
     expect(sanitizeMetaTemplateParameter(42)).toBe("42");
+
+    const oversized = sanitizeMetaTemplateParameter("A".repeat(700));
+    expect(oversized).toHaveLength(500);
+    expect(oversized.endsWith("...")).toBe(true);
   });
 
   it("rejects malformed phone number IDs or API versions at startup", async () => {

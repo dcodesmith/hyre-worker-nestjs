@@ -58,6 +58,7 @@ import {
   REVIEW_RECEIVED_TEMPLATE_KIND,
   RecipientType,
 } from "./template-data.interface";
+import { WhatsAppService } from "./whatsapp.service";
 
 /**
  * Context required to resolve push delivery for booking reminders.
@@ -73,20 +74,16 @@ export type ReminderRecipientContext = {
 
 @Injectable()
 export class NotificationService {
-  private readonly whatsAppEnabled: boolean;
   private readonly operationsEmail: string;
 
   constructor(
     @InjectQueue(NOTIFICATIONS_QUEUE)
     private readonly notificationQueue: Queue<NotificationJobData>,
     private readonly recipientChannelResolver: RecipientChannelResolverService,
+    private readonly whatsAppService: WhatsAppService,
     configService: ConfigService<EnvConfig>,
     private readonly logger: PinoLogger,
   ) {
-    this.whatsAppEnabled = Boolean(
-      configService.get("META_WHATSAPP_ACCESS_TOKEN", { infer: true }) &&
-        configService.get("META_WHATSAPP_PHONE_NUMBER_ID", { infer: true }),
-    );
     this.operationsEmail =
       configService.get("OPERATIONS_EMAIL", { infer: true }) ?? "support@tripdly.com";
     this.logger.setContext(NotificationService.name);
@@ -94,7 +91,7 @@ export class NotificationService {
 
   private resolveChannels(input: ResolveRecipientChannelsInput): NotificationChannel[] {
     const channels = this.recipientChannelResolver.resolve(input);
-    return this.whatsAppEnabled
+    return this.whatsAppService.isConfigured()
       ? channels
       : channels.filter((channel) => channel !== NotificationChannel.WHATSAPP);
   }

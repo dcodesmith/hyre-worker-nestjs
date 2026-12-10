@@ -896,4 +896,30 @@ describe("envSchema Meta WhatsApp settings", () => {
       );
     }
   });
+
+  it("trims whitespace and falls back to defaults for blank Meta settings", () => {
+    const trimmed = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      META_WHATSAPP_ACCESS_TOKEN: "  meta-token  ",
+      META_WHATSAPP_PHONE_NUMBER_ID: "  109876543210  ",
+      META_WHATSAPP_API_VERSION: "  v22.0  ",
+      META_WHATSAPP_TEMPLATE_LANGUAGE: "  en_GB  ",
+    });
+    expect(trimmed.META_WHATSAPP_ACCESS_TOKEN).toBe("meta-token");
+    expect(trimmed.META_WHATSAPP_PHONE_NUMBER_ID).toBe("109876543210");
+    expect(trimmed.META_WHATSAPP_API_VERSION).toBe("v22.0");
+    expect(trimmed.META_WHATSAPP_TEMPLATE_LANGUAGE).toBe("en_GB");
+
+    const blankDefaults = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      META_WHATSAPP_PHONE_NUMBER_ID: "   ",
+      META_WHATSAPP_API_VERSION: "   ",
+      META_WHATSAPP_TEMPLATE_LANGUAGE: "   ",
+    });
+    expect(blankDefaults.META_WHATSAPP_PHONE_NUMBER_ID).toBeUndefined();
+    expect(blankDefaults.META_WHATSAPP_API_VERSION).toBe("v22.0");
+    expect(blankDefaults.META_WHATSAPP_TEMPLATE_LANGUAGE).toBe("en");
+  });
 });
