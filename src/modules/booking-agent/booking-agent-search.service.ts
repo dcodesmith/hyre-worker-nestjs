@@ -19,6 +19,7 @@ import type {
   VehicleSearchOption,
   VehicleSearchToolResult,
 } from "./booking-agent.interface";
+import { MAX_VEHICLE_GALLERY_PHOTOS } from "./conversation/conversation.const";
 import { VehicleSearchAlternativeRanker } from "./vehicle-search-alternative.ranker";
 import {
   normalizeBookingType,
@@ -130,10 +131,8 @@ export class BookingAgentSearchService {
     const enrichedAlternatives = alternatives.map((option) =>
       this.applyEstimate(option, extracted, vatRatePercent),
     );
-    const [exactMatchesWithImages, alternativesWithImages] = await Promise.all([
-      Promise.all(enrichedExactMatches.map((option) => this.withWhatsAppImage(option))),
-      Promise.all(enrichedAlternatives.map((option) => this.withWhatsAppImage(option))),
-    ]);
+    const exactMatchesWithImages = await this.prepareWhatsAppImages(enrichedExactMatches);
+    const alternativesWithImages = await this.prepareWhatsAppImages(enrichedAlternatives);
 
     return {
       interpretation,
@@ -151,28 +150,94 @@ export class BookingAgentSearchService {
     };
   }
 
-  private async withWhatsAppImage<T extends VehicleSearchOption>(option: T): Promise<T> {
-    if (!option.imageUrl) {
-      return option;
+  /**
+   * Prepares WhatsApp-safe JPEGs sequentially (hero photos first, then extra gallery
+   * photos) so a multi-car search never exceeds StorageService's concurrent JPEG
+   * conversion cap.
+   */
+  private async prepareWhatsAppImages<T extends VehicleSearchOption>(options: T[]): Promise<T[]> {
+    const candidatesByOption = options.map((option) =>
+      Array.from(
+        new Set(
+          (option.imageUrls?.length ? option.imageUrls : option.imageUrl ? [option.imageUrl] : [])
+            .map((url) => url.trim())
+            .filter(Boolean),
+        ),
+      ).slice(0, MAX_VEHICLE_GALLERY_PHOTOS),
+    );
+    const preparedByOption: string[][] = options.map(() => []);
+    const nextCandidateIndex: number[] = options.map(() => 0);
+
+    // Pass 1: prioritize each vehicle's first working image so the carousel hero is ready first.
+    for (const [optionIndex, option] of options.entries()) {
+      const candidates = candidatesByOption[optionIndex] ?? [];
+      for (let imageIndex = 0; imageIndex < candidates.length; imageIndex += 1) {
+        nextCandidateIndex[optionIndex] = imageIndex + 1;
+        const prepared = await this.prepareSingleWhatsAppImage(
+          option.id,
+          candidates[imageIndex],
+          imageIndex,
+        );
+        if (prepared) {
+          preparedByOption[optionIndex]?.push(prepared);
+          break;
+        }
+      }
     }
-    try {
+
+    // Pass 2: prepare remaining gallery photos (used when the customer taps "More Photos").
+    for (const [optionIndex, option] of options.entries()) {
+      const candidates = candidatesByOption[optionIndex] ?? [];
+      const alreadyPrepared = new Set(preparedByOption[optionIndex] ?? []);
+      const startIndex = nextCandidateIndex[optionIndex] ?? candidates.length;
+      for (let imageIndex = startIndex; imageIndex < candidates.length; imageIndex += 1) {
+        const prepared = await this.prepareSingleWhatsAppImage(
+          option.id,
+          candidates[imageIndex],
+          imageIndex,
+        );
+        if (prepared && !alreadyPrepared.has(prepared)) {
+          alreadyPrepared.add(prepared);
+          preparedByOption[optionIndex]?.push(prepared);
+        }
+      }
+    }
+
+    return options.map((option, index) => {
+      const candidates = candidatesByOption[index] ?? [];
+      if (candidates.length === 0) {
+        return option;
+      }
+      const preparedUrls = preparedByOption[index] ?? [];
       return {
         ...option,
-        imageUrl: await this.withTimeout(
-          this.storageService.ensurePublicJpeg(option.imageUrl),
-          `vehicle-image:${option.id}`,
-          WHATSAPP_CAR_SEARCH_TIMEOUT_MS,
-        ),
+        imageUrl: preparedUrls[0] ?? null,
+        imageUrls: preparedUrls,
       };
+    });
+  }
+
+  private async prepareSingleWhatsAppImage(
+    vehicleId: string,
+    url: string,
+    imageIndex: number,
+  ): Promise<string | null> {
+    try {
+      return await this.withTimeout(
+        this.storageService.ensurePublicJpeg(url),
+        `vehicle-image:${vehicleId}:${imageIndex}`,
+        WHATSAPP_CAR_SEARCH_TIMEOUT_MS,
+      );
     } catch (error) {
       this.logger.warn(
         {
-          vehicleId: option.id,
+          vehicleId,
+          imageIndex,
           err: toLogError(error),
         },
         "Failed to prepare WhatsApp vehicle image",
       );
-      return { ...option, imageUrl: null };
+      return null;
     }
   }
 

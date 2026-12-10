@@ -229,6 +229,8 @@ export class SearchAction {
         stage: newStage,
         error: null,
         statusMessage,
+        awaitingAlternativesConfirmation:
+          shouldSuppressAlternatives && searchResult.alternatives.length > 0,
         locationValidation,
       };
     } catch (error) {
@@ -246,6 +248,7 @@ export class SearchAction {
         lastShownOptions: [],
         statusMessage:
           "I couldn't complete the car search right now. Please try again in a moment, and I'll search again.",
+        awaitingAlternativesConfirmation: false,
       };
     }
   }

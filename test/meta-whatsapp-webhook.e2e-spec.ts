@@ -385,7 +385,7 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
     expect(metaPostSpy).not.toHaveBeenCalled();
   });
 
-  it("dispatches ordered Meta outbox batches (text, interactive buttons, cta_url, template), handles dead-letter vs retry, and reclaims stale PROCESSING locks", async () => {
+  it("dispatches ordered Meta outbox batches (text, interactive buttons, list, carousel, cta_url, template), handles dead-letter vs retry, and reclaims stale PROCESSING locks", async () => {
     const conv = await databaseService.whatsAppConversation.create({
       data: { phoneE164: "+2348077766655", waId: "2348077766655" },
     });
@@ -395,6 +395,62 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
       body: { text: "Confirm your Mercedes S-Class?" },
       action: {
         buttons: [{ type: "reply", reply: { id: "confirm", title: "Confirm Booking" } }],
+      },
+    };
+    const interactiveList: MetaInteractiveMessagePayload = {
+      type: "list",
+      body: { text: "Please choose your booking service:" },
+      action: {
+        button: "Choose Service",
+        sections: [
+          {
+            title: "Booking Services",
+            rows: [
+              { id: "day", title: "Day (12hrs)", description: "12 hours chauffeur service" },
+              {
+                id: "airport_pickup",
+                title: "Airport Pickup",
+                description: "Flight-tracked transfer",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const interactiveCarousel: MetaInteractiveMessagePayload = {
+      type: "carousel",
+      body: { text: "Here are your options! Swipe to browse and tap Select." },
+      action: {
+        cards: [
+          {
+            card_index: 0,
+            header: { type: "image", image: { link: "https://cdn.tripdly.com/prado.jpg" } },
+            body: { text: "*Toyota Prado 2024*\nBlack · SUV · ₦150,000" },
+            action: {
+              buttons: [
+                {
+                  type: "quick_reply",
+                  quick_reply: { id: "select_vehicle:car_1", title: "✓ Select" },
+                },
+                { type: "quick_reply", quick_reply: { id: "photos:car_1", title: "More Photos" } },
+              ],
+            },
+          },
+          {
+            card_index: 1,
+            header: { type: "image", image: { link: "https://cdn.tripdly.com/lx570.jpg" } },
+            body: { text: "*Lexus LX 570 2024*\nWhite · SUV · ₦220,000" },
+            action: {
+              buttons: [
+                {
+                  type: "quick_reply",
+                  quick_reply: { id: "select_vehicle:car_2", title: "✓ Select" },
+                },
+                { type: "quick_reply", quick_reply: { id: "photos:car_2", title: "More Photos" } },
+              ],
+            },
+          },
+        ],
       },
     };
     const ctaUrlPayload: MetaInteractiveMessagePayload = {
@@ -426,6 +482,20 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
       },
       {
         conversationId: conv.id,
+        dedupeKey: `e2e:batch:list:${ts}`,
+        mode: WhatsAppDeliveryMode.FREE_FORM,
+        textBody: "Please choose your booking service:",
+        metaInteractive: interactiveList,
+      },
+      {
+        conversationId: conv.id,
+        dedupeKey: `e2e:batch:carousel:${ts}`,
+        mode: WhatsAppDeliveryMode.FREE_FORM,
+        textBody: "Here are your options! Swipe to browse and tap Select.",
+        metaInteractive: interactiveCarousel,
+      },
+      {
+        conversationId: conv.id,
         dedupeKey: `e2e:batch:cta:${ts}`,
         mode: WhatsAppDeliveryMode.FREE_FORM,
         textBody: "Complete payment within 15 minutes.",
@@ -443,17 +513,19 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
     expect(queueAdd).toHaveBeenCalledTimes(1);
     const [jobName, jobData] = queueAdd.mock.calls[0] as [string, { outboxIds: string[] }];
     expect(jobName).toBe(PROCESS_WHATSAPP_OUTBOX_JOB);
-    expect(jobData.outboxIds).toHaveLength(4);
+    expect(jobData.outboxIds).toHaveLength(6);
 
     metaPostSpy
       .mockResolvedValueOnce({ status: 200, data: { messages: [{ id: "wamid.out.text" }] } })
       .mockResolvedValueOnce({ status: 200, data: { messages: [{ id: "wamid.out.btn" }] } })
+      .mockResolvedValueOnce({ status: 200, data: { messages: [{ id: "wamid.out.list" }] } })
+      .mockResolvedValueOnce({ status: 200, data: { messages: [{ id: "wamid.out.carousel" }] } })
       .mockResolvedValueOnce({ status: 200, data: { messages: [{ id: "wamid.out.cta" }] } })
       .mockResolvedValueOnce({ status: 200, data: { messages: [{ id: "wamid.out.tpl" }] } });
 
     await senderService.processOutboxBatch(jobData.outboxIds);
 
-    expect(metaPostSpy).toHaveBeenCalledTimes(4);
+    expect(metaPostSpy).toHaveBeenCalledTimes(6);
     expect(metaPostSpy.mock.calls[0]?.[1]).toMatchObject({
       messaging_product: "whatsapp",
       to: "2348077766655",
@@ -466,9 +538,17 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
     });
     expect(metaPostSpy.mock.calls[2]?.[1]).toMatchObject({
       type: "interactive",
-      interactive: ctaUrlPayload,
+      interactive: interactiveList,
     });
     expect(metaPostSpy.mock.calls[3]?.[1]).toMatchObject({
+      type: "interactive",
+      interactive: interactiveCarousel,
+    });
+    expect(metaPostSpy.mock.calls[4]?.[1]).toMatchObject({
+      type: "interactive",
+      interactive: ctaUrlPayload,
+    });
+    expect(metaPostSpy.mock.calls[5]?.[1]).toMatchObject({
       type: "template",
       template: {
         name: "booking_confirmation",
@@ -491,14 +571,16 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
     expect(sentOutboxes.every((row) => row.status === WhatsAppOutboxStatus.SENT)).toBe(true);
     expect(sentOutboxes.map((row) => row.providerMessageSid).sort()).toEqual([
       "wamid.out.btn",
+      "wamid.out.carousel",
       "wamid.out.cta",
+      "wamid.out.list",
       "wamid.out.text",
       "wamid.out.tpl",
     ]);
 
     // Re-processing an already-SENT outbox is a safe idempotent no-op.
     await senderService.processOutbox(jobData.outboxIds[0]);
-    expect(metaPostSpy).toHaveBeenCalledTimes(4);
+    expect(metaPostSpy).toHaveBeenCalledTimes(6);
 
     // Permanent Meta 401 -> DEAD_LETTER without rethrowing, with failureReason capped at 500 chars.
     const permanentOutbox = await persistenceService.createOutboundOutbox(
@@ -628,5 +710,73 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
       where: { id: closed.id },
     });
     expect(handoffRow.status).toBe(WhatsAppConversationStatus.HANDOFF);
+  });
+
+  it("POST /api/webhook/whatsapp ingests signed interactive list_reply and carousel button_reply messages into Postgres", async () => {
+    const phoneDigits = `23480666${String(Date.now()).slice(-6)}`;
+    const listWamid = `wamid.e2e.list.${Date.now()}`;
+    const btnWamid = `wamid.e2e.btn.${Date.now()}`;
+
+    const payload = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "waba-1",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                contacts: [{ wa_id: phoneDigits, profile: { name: "Tunde" } }],
+                messages: [
+                  {
+                    id: listWamid,
+                    from: phoneDigits,
+                    type: "interactive",
+                    interactive: {
+                      type: "list_reply",
+                      list_reply: {
+                        id: "vehicle_suv",
+                        title: "SUV",
+                        description: "Spacious executive SUVs",
+                      },
+                    },
+                  },
+                  {
+                    id: btnWamid,
+                    from: phoneDigits,
+                    type: "interactive",
+                    interactive: {
+                      type: "button_reply",
+                      button_reply: {
+                        id: "photos:car_prado_1",
+                        title: "More Photos",
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const response = await request(app.getHttpServer())
+      .post("/api/webhook/whatsapp")
+      .set("Content-Type", "application/json")
+      .set("x-hub-signature-256", signPayload(payload))
+      .send(payload);
+
+    expect(response.status).toBe(HttpStatus.OK);
+    expect(queueAdd).toHaveBeenCalledTimes(2);
+
+    const saved = await databaseService.whatsAppMessage.findMany({
+      where: { providerMessageSid: { in: [listWamid, btnWamid] } },
+      orderBy: { createdAt: "asc" },
+    });
+    expect(saved).toHaveLength(2);
+    expect(saved.find((m) => m.providerMessageSid === listWamid)?.body).toBe("SUV");
+    expect(saved.find((m) => m.providerMessageSid === btnWamid)?.body).toBe("More Photos");
   });
 });

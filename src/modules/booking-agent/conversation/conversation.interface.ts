@@ -91,14 +91,33 @@ export interface QuickReplyButton {
   title: string;
 }
 
-export interface InteractivePayload {
-  type: "buttons";
-  buttons?: QuickReplyButton[];
+export interface InteractiveListRow {
+  id: string;
+  title: string;
+  description?: string;
 }
+
+export interface InteractiveListSection {
+  title?: string;
+  rows: InteractiveListRow[];
+}
+
+export type InteractivePayload =
+  | {
+      type: "buttons";
+      buttons: QuickReplyButton[];
+    }
+  | {
+      type: "list";
+      buttonText: string;
+      sections: InteractiveListSection[];
+      footerText?: string;
+    };
 
 export interface VehicleCard {
   vehicleId: string;
   imageUrl: string | null;
+  imageUrls?: string[];
   caption: string;
   priceLabel?: string;
   priceValue?: number;
@@ -106,10 +125,18 @@ export interface VehicleCard {
   buttonTitle: string;
 }
 
+export interface VehiclePhotoGallery {
+  vehicleId: string;
+  vehicleName: string;
+  priceLabel: string;
+  imageUrls: string[];
+}
+
 export interface AgentResponse {
   text: string;
   interactive?: InteractivePayload;
   vehicleCards?: VehicleCard[];
+  photoGallery?: VehiclePhotoGallery;
 }
 
 export type LocationValidationStatus = "unvalidated" | "valid" | "invalid";
@@ -174,6 +201,7 @@ export interface BookingAgentState {
   error: string | null;
   /** Business status messages (e.g., "vehicle unavailable", "no results found"). Not errors. */
   statusMessage: string | null;
+  awaitingAlternativesConfirmation?: boolean;
   locationValidation?: BookingAgentLocationValidationState;
 }
 
@@ -272,6 +300,7 @@ export interface PersistedState {
   holdExpiresAt: string | null;
   bookingId: string | null;
   paymentLink: string | null;
+  awaitingAlternativesConfirmation?: boolean;
   locationValidation?: BookingAgentLocationValidationState;
   updatedAt: string;
 }

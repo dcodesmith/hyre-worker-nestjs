@@ -8,9 +8,18 @@ import {
   isNoVehiclePreferenceControl,
   normalizeControlText,
 } from "./control-intent.policy";
-import { BOOKING_AGENT_ACTIONS, REQUIRED_SEARCH_FIELDS } from "./conversation.const";
+import {
+  BOOKING_AGENT_ACTIONS,
+  BOOKING_AGENT_BUTTON_ID,
+  REQUIRED_SEARCH_FIELDS,
+} from "./conversation.const";
 import { buildState, buildVehicleOption } from "./conversation.factory";
-import type { BookingDraft, BookingStage, UserIntent } from "./conversation.interface";
+import type {
+  BookingDraft,
+  BookingStage,
+  InteractiveReply,
+  UserIntent,
+} from "./conversation.interface";
 
 const STAGE_ARB = fc.constantFrom<BookingStage>(
   "greeting",
@@ -213,6 +222,126 @@ describe("Booking-agent pure policy property tests", () => {
         ).toBe(true);
       }),
       { numRuns: 250 },
+    );
+  });
+
+  it("resolveRouteDecision enforces stage guards across arbitrary interactive list_reply and button taps", () => {
+    const validActions = new Set<string>(Object.values(BOOKING_AGENT_ACTIONS));
+    const interactiveArb: fc.Arbitrary<InteractiveReply> = fc.oneof(
+      fc
+        .constantFrom(
+          BOOKING_AGENT_BUTTON_ID.DAY,
+          BOOKING_AGENT_BUTTON_ID.NIGHT,
+          BOOKING_AGENT_BUTTON_ID.FULL_DAY,
+          BOOKING_AGENT_BUTTON_ID.AIRPORT_PICKUP,
+          BOOKING_AGENT_BUTTON_ID.VEHICLE_SUV,
+          BOOKING_AGENT_BUTTON_ID.VEHICLE_SEDAN,
+          BOOKING_AGENT_BUTTON_ID.VEHICLE_CROSSOVER,
+          BOOKING_AGENT_BUTTON_ID.VEHICLE_VAN,
+          BOOKING_AGENT_BUTTON_ID.VEHICLE_ANY,
+          "unknown_row",
+        )
+        .map((listRowId) => ({ type: "list_reply" as const, listRowId })),
+      fc
+        .constantFrom(
+          BOOKING_AGENT_BUTTON_ID.SHOW_ALTERNATIVES,
+          BOOKING_AGENT_BUTTON_ID.CHANGE_SEARCH,
+          BOOKING_AGENT_BUTTON_ID.SHOW_OTHERS,
+          BOOKING_AGENT_BUTTON_ID.CONFIRM,
+          BOOKING_AGENT_BUTTON_ID.CANCEL,
+          BOOKING_AGENT_BUTTON_ID.AGENT,
+          "photos:car_1",
+          "select_vehicle:car_1#1",
+          "stale_btn",
+        )
+        .map((buttonId) => ({ type: "button" as const, buttonId })),
+    );
+
+    const buildExtractionForInteractive = (inboundInteractive: InteractiveReply) => {
+      if (inboundInteractive.buttonId === BOOKING_AGENT_BUTTON_ID.CHANGE_SEARCH) {
+        return {
+          intent: "ask_question" as const,
+          draftPatch: {},
+          question: "What would you like to change?",
+          confidence: 1,
+        };
+      }
+      if (inboundInteractive.buttonId === BOOKING_AGENT_BUTTON_ID.SHOW_ALTERNATIVES) {
+        return {
+          intent: "reject" as const,
+          draftPatch: {},
+          preferenceHint: "show_alternatives",
+          confidence: 1,
+        };
+      }
+      return { intent: "provide_info" as const, draftPatch: {}, confidence: 1 };
+    };
+
+    fc.assert(
+      fc.property(
+        STAGE_ARB,
+        DRAFT_ARB,
+        interactiveArb,
+        fc.boolean(),
+        (stage, draft, inboundInteractive, awaitingAlternativesConfirmation) => {
+          const options = [buildVehicleOption({ id: "car_1" })];
+          const state = buildState({
+            stage,
+            draft,
+            availableOptions: options,
+            lastShownOptions: options,
+            selectedOption: stage === "confirming" ? options[0] : null,
+            availableAddons:
+              stage === "selecting_addons"
+                ? [
+                    {
+                      id: "addon_1",
+                      code: "WIFI",
+                      name: "Wi-Fi",
+                      description: null,
+                      pricingUnit: "PER_BOOKING",
+                      unitPrice: 5000,
+                      currency: "NGN",
+                    },
+                  ]
+                : [],
+            addonSelectionIndex: 0,
+            awaitingAlternativesConfirmation,
+            inboundInteractive,
+            extraction: buildExtractionForInteractive(inboundInteractive),
+          });
+
+          const decision = resolveRouteDecision(state);
+          expect(validActions.has(decision.nextAction ?? "")).toBe(true);
+
+          const interactiveId = inboundInteractive.buttonId ?? inboundInteractive.listRowId ?? "";
+          if (stage === "presenting_options" && interactiveId.startsWith("photos:")) {
+            expect(decision).toEqual({
+              nextAction: BOOKING_AGENT_ACTIONS.RESPOND,
+              stage: "presenting_options",
+            });
+          }
+
+          if (
+            stage === "collecting" &&
+            !awaitingAlternativesConfirmation &&
+            (interactiveId === BOOKING_AGENT_BUTTON_ID.SHOW_ALTERNATIVES ||
+              interactiveId === BOOKING_AGENT_BUTTON_ID.CHANGE_SEARCH)
+          ) {
+            expect(decision).toEqual({ nextAction: BOOKING_AGENT_ACTIONS.RESPOND });
+          }
+
+          if (
+            stage !== "collecting" &&
+            (interactiveId.startsWith("vehicle_") ||
+              interactiveId === BOOKING_AGENT_BUTTON_ID.DAY ||
+              interactiveId === BOOKING_AGENT_BUTTON_ID.AIRPORT_PICKUP)
+          ) {
+            expect(decision.nextAction).toBe(BOOKING_AGENT_ACTIONS.RESPOND);
+          }
+        },
+      ),
+      { numRuns: 300 },
     );
   });
 });

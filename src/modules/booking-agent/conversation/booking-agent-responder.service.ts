@@ -21,6 +21,10 @@ import {
   BOOKING_AGENT_RESPONSE_MAX_TOKENS,
   BOOKING_AGENT_RESPONSE_MODEL,
   isBookingAgentServiceUnavailableMessage,
+  MAX_VEHICLE_GALLERY_PHOTOS,
+  META_CAROUSEL_MIN_CARDS,
+  VEHICLE_PHOTOS_BUTTON_PREFIX,
+  VEHICLE_SELECT_BUTTON_PREFIX,
 } from "./conversation.const";
 import { BookingAgentResponseFailedException } from "./conversation.error";
 import type {
@@ -139,22 +143,46 @@ export class BookingAgentResponderService {
     } = state;
     const isChangeDetails =
       state.inboundInteractive?.buttonId === BOOKING_AGENT_BUTTON_ID.CHANGE_DETAILS;
-    if (extraction?.intent === "ask_question" && extraction.question && !isChangeDetails) {
+    const isChangeSearch =
+      state.inboundInteractive?.buttonId === BOOKING_AGENT_BUTTON_ID.CHANGE_SEARCH;
+    if (
+      extraction?.intent === "ask_question" &&
+      extraction.question &&
+      !isChangeDetails &&
+      !isChangeSearch
+    ) {
       return null;
     }
     const staleChangeDetails = isChangeDetails && stage !== "confirming";
     const changeDetailsPrompt =
       isChangeDetails && stage === "confirming" ? extraction?.question : undefined;
+    const changeSearchResponse = isChangeSearch
+      ? {
+          text:
+            stage === "collecting" && (statusMessage || state.awaitingAlternativesConfirmation)
+              ? (statusMessage ??
+                extraction?.question ??
+                "No problem! What would you like to change — your date, service type, vehicle type, or color?")
+              : "That change option is no longer active. Please continue from here.",
+        }
+      : null;
 
     return (
       this.buildResetResponse(extraction?.intent) ??
       (staleChangeDetails
         ? { text: "That change option is no longer active. Please continue from here." }
         : null) ??
+      changeSearchResponse ??
       this.buildClarificationResponse(extraction?.clarificationPrompt ?? changeDetailsPrompt) ??
       this.buildGreetingErrorResponse(stage, error) ??
       this.buildCompletedStatusResponse(stage, statusMessage) ??
-      this.buildCollectingStatusResponse(stage, availableOptions, statusMessage) ??
+      this.buildCollectingStatusResponse(
+        stage,
+        availableOptions,
+        statusMessage,
+        Boolean(state.awaitingAlternativesConfirmation),
+      ) ??
+      this.buildVehiclePhotoGalleryResponse(state) ??
       this.buildPresentingOptionsResponse(stage, availableOptions, statusMessage, draft) ??
       this.buildAddonSelectionResponse(state) ??
       this.buildFuelSelectionResponse(state) ??
@@ -205,12 +233,95 @@ export class BookingAgentResponderService {
     stage: BookingStage,
     availableOptions: VehicleSearchOption[],
     statusMessage: string | null,
+    awaitingAlternativesConfirmation = false,
   ): AgentResponse | null {
     // Business status updates are scoped to collecting stage without options.
     if (statusMessage && availableOptions.length === 0 && stage === "collecting") {
+      if (awaitingAlternativesConfirmation) {
+        return {
+          text: statusMessage,
+          interactive: {
+            type: "buttons",
+            buttons: [
+              { id: BOOKING_AGENT_BUTTON_ID.SHOW_ALTERNATIVES, title: "Show Alternatives" },
+              { id: BOOKING_AGENT_BUTTON_ID.CHANGE_SEARCH, title: "Change Search" },
+            ],
+          },
+        };
+      }
       return { text: statusMessage };
     }
     return null;
+  }
+
+  private buildVehiclePhotoGalleryResponse(state: BookingAgentState): AgentResponse | null {
+    const buttonId = state.inboundInteractive?.buttonId ?? "";
+    if (!buttonId.startsWith(VEHICLE_PHOTOS_BUTTON_PREFIX)) {
+      return null;
+    }
+
+    if (state.stage !== "presenting_options") {
+      return { text: "Those car photos are no longer active. Please continue from here." };
+    }
+
+    const vehicleId = buttonId.slice(VEHICLE_PHOTOS_BUTTON_PREFIX.length);
+    const vehicle =
+      state.availableOptions.find((option) => option.id === vehicleId) ??
+      state.lastShownOptions.find((option) => option.id === vehicleId);
+
+    if (!vehicle) {
+      return {
+        text: "Those car photos are from an earlier search. Please select from your current options above.",
+      };
+    }
+
+    const validUrls = Array.from(
+      new Set(
+        (vehicle.imageUrls?.length
+          ? vehicle.imageUrls
+          : vehicle.imageUrl
+            ? [vehicle.imageUrl]
+            : []
+        ).filter((url): url is string => this.isValidHttpsUrl(url)),
+      ),
+    ).slice(0, MAX_VEHICLE_GALLERY_PHOTOS);
+    const basePrice = vehicle.estimatedSubtotal ?? vehicle.rates.day;
+    const priceLabel = this.formatRequiredPrice(basePrice);
+    const vehicleName = this.formatVehicleTitle(vehicle);
+
+    if (validUrls.length >= META_CAROUSEL_MIN_CARDS) {
+      return {
+        text: `Here are ${validUrls.length} photos of the *${vehicleName}* (*${priceLabel}*). Swipe to browse and tap Select when ready!`,
+        photoGallery: {
+          vehicleId: vehicle.id,
+          vehicleName,
+          priceLabel,
+          imageUrls: validUrls,
+        },
+      };
+    }
+
+    return {
+      text: `That's the only photo currently available for the *${vehicleName}* (*${priceLabel}*). Tap Select below to book it, or browse other cars.`,
+      interactive: {
+        type: "buttons",
+        buttons: [
+          { id: `${VEHICLE_SELECT_BUTTON_PREFIX}${vehicle.id}`, title: "✓ Select" },
+          { id: BOOKING_AGENT_BUTTON_ID.SHOW_OTHERS, title: "Show Other Cars" },
+        ],
+      },
+    };
+  }
+
+  private isValidHttpsUrl(url: string | null | undefined): url is string {
+    if (!url) {
+      return false;
+    }
+    try {
+      return new URL(url).protocol === "https:";
+    } catch {
+      return false;
+    }
   }
 
   private buildMissingFieldsFallbackResponse(
@@ -442,42 +553,43 @@ export class BookingAgentResponderService {
       return undefined;
     }
 
-    return availableOptions.map((opt, index) => {
+    return availableOptions.map((opt) => {
       const basePrice = opt.estimatedSubtotal ?? opt.rates.day;
       const priceFormatted = this.formatRequiredPrice(basePrice);
 
-      const caption = this.formatVehicleCaption(opt, index + 1, priceFormatted, draft);
-      const buttonTitle = `✓ Select ${opt.make} ${opt.model}`.slice(0, 20);
+      const caption = this.formatVehicleCaption(opt, priceFormatted, draft);
 
       return {
         vehicleId: opt.id,
         imageUrl: opt.imageUrl,
+        ...(opt.imageUrls?.length ? { imageUrls: opt.imageUrls } : {}),
         caption,
         priceLabel: priceFormatted,
         priceValue: basePrice,
-        buttonId: `select_vehicle:${opt.id}`,
-        buttonTitle,
+        buttonId: `${VEHICLE_SELECT_BUTTON_PREFIX}${opt.id}`,
+        buttonTitle: "✓ Select",
       };
     });
   }
 
+  private formatVehicleTitle(opt: Pick<VehicleSearchOption, "make" | "model" | "year">): string {
+    return [opt.make, opt.model, opt.year].filter(Boolean).join(" ");
+  }
+
   private formatVehicleCaption(
     opt: VehicleSearchOption,
-    index: number,
     priceFormatted: string,
     draft: BookingDraft,
   ): string {
+    const specs = [opt.color, opt.vehicleType, opt.serviceTier].filter(Boolean).join(" · ");
     const bookingTypeLine = draft.bookingType
       ? [`📅 ${this.getBookingTypeLabel(draft.bookingType)}`]
       : [];
 
     return [
-      `*Option ${index}: ${opt.make} ${opt.model}*`,
-      ...(opt.color ? [`🎨 Color: ${opt.color}`] : []),
-      `🚗 Type: ${opt.vehicleType}`,
-      `⭐ Tier: ${opt.serviceTier}`,
+      `*${this.formatVehicleTitle(opt)}*`,
+      ...(specs ? [specs] : []),
       ...bookingTypeLine,
-      "",
       `💰 *${priceFormatted}*`,
     ].join("\n");
   }
@@ -832,11 +944,73 @@ export class BookingAgentResponderService {
 
     if (stage === "collecting" && !draft.bookingType) {
       return {
-        type: "buttons",
-        buttons: [
-          { id: BOOKING_AGENT_BUTTON_ID.DAY, title: "Day (12hrs)" },
-          { id: BOOKING_AGENT_BUTTON_ID.NIGHT, title: "Night (6hrs)" },
-          { id: BOOKING_AGENT_BUTTON_ID.FULL_DAY, title: "Full Day (24hrs)" },
+        type: "list",
+        buttonText: "Choose Service",
+        sections: [
+          {
+            title: "Booking Services",
+            rows: [
+              {
+                id: BOOKING_AGENT_BUTTON_ID.DAY,
+                title: "Day (12hrs)",
+                description: "12 hours chauffeur service from pickup time",
+              },
+              {
+                id: BOOKING_AGENT_BUTTON_ID.NIGHT,
+                title: "Night (6hrs)",
+                description: "Evening chauffeur service, 11:00 PM – 5:00 AM",
+              },
+              {
+                id: BOOKING_AGENT_BUTTON_ID.FULL_DAY,
+                title: "Full Day (24hrs)",
+                description: "Round-the-clock 24 hours chauffeur service",
+              },
+              {
+                id: BOOKING_AGENT_BUTTON_ID.AIRPORT_PICKUP,
+                title: "Airport Pickup",
+                description: "Flight-tracked airport transfer in Lagos",
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    if (stage === "collecting" && draft.bookingType && !draft.vehicleType) {
+      return {
+        type: "list",
+        buttonText: "Choose Vehicle",
+        sections: [
+          {
+            title: "Vehicle Types",
+            rows: [
+              {
+                id: BOOKING_AGENT_BUTTON_ID.VEHICLE_SUV,
+                title: "SUV",
+                description: "Spacious executive SUVs (Prado, LX 570, G-Wagon)",
+              },
+              {
+                id: BOOKING_AGENT_BUTTON_ID.VEHICLE_SEDAN,
+                title: "Sedan",
+                description: "Comfortable sedans (S-Class, Camry, Accord)",
+              },
+              {
+                id: BOOKING_AGENT_BUTTON_ID.VEHICLE_CROSSOVER,
+                title: "Crossover",
+                description: "Compact urban crossovers for city trips",
+              },
+              {
+                id: BOOKING_AGENT_BUTTON_ID.VEHICLE_VAN,
+                title: "Van",
+                description: "Multi-passenger vans for groups and luggage",
+              },
+              {
+                id: BOOKING_AGENT_BUTTON_ID.VEHICLE_ANY,
+                title: "Any Vehicle",
+                description: "Show all available vehicles for my trip",
+              },
+            ],
+          },
         ],
       };
     }

@@ -19,6 +19,8 @@ import {
   BOOKING_AGENT_EXTRACTION_MODEL,
   BOOKING_AGENT_MODEL_MAX_RETRIES,
   BOOKING_AGENT_MODEL_TIMEOUT_MS,
+  VEHICLE_PHOTOS_BUTTON_PREFIX,
+  VEHICLE_SELECT_BUTTON_PREFIX,
 } from "./conversation.const";
 import { BookingAgentExtractionFailedException } from "./conversation.error";
 import type {
@@ -282,7 +284,43 @@ export class BookingAgentExtractorService {
       draftPatch: { bookingType: "FULL_DAY" },
       confidence: 1,
     },
+    [BOOKING_AGENT_BUTTON_ID.AIRPORT_PICKUP]: {
+      intent: "provide_info",
+      draftPatch: { bookingType: "AIRPORT_PICKUP" },
+      confidence: 1,
+    },
+    [BOOKING_AGENT_BUTTON_ID.VEHICLE_SUV]: {
+      intent: "provide_info",
+      draftPatch: { vehicleType: "SUV" },
+      confidence: 1,
+    },
+    [BOOKING_AGENT_BUTTON_ID.VEHICLE_SEDAN]: {
+      intent: "provide_info",
+      draftPatch: { vehicleType: "SEDAN" },
+      confidence: 1,
+    },
+    [BOOKING_AGENT_BUTTON_ID.VEHICLE_CROSSOVER]: {
+      intent: "provide_info",
+      draftPatch: { vehicleType: "CROSSOVER" },
+      confidence: 1,
+    },
+    [BOOKING_AGENT_BUTTON_ID.VEHICLE_VAN]: {
+      intent: "provide_info",
+      draftPatch: { vehicleType: "VAN" },
+      confidence: 1,
+    },
+    [BOOKING_AGENT_BUTTON_ID.VEHICLE_ANY]: {
+      intent: "provide_info",
+      draftPatch: { vehicleType: "ANY" },
+      confidence: 1,
+    },
     [BOOKING_AGENT_BUTTON_ID.SHOW_OTHERS]: {
+      intent: "reject",
+      draftPatch: {},
+      preferenceHint: "show_alternatives",
+      confidence: 1,
+    },
+    [BOOKING_AGENT_BUTTON_ID.SHOW_ALTERNATIVES]: {
       intent: "reject",
       draftPatch: {},
       preferenceHint: "show_alternatives",
@@ -292,6 +330,13 @@ export class BookingAgentExtractorService {
       intent: "reject",
       draftPatch: {},
       preferenceHint: "show_alternatives",
+      confidence: 1,
+    },
+    [BOOKING_AGENT_BUTTON_ID.CHANGE_SEARCH]: {
+      intent: "ask_question",
+      draftPatch: {},
+      question:
+        "No problem! What would you like to change — your date, service type, vehicle type, or color?",
       confidence: 1,
     },
     [BOOKING_AGENT_BUTTON_ID.CHANGE_DETAILS]: {
@@ -317,9 +362,20 @@ export class BookingAgentExtractorService {
     if (interactive.type === "button") {
       const buttonId = interactive.buttonId ?? "";
 
-      // Check for vehicle selection button (e.g., "select_vehicle:veh_123")
-      if (buttonId.startsWith("select_vehicle:")) {
-        const vehicleId = buttonId.replace("select_vehicle:", "");
+      // Check for vehicle photo gallery request (e.g., "photos:veh_123")
+      if (buttonId.startsWith(VEHICLE_PHOTOS_BUTTON_PREFIX)) {
+        const vehicleId = buttonId.slice(VEHICLE_PHOTOS_BUTTON_PREFIX.length);
+        return {
+          intent: "unknown",
+          draftPatch: {},
+          selectionHint: vehicleId || undefined,
+          confidence: 1,
+        };
+      }
+
+      // Check for vehicle selection button (e.g., "select_vehicle:veh_123" or "select_vehicle:veh_123#0")
+      if (buttonId.startsWith(VEHICLE_SELECT_BUTTON_PREFIX)) {
+        const vehicleId = buttonId.slice(VEHICLE_SELECT_BUTTON_PREFIX.length).split("#")[0] ?? "";
         const selectedVehicle = lastShownOptions.find((v) => v.id === vehicleId);
         if (selectedVehicle) {
           return {
@@ -365,6 +421,10 @@ export class BookingAgentExtractorService {
     if (interactive.type === "list_reply") {
       const result = this.getListReplyResult(interactive, lastShownOptions);
       if (result) return result;
+
+      const rowId = interactive.listRowId ?? "";
+      const mapped = BookingAgentExtractorService.BUTTON_RESULT_MAP[rowId];
+      if (mapped) return mapped;
     }
 
     return BookingAgentExtractorService.UNKNOWN_RESULT;

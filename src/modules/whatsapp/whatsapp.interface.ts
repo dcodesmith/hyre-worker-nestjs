@@ -48,9 +48,60 @@ export type MetaInteractiveCtaUrlPayload = {
   };
 };
 
+export type MetaInteractiveListRow = {
+  id: string;
+  title: string;
+  description?: string;
+};
+
+export type MetaInteractiveListSection = {
+  title?: string;
+  rows: MetaInteractiveListRow[];
+};
+
+export type MetaInteractiveListPayload = {
+  type: "list";
+  body: { text: string };
+  footer?: { text: string };
+  action: {
+    button: string;
+    sections: MetaInteractiveListSection[];
+  };
+};
+
+export type MetaInteractiveCarouselButton = {
+  type: "quick_reply";
+  quick_reply: {
+    id: string;
+    title: string;
+  };
+};
+
+export type MetaInteractiveCarouselCard = {
+  card_index: number;
+  header: {
+    type: "image";
+    image: { link: string };
+  };
+  body: { text: string };
+  action: {
+    buttons: MetaInteractiveCarouselButton[];
+  };
+};
+
+export type MetaInteractiveCarouselPayload = {
+  type: "carousel";
+  body: { text: string };
+  action: {
+    cards: MetaInteractiveCarouselCard[];
+  };
+};
+
 export type MetaInteractiveMessagePayload =
   | MetaInteractiveButtonPayload
-  | MetaInteractiveCtaUrlPayload;
+  | MetaInteractiveCtaUrlPayload
+  | MetaInteractiveListPayload
+  | MetaInteractiveCarouselPayload;
 
 export interface SendMetaInteractiveInput {
   to: string;

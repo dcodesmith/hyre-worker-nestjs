@@ -71,6 +71,7 @@ export class BookingAgentStateService {
         holdExpiresAt: persisted.holdExpiresAt ?? null,
         bookingId: persisted.bookingId ?? null,
         paymentLink: persisted.paymentLink ?? null,
+        awaitingAlternativesConfirmation: persisted.awaitingAlternativesConfirmation ?? false,
         locationValidation,
       };
     } catch (error) {
@@ -108,6 +109,7 @@ export class BookingAgentStateService {
       holdExpiresAt: state.holdExpiresAt,
       bookingId: state.bookingId,
       paymentLink: state.paymentLink,
+      awaitingAlternativesConfirmation: state.awaitingAlternativesConfirmation ?? false,
       locationValidation: state.locationValidation ?? createDefaultLocationValidationState(),
       updatedAt: new Date().toISOString(),
     };
@@ -232,6 +234,7 @@ export class BookingAgentStateService {
       nextAction: null,
       error: null,
       statusMessage: null,
+      awaitingAlternativesConfirmation: false,
       locationValidation: createDefaultLocationValidationState(),
     };
   }
@@ -273,6 +276,7 @@ export class BookingAgentStateService {
       nextAction: null,
       error: null,
       statusMessage: null,
+      awaitingAlternativesConfirmation: existingState.awaitingAlternativesConfirmation ?? false,
       locationValidation:
         existingState.locationValidation ?? createDefaultLocationValidationState(),
     };

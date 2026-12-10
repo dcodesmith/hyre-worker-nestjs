@@ -69,6 +69,8 @@ export const BOOKING_AGENT_BUTTON_ID = {
   NO: "no",
   REJECT: "reject",
   SHOW_OTHERS: "show_others",
+  SHOW_ALTERNATIVES: "show_alternatives",
+  CHANGE_SEARCH: "change_search",
   CHANGE_DETAILS: "change_details",
   MORE_OPTIONS: "more_options",
   CANCEL: "cancel",
@@ -76,6 +78,12 @@ export const BOOKING_AGENT_BUTTON_ID = {
   DAY: "day",
   NIGHT: "night",
   FULL_DAY: "fullday",
+  AIRPORT_PICKUP: "airport_pickup",
+  VEHICLE_SUV: "vehicle_suv",
+  VEHICLE_SEDAN: "vehicle_sedan",
+  VEHICLE_CROSSOVER: "vehicle_crossover",
+  VEHICLE_VAN: "vehicle_van",
+  VEHICLE_ANY: "vehicle_any",
   RETRY_BOOKING: "retry_booking",
   ADDON_SKIP_ALL: "addon_skip_all",
   FUEL_APPLY: "fuel_apply",
@@ -84,12 +92,24 @@ export const BOOKING_AGENT_BUTTON_ID = {
   CREDITS_SKIP: "credits_skip",
 } as const;
 
+export const VEHICLE_SELECT_BUTTON_PREFIX = "select_vehicle:";
+export const VEHICLE_PHOTOS_BUTTON_PREFIX = "photos:";
+
 export const BOOKING_AGENT_REDIS_KEY_PREFIX = "booking-agent";
 
 export const META_BUTTON_TITLE_MAX_CHARS = 20;
 export const META_BODY_TEXT_MAX_CHARS = 1024;
 export const META_FOOTER_TEXT_MAX_CHARS = 60;
+export const META_LIST_BUTTON_MAX_CHARS = 20;
+export const META_LIST_SECTION_TITLE_MAX_CHARS = 24;
+export const META_LIST_ROW_TITLE_MAX_CHARS = 24;
+export const META_LIST_ROW_DESCRIPTION_MAX_CHARS = 72;
+export const META_LIST_MAX_ROWS = 10;
+export const META_CAROUSEL_MIN_CARDS = 2;
+export const META_CAROUSEL_MAX_CARDS = 10;
+export const META_CAROUSEL_CARD_BODY_MAX_CHARS = 160;
 export const MAX_VEHICLE_CARDS = 5;
+export const MAX_VEHICLE_GALLERY_PHOTOS = 5;
 
 export function buildBookingAgentStateKey(conversationId: string): string {
   return `${BOOKING_AGENT_REDIS_KEY_PREFIX}:state:${conversationId}`;

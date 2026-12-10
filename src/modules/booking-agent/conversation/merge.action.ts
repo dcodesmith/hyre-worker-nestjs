@@ -25,6 +25,59 @@ function hasAirportSourceChanged(current: BookingDraft, patched: BookingDraft): 
   );
 }
 
+function shouldMergeDraft(state: BookingAgentState): boolean {
+  const extraction = state.extraction;
+  if (!extraction || !shouldApplyDraftPatch(extraction.intent)) {
+    return false;
+  }
+  if (
+    state.inboundInteractive &&
+    extraction.intent === "provide_info" &&
+    state.stage !== "collecting" &&
+    state.stage !== "greeting"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function buildResetFieldsForDraftChange(
+  state: BookingAgentState,
+  draftChanged: boolean,
+): Partial<BookingAgentState> {
+  if (draftChanged) {
+    return {
+      stage: "collecting",
+      availableOptions: [],
+      lastShownOptions: [],
+      selectedOption: null,
+      availableAddons: [],
+      selectedAddonIds: [],
+      addonSelectionIndex: 0,
+      requiresFullTank: false,
+      useCredits: 0,
+      pricingPreview: null,
+      statusMessage: null,
+      awaitingAlternativesConfirmation: false,
+    };
+  }
+
+  return {
+    stage: state.stage,
+    availableOptions: state.availableOptions,
+    lastShownOptions: state.lastShownOptions,
+    selectedOption: state.selectedOption,
+    availableAddons: state.availableAddons ?? [],
+    selectedAddonIds: state.selectedAddonIds ?? [],
+    addonSelectionIndex: state.addonSelectionIndex ?? 0,
+    requiresFullTank: state.requiresFullTank ?? false,
+    useCredits: state.useCredits ?? 0,
+    pricingPreview: state.pricingPreview ?? null,
+    statusMessage: state.statusMessage,
+    awaitingAlternativesConfirmation: state.awaitingAlternativesConfirmation ?? false,
+  };
+}
+
 @Injectable()
 export class MergeAction {
   constructor(private readonly logger: PinoLogger) {
@@ -38,7 +91,7 @@ export class MergeAction {
       return {};
     }
 
-    const shouldUpdateDraft = shouldApplyDraftPatch(extraction.intent);
+    const shouldUpdateDraft = shouldMergeDraft(state);
     const patchedDraft = shouldUpdateDraft ? { ...draft, ...extraction.draftPatch } : { ...draft };
     const airportSourceChanged = hasAirportSourceChanged(draft, patchedDraft);
     const mergeBase = airportSourceChanged ? clearDerivedAirportFields(draft) : draft;
@@ -83,17 +136,7 @@ export class MergeAction {
     return {
       draft: newDraft,
       preferences: newPreferences,
-      stage: draftChanged ? "collecting" : state.stage,
-      availableOptions: draftChanged ? [] : state.availableOptions,
-      lastShownOptions: draftChanged ? [] : state.lastShownOptions,
-      selectedOption: draftChanged ? null : state.selectedOption,
-      availableAddons: draftChanged ? [] : (state.availableAddons ?? []),
-      selectedAddonIds: draftChanged ? [] : (state.selectedAddonIds ?? []),
-      addonSelectionIndex: draftChanged ? 0 : (state.addonSelectionIndex ?? 0),
-      requiresFullTank: draftChanged ? false : (state.requiresFullTank ?? false),
-      useCredits: draftChanged ? 0 : (state.useCredits ?? 0),
-      pricingPreview: draftChanged ? null : (state.pricingPreview ?? null),
-      statusMessage: draftChanged ? null : state.statusMessage,
+      ...buildResetFieldsForDraftChange(state, draftChanged),
       locationValidation: nextLocationValidation,
     };
   }

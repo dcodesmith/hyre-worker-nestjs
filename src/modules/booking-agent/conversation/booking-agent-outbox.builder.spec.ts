@@ -1,27 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { buildOutboxItems } from "./booking-agent-outbox.builder";
-import { BOOKING_AGENT_BUTTON_ID, BOOKING_AGENT_OUTBOUND_MODE } from "./conversation.const";
+import { BOOKING_AGENT_BUTTON_ID } from "./conversation.const";
 import { buildVehicleOption } from "./conversation.factory";
 
 describe("booking-agent-outbox.builder (Meta Cloud API)", () => {
-  it("builds intro plus sequential Meta image reply-button cards for multiple vehicles", () => {
+  it("falls back to intro plus individual reply-button cards when any vehicle lacks an HTTPS image", () => {
     const car1 = buildVehicleOption({
       id: "car-1",
-      make: "Toyota",
-      model: "Prado",
       imageUrl: "https://cdn.tripdly.com/prado.jpg",
     });
     const car2 = buildVehicleOption({
       id: "car-2",
-      make: "Lexus",
-      model: "LX 570",
-      imageUrl: "https://cdn.tripdly.com/lx570.jpg",
+      imageUrl: null,
     });
 
     const items = buildOutboxItems(
       {
         conversationId: "conv-1",
-        inboundMessageId: "msg-1",
+        inboundMessageId: "msg-missing-img",
         stage: "presenting_options",
         paymentLink: null,
         holdExpiresAt: null,
@@ -34,51 +30,26 @@ describe("booking-agent-outbox.builder (Meta Cloud API)", () => {
           {
             vehicleId: "car-1",
             imageUrl: car1.imageUrl,
-            caption: "Option 1: Toyota Prado",
+            caption: "*Toyota Prado 2024*",
             buttonId: "select_vehicle:car-1",
-            buttonTitle: "Select Prado",
+            buttonTitle: "✓ Select",
           },
           {
             vehicleId: "car-2",
-            imageUrl: car2.imageUrl,
-            caption: "Option 2: Lexus LX 570",
+            imageUrl: null,
+            caption: "*Lexus LX 570 2024*",
             buttonId: "select_vehicle:car-2",
-            buttonTitle: "Select Lexus",
+            buttonTitle: "✓ Select",
           },
         ],
       },
     );
 
     expect(items).toHaveLength(3);
-    expect(items[0]).toMatchObject({
-      dedupeKey: "booking-agent:msg-1:intro",
-      mode: BOOKING_AGENT_OUTBOUND_MODE.FREE_FORM,
-      textBody: "Here are your options:",
-    });
-    expect(items[1]).toMatchObject({
-      dedupeKey: "booking-agent:msg-1:vehicle:0",
-      mode: BOOKING_AGENT_OUTBOUND_MODE.FREE_FORM,
-      metaInteractive: {
-        type: "button",
-        header: { type: "image", image: { link: "https://cdn.tripdly.com/prado.jpg" } },
-        body: { text: "Option 1: Toyota Prado" },
-        action: {
-          buttons: [{ type: "reply", reply: { id: "car-1", title: "Select Prado" } }],
-        },
-      },
-    });
-    expect(items[2]).toMatchObject({
-      dedupeKey: "booking-agent:msg-1:vehicle:1",
-      mode: BOOKING_AGENT_OUTBOUND_MODE.FREE_FORM,
-      metaInteractive: {
-        type: "button",
-        header: { type: "image", image: { link: "https://cdn.tripdly.com/lx570.jpg" } },
-        body: { text: "Option 2: Lexus LX 570" },
-        action: {
-          buttons: [{ type: "reply", reply: { id: "car-2", title: "Select Lexus" } }],
-        },
-      },
-    });
+    expect(items[0].dedupeKey).toBe("booking-agent:msg-missing-img:intro");
+    expect(items[1].metaInteractive?.type).toBe("button");
+    expect(items[2].metaInteractive).toMatchObject({ type: "button" });
+    expect(items[2].metaInteractive && "header" in items[2].metaInteractive).toBe(false);
   });
 
   it("includes a Show Other Cars button when exactly 1 vehicle matches and omits header if image is absent", () => {

@@ -5,6 +5,7 @@ import type {
   VehicleSearchAlternativeReason,
   VehicleSearchOption,
 } from "./booking-agent.interface";
+import { MAX_VEHICLE_GALLERY_PHOTOS } from "./conversation/conversation.const";
 
 export class VehicleSearchAlternativeRanker {
   private static readonly MIN_MATCH_LENGTH = 2;
@@ -15,15 +16,23 @@ export class VehicleSearchAlternativeRanker {
   ) {}
 
   mapCarToOption(car: SearchCarDto): VehicleSearchOption {
+    const imageUrls = Array.from(
+      new Set(
+        car.images.map((image) => image.url?.trim()).filter((url): url is string => Boolean(url)),
+      ),
+    ).slice(0, MAX_VEHICLE_GALLERY_PHOTOS);
+
     return {
       id: car.id,
       make: car.make,
       model: car.model,
+      year: car.year,
       name: `${car.make} ${car.model}`,
       color: car.color,
       vehicleType: car.vehicleType,
       serviceTier: car.serviceTier,
-      imageUrl: car.images[0]?.url ?? null,
+      imageUrl: imageUrls[0] ?? null,
+      ...(imageUrls.length > 0 ? { imageUrls } : {}),
       rates: {
         day: car.dayRate,
         night: car.nightRate,

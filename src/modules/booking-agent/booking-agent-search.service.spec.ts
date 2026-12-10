@@ -436,6 +436,38 @@ describe("BookingAgentSearchService", () => {
     ]);
   });
 
+  it("prepares multiple gallery images per vehicle and skips individual broken photos", async () => {
+    const fromDate = makeIsoDate(2);
+    storageService.ensurePublicJpeg.mockImplementation(async (url: string) => {
+      if (url.includes("broken")) throw new Error("convert failed");
+      return url.replace(/\.webp$/, ".jpg");
+    });
+    carSearchService.searchCars.mockResolvedValue(
+      buildSearchResponse([
+        buildCar("car_gallery", {
+          images: [
+            { url: "https://cdn.tripdly.test/broken-hero.webp" },
+            { url: "https://cdn.tripdly.test/front.webp" },
+            { url: "https://cdn.tripdly.test/interior.webp" },
+            { url: "https://cdn.tripdly.test/rear.webp" },
+          ],
+        }),
+      ]),
+    );
+
+    const result = await service.searchVehiclesFromExtracted(
+      { make: "Toyota", model: "Prado", color: "Black", from: fromDate },
+      "Looking for: black toyota prado",
+    );
+
+    expect(result.exactMatches[0]?.imageUrl).toBe("https://cdn.tripdly.test/front.jpg");
+    expect(result.exactMatches[0]?.imageUrls).toEqual([
+      "https://cdn.tripdly.test/front.jpg",
+      "https://cdn.tripdly.test/interior.jpg",
+      "https://cdn.tripdly.test/rear.jpg",
+    ]);
+  });
+
   it.each([
     {
       label: "date-only search dates",
