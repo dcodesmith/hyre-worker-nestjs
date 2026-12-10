@@ -34,7 +34,6 @@ export const TEMPLATE_KINDS = [
   PAYOUT_STATUS_TEMPLATE_KIND,
   REFUND_STATUS_TEMPLATE_KIND,
 ] as const;
-export type TemplateKind = (typeof TEMPLATE_KINDS)[number];
 
 /**
  * Template data specific to booking status updates (includes email template fields)

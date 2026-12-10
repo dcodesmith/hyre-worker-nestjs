@@ -246,6 +246,13 @@ export interface BuildResponderUserContextOptions {
   maxOptionContextItems: number;
 }
 
+export interface NormalizedActionError {
+  errorName: string;
+  errorMessage: string;
+  errorCode?: string;
+  stackSnippet?: string;
+}
+
 export interface PersistedState {
   messages: ConversationMessage[];
   draft: BookingDraft;

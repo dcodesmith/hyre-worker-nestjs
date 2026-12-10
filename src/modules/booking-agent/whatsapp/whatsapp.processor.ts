@@ -36,6 +36,7 @@ import {
 } from "../booking-agent.error";
 import type {
   InboundMessageContext,
+  InboundMessageContextRecord,
   OrchestratorResult,
   ProcessWhatsAppAccountLinkNotificationJobData,
   ProcessWhatsAppInactivityClearJobData,
@@ -48,7 +49,6 @@ import { BookingAgentOrchestratorService } from "../booking-agent-orchestrator.s
 import { BookingAgentStateService } from "../conversation/booking-agent-state.service";
 import { parseInteractiveReply } from "./whatsapp-agent.utils";
 import { WhatsAppAudioTranscriptionService } from "./whatsapp-audio-transcription.service";
-import type { InboundMessageContextRecord } from "./whatsapp-persistence.service";
 import { WhatsAppPersistenceService } from "./whatsapp-persistence.service";
 import { WhatsAppSenderService } from "./whatsapp-sender.service";
 

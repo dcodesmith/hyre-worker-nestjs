@@ -1,6 +1,7 @@
-import type { WhatsAppMessageKind } from "@prisma/client";
+import type { Prisma, WhatsAppMessageKind } from "@prisma/client";
 import { ExtractedAiSearchParams } from "../ai-search/ai-search.interface";
 import type { MetaInteractiveMessagePayload } from "../whatsapp/whatsapp.interface";
+import type { INBOUND_MESSAGE_CONTEXT_SELECT } from "./booking-agent.const";
 
 export interface MetaWebhookContact {
   wa_id?: string;
@@ -179,6 +180,10 @@ export interface InboundMessageContext {
   kind: WhatsAppMessageKind;
   interactive?: InteractiveReply;
 }
+
+export type InboundMessageContextRecord = Prisma.WhatsAppMessageGetPayload<{
+  select: typeof INBOUND_MESSAGE_CONTEXT_SELECT;
+}>;
 
 export interface VehicleSearchOption {
   id: string;
