@@ -105,6 +105,7 @@ export class BookingReadService {
             in: [
               PaymentStatus.PAID,
               PaymentStatus.REFUND_PROCESSING,
+              PaymentStatus.REFUND_FAILED,
               PaymentStatus.PARTIALLY_REFUNDED,
               PaymentStatus.REFUNDED,
             ],

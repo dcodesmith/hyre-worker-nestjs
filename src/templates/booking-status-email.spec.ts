@@ -1,7 +1,7 @@
 import React from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { sampleBooking, sampleBookingStatusWithReview } from "./email-previews/preview-data";
-import { renderBookingStatusUpdateEmail } from "./emails";
+import { renderBookingConfirmationEmail, renderBookingStatusUpdateEmail } from "./emails";
 
 beforeAll(() => {
   (globalThis as { React?: typeof React }).React = React;
@@ -54,5 +54,24 @@ describe("renderBookingStatusUpdateEmail", () => {
     expect(html).toContain("Tripdly");
     expect(html).not.toContain("/email-logo-pill-400x112.png");
     expect(html).not.toContain("Dancing Script");
+  });
+});
+
+describe("renderBookingConfirmationEmail", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("directs customers to email support@tripdly.com instead of replying to a no-reply address", async () => {
+    vi.stubEnv("WEBSITE_URL", "https://tripdly.com");
+    vi.stubEnv("DOMAIN", "https://api.tripdly.com");
+    vi.stubEnv("SUPPORT_EMAIL", "support@tripdly.com");
+
+    const html = await renderBookingConfirmationEmail(sampleBooking);
+
+    expect(html).not.toMatch(/reply to this email/i);
+    expect(html).toContain("Need to make a change? Email");
+    expect(html).toContain('href="mailto:support@tripdly.com"');
+    expect(html).toContain("support@tripdly.com");
   });
 });
