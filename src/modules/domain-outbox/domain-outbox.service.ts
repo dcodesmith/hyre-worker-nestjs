@@ -30,6 +30,24 @@ export type DomainOutboxEventInput = {
   aggregateId: string;
 };
 
+export async function enqueueDomainOutboxEvents(
+  events: DomainOutboxEventInput[],
+  tx: DomainOutboxTransactionClient,
+): Promise<number> {
+  if (events.length === 0) {
+    return 0;
+  }
+
+  const created = await tx.domainOutboxEvent.createMany({
+    data: events.map((event) => ({
+      ...event,
+      dedupeKey: `${event.eventType}:${event.aggregateId}`,
+    })),
+    skipDuplicates: true,
+  });
+  return created.count;
+}
+
 type ProcessableDomainOutboxEvent = Pick<
   DomainOutboxEvent,
   "id" | "eventType" | "aggregateId" | "status" | "attempts" | "updatedAt"
@@ -50,18 +68,7 @@ export class DomainOutboxService {
     events: DomainOutboxEventInput[],
     tx: DomainOutboxTransactionClient,
   ): Promise<number> {
-    if (events.length === 0) {
-      return 0;
-    }
-
-    const created = await tx.domainOutboxEvent.createMany({
-      data: events.map((event) => ({
-        ...event,
-        dedupeKey: `${event.eventType}:${event.aggregateId}`,
-      })),
-      skipDuplicates: true,
-    });
-    return created.count;
+    return enqueueDomainOutboxEvents(events, tx);
   }
 
   async processPendingEvents(limit = 25): Promise<number> {

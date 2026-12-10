@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Injectable } from "@nestjs/common";
-import { BookingStatus, PaymentAttemptStatus, PaymentStatus } from "@prisma/client";
+import { BookingStatus, PaymentAttemptStatus, PaymentStatus, type Prisma } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
 import { toLogError } from "../../common/logging/error-logging.helper";
 import type { AuthSession } from "../auth/guards/session.guard";
@@ -41,6 +41,27 @@ import {
 } from "./payment.error";
 import type { PaymentStatusResponse, UserInfo } from "./payment.interface";
 import { RefundFinalizationService } from "./refund-finalization.service";
+
+const refundPaymentSelect = {
+  id: true,
+  txRef: true,
+  bookingId: true,
+  extensionId: true,
+  status: true,
+  amountCharged: true,
+  flutterwaveTransactionId: true,
+  refundIdempotencyKey: true,
+  booking: { select: { userId: true, status: true, paymentStatus: true } },
+  extension: {
+    select: {
+      status: true,
+      paymentStatus: true,
+      bookingLeg: { select: { booking: { select: { userId: true, status: true } } } },
+    },
+  },
+} satisfies Prisma.PaymentSelect;
+
+type RefundablePayment = Prisma.PaymentGetPayload<{ select: typeof refundPaymentSelect }>;
 
 @Injectable()
 export class PaymentApiService {
@@ -321,26 +342,128 @@ export class PaymentApiService {
     return this.executeRefund(txRef, payment.id, transactionId, dto.amount, idempotencyKey);
   }
 
-  private async fetchPaymentForRefund(txRef: string) {
+  async processRefundsForCancelledBooking(bookingId: string): Promise<void> {
+    const booking = await this.databaseService.booking.findUnique({
+      where: { id: bookingId },
+      select: { id: true, status: true },
+    });
+
+    if (!booking || booking.status !== BookingStatus.CANCELLED) {
+      this.logger.warn(
+        { bookingId, status: booking?.status ?? null },
+        "Skipping automatic refund because booking is missing or not cancelled",
+      );
+      return;
+    }
+
+    const payments = await this.databaseService.payment.findMany({
+      where: {
+        status: PaymentAttemptStatus.SUCCESSFUL,
+        OR: [
+          { bookingId },
+          {
+            extension: {
+              bookingLeg: { bookingId },
+              paymentStatus: {
+                in: [PaymentStatus.PAID, PaymentStatus.REFUND_PROCESSING],
+              },
+            },
+          },
+        ],
+      },
+      orderBy: { initiatedAt: "asc" },
+      select: refundPaymentSelect,
+    });
+
+    if (payments.length === 0) {
+      this.logger.info(
+        { bookingId },
+        "No successful refundable payments remain for cancelled booking",
+      );
+      return;
+    }
+
+    let retryableError: unknown = null;
+
+    for (const payment of payments) {
+      if (
+        (!payment.bookingId && !payment.extensionId) ||
+        (payment.bookingId && payment.extensionId)
+      ) {
+        await this.refundFinalizationService.requestManualReview({
+          paymentId: payment.id,
+          reason:
+            "Automatic refund skipped: payment must reference exactly one booking or extension",
+        });
+        continue;
+      }
+
+      if (
+        !payment.amountCharged ||
+        payment.amountCharged.lte(0) ||
+        !payment.flutterwaveTransactionId
+      ) {
+        await this.refundFinalizationService.requestManualReview({
+          paymentId: payment.id,
+          reason:
+            "Automatic refund skipped: payment is missing charged amount or Flutterwave transaction ID",
+        });
+        continue;
+      }
+
+      const amount = payment.amountCharged.toNumber();
+      const idempotencyKey = this.getRefundIdempotencyKey(payment);
+
+      try {
+        await this.reserveRefund(payment, amount, idempotencyKey);
+      } catch (error) {
+        if (error instanceof RefundReservationConflictException) {
+          this.logger.info(
+            { bookingId, paymentId: payment.id, txRef: payment.txRef },
+            "Refund already reserved by another worker or request",
+          );
+          continue;
+        }
+        if (error instanceof RefundDomainStateMismatchException) {
+          await this.refundFinalizationService.requestManualReview({
+            paymentId: payment.id,
+            reason: "Automatic refund failed domain state check during reservation",
+          });
+          continue;
+        }
+        retryableError ??= error;
+        this.logger.error(
+          { bookingId, paymentId: payment.id, txRef: payment.txRef, err: toLogError(error) },
+          "Failed to reserve automatic refund for cancelled booking",
+        );
+        continue;
+      }
+
+      try {
+        await this.executeRefund(
+          payment.txRef,
+          payment.id,
+          payment.flutterwaveTransactionId,
+          amount,
+          idempotencyKey,
+        );
+      } catch (error) {
+        this.logger.error(
+          { bookingId, paymentId: payment.id, txRef: payment.txRef, err: toLogError(error) },
+          "Automatic refund execution resulted in uncertain provider state",
+        );
+      }
+    }
+
+    if (retryableError) {
+      throw retryableError;
+    }
+  }
+
+  private async fetchPaymentForRefund(txRef: string): Promise<RefundablePayment> {
     const payment = await this.databaseService.payment.findFirst({
       where: { txRef },
-      select: {
-        id: true,
-        bookingId: true,
-        extensionId: true,
-        status: true,
-        amountCharged: true,
-        flutterwaveTransactionId: true,
-        refundIdempotencyKey: true,
-        booking: { select: { userId: true, status: true, paymentStatus: true } },
-        extension: {
-          select: {
-            status: true,
-            paymentStatus: true,
-            bookingLeg: { select: { booking: { select: { userId: true, status: true } } } },
-          },
-        },
-      },
+      select: refundPaymentSelect,
     });
 
     if (!payment) {

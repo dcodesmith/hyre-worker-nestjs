@@ -1649,6 +1649,7 @@ enum NotificationOutboxStatus {
 enum DomainOutboxEventType {
   REFERRAL_COMPLETION
   PAYOUT_PROCESSING
+  REFUND_PROCESSING
 }
 
 enum DomainOutboxStatus {

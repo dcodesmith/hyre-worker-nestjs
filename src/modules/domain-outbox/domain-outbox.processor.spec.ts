@@ -19,6 +19,7 @@ vi.mock("../../sentry", () => ({
 }));
 
 import { PaymentService } from "../payment/payment.service";
+import { PaymentApiService } from "../payment/payment-api.service";
 import { ReferralProcessingService } from "../referral/referral-processing.service";
 import type { DomainOutboxJobData } from "./domain-outbox.interface";
 import { DomainOutboxProcessor } from "./domain-outbox.processor";
@@ -36,6 +37,9 @@ describe("DomainOutboxProcessor", () => {
   };
   const paymentService = {
     processPayoutForBooking: vi.fn(),
+  };
+  const paymentApiService = {
+    processRefundsForCancelledBooking: vi.fn(),
   };
 
   const createJob = (
@@ -71,6 +75,7 @@ describe("DomainOutboxProcessor", () => {
     domainOutboxService.markFailed.mockResolvedValue(undefined);
     referralProcessingService.processReferralCompletionForBooking.mockResolvedValue(undefined);
     paymentService.processPayoutForBooking.mockResolvedValue(undefined);
+    paymentApiService.processRefundsForCancelledBooking.mockResolvedValue(undefined);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -78,6 +83,7 @@ describe("DomainOutboxProcessor", () => {
         { provide: DomainOutboxService, useValue: domainOutboxService },
         { provide: ReferralProcessingService, useValue: referralProcessingService },
         { provide: PaymentService, useValue: paymentService },
+        { provide: PaymentApiService, useValue: paymentApiService },
       ],
     })
       .useMocker(mockPinoLoggerToken)
@@ -99,6 +105,15 @@ describe("DomainOutboxProcessor", () => {
     await processor.process(createJob(DomainOutboxEventType.PAYOUT_PROCESSING));
 
     expect(paymentService.processPayoutForBooking).toHaveBeenCalledExactlyOnceWith("booking-1");
+    expect(domainOutboxService.markCompleted).toHaveBeenCalledExactlyOnceWith("outbox-1", 1);
+  });
+
+  it("routes refund execution through the payment API service", async () => {
+    await processor.process(createJob(DomainOutboxEventType.REFUND_PROCESSING));
+
+    expect(paymentApiService.processRefundsForCancelledBooking).toHaveBeenCalledExactlyOnceWith(
+      "booking-1",
+    );
     expect(domainOutboxService.markCompleted).toHaveBeenCalledExactlyOnceWith("outbox-1", 1);
   });
 

@@ -10,6 +10,7 @@ import {
   PayoutBookingNotFoundException,
 } from "../payment/payment.error";
 import { PaymentService } from "../payment/payment.service";
+import { PaymentApiService } from "../payment/payment-api.service";
 import { ReferralProcessingService } from "../referral/referral-processing.service";
 import type { DomainOutboxJobData } from "./domain-outbox.interface";
 import { DOMAIN_OUTBOX_MAX_ATTEMPTS, DomainOutboxService } from "./domain-outbox.service";
@@ -20,6 +21,7 @@ export class DomainOutboxProcessor extends WorkerHost {
     private readonly domainOutboxService: DomainOutboxService,
     private readonly referralProcessingService: ReferralProcessingService,
     private readonly paymentService: PaymentService,
+    private readonly paymentApiService: PaymentApiService,
     private readonly logger: PinoLogger,
   ) {
     super();
@@ -50,6 +52,9 @@ export class DomainOutboxProcessor extends WorkerHost {
           break;
         case DomainOutboxEventType.PAYOUT_PROCESSING:
           await this.paymentService.processPayoutForBooking(event.aggregateId);
+          break;
+        case DomainOutboxEventType.REFUND_PROCESSING:
+          await this.paymentApiService.processRefundsForCancelledBooking(event.aggregateId);
           break;
         default:
           throw new Error(`Unsupported domain outbox event type: ${event.eventType}`);
