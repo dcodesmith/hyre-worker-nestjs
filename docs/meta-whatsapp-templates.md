@@ -169,10 +169,14 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
 ---
 
 ## Required Fly.io Environment Variables
-- **Secret (`flyctl secrets set`):**
+- **Secrets (`flyctl secrets set`):**
   - `META_WHATSAPP_ACCESS_TOKEN` — Permanent Meta System User token with `whatsapp_business_messaging` permission.
+  - `META_WHATSAPP_APP_SECRET` — Meta App Secret (used to verify `X-Hub-Signature-256` on `POST /api/webhook/whatsapp`; required when `WHATSAPP_BOOKING_AGENT_ENABLED=true`).
+  - `META_WHATSAPP_VERIFY_TOKEN` — Arbitrary random string matching the Verify Token in Meta Webhook configuration (`GET /api/webhook/whatsapp`; required when `WHATSAPP_BOOKING_AGENT_ENABLED=true`).
 - **Config (`vars` / env):**
   - `META_WHATSAPP_PHONE_NUMBER_ID` — Digits-only Phone Number ID from Meta WhatsApp Manager (NOT the `+234...` phone number).
   - `WHATSAPP_BUSINESS_NUMBER` — Display E.164 WhatsApp number (e.g. `+234...`) used for `wa.me/` links.
   - `META_WHATSAPP_TEMPLATE_LANGUAGE` — Optional, defaults to `en`.
   - `WHATSAPP_BOOKING_AGENT_ENABLED` — Optional, defaults to `false`.
+- **Meta Webhook Callback URL:**
+  - `https://api.tripdly.com/api/webhook/whatsapp` (subscribe to `messages`).

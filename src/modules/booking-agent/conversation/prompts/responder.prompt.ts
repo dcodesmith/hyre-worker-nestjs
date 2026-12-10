@@ -1,4 +1,4 @@
-import { format } from "date-fns";
+import { formatInTimeZone } from "date-fns-tz";
 import { getMissingRequiredFields } from "../../booking-agent.helper";
 import type {
   BookingAgentState,
@@ -10,8 +10,6 @@ import type {
 const STAGE_INSTRUCTIONS: Partial<Record<BookingStage, string>> = {
   presenting_options:
     "INSTRUCTION: Write a SHORT intro message (1 sentence max) saying you found some options. Do NOT list the vehicles - they will be shown as images. Just say something like 'Here are your options!' or 'I found these for you:'\n",
-  awaiting_selection:
-    "INSTRUCTION: They're choosing. Help them decide or confirm their selection.\n",
   confirming:
     "INSTRUCTION: Summarize the booking details clearly. Show what they selected and ask for final confirmation. Use the confirm/reject buttons below.\n",
   awaiting_payment:
@@ -24,15 +22,8 @@ const STAGE_INSTRUCTIONS: Partial<Record<BookingStage, string>> = {
     "INSTRUCTION: We are searching for vehicles. This state should not be reached - escalate internally and do not surface internal diagnostics to customers.\n",
 };
 
-export function buildResponderSystemPrompt(state: BookingAgentState): string {
-  const now = new Date();
-  const todayFormatted = format(now, "EEEE, MMMM d, yyyy");
-  const timeFormatted = format(now, "h:mm a");
-
-  return `You are Yomide, a friendly booking assistant for Tripdly, a premium chauffeur car service in Lagos.
-
-TODAY: ${todayFormatted}
-TIME: ${timeFormatted}
+// Keep static instructions at the top of the system prompt for OpenAI prefix caching.
+const RESPONDER_STATIC_SYSTEM_PROMPT = `You are Yomide, a friendly booking assistant for Tripdly, a premium chauffeur car service in Lagos.
 
 YOUR PERSONALITY:
 - Warm, professional, but not stiff
@@ -76,7 +67,7 @@ YOUR RULES:
 3. Accept multi-field answers — users can give all details at once
 4. Use WhatsApp formatting: *bold* for emphasis
 5. Include prices with "incl. VAT" when showing options
-6. Be more direct if many turns have passed (turn ${state.turnCount})
+6. Be more direct if many turns have passed
 7. If user is frustrated, acknowledge and be helpful
 8. NEVER ask for contact number or any field not in the required list
 
@@ -104,6 +95,17 @@ RESPONSE FORMAT:
 - Use numbers for listing options
 - End with a question or clear next step
 - No JSON, just natural text`;
+
+export function buildResponderSystemPrompt(state: BookingAgentState): string {
+  const now = new Date();
+  const todayFormatted = formatInTimeZone(now, "Africa/Lagos", "EEEE, MMMM d, yyyy");
+  const timeFormatted = formatInTimeZone(now, "Africa/Lagos", "h:mm a");
+
+  return `${RESPONDER_STATIC_SYSTEM_PROMPT}
+
+TODAY (Africa/Lagos): ${todayFormatted}
+TIME (Africa/Lagos): ${timeFormatted}
+TURN COUNT: ${state.turnCount}`;
 }
 
 export function buildResponderUserContext(

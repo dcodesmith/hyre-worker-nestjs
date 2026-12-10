@@ -1,20 +1,21 @@
+import { getQueueToken } from "@nestjs/bullmq";
 import type { INestApplication } from "@nestjs/common";
 import { Test, type TestingModule } from "@nestjs/testing";
 import { WhatsAppMessageKind } from "@prisma/client";
 import type { Job } from "bullmq";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module";
-import { PROCESS_WHATSAPP_INBOUND_JOB } from "../src/config/constants";
+import { PROCESS_WHATSAPP_INBOUND_JOB, WHATSAPP_AGENT_QUEUE } from "../src/config/constants";
 import { AuthEmailService } from "../src/modules/auth/auth-email.service";
 import type { ProcessWhatsAppInboundJobData } from "../src/modules/booking-agent/booking-agent.interface";
 import { BookingAgentExtractorService } from "../src/modules/booking-agent/conversation/booking-agent-extractor.service";
-import { BOOKING_AGENT_ANTHROPIC_CLIENT } from "../src/modules/booking-agent/conversation/conversation.tokens";
 import { WhatsAppProcessor } from "../src/modules/booking-agent/whatsapp/whatsapp.processor";
 import { WhatsAppPersistenceService } from "../src/modules/booking-agent/whatsapp/whatsapp-persistence.service";
 import { WhatsAppSenderService } from "../src/modules/booking-agent/whatsapp/whatsapp-sender.service";
 import { DatabaseService } from "../src/modules/database/database.service";
 import { EMAIL_TRANSPORT_TOKEN } from "../src/modules/email/email.const";
 import type { EmailPayload } from "../src/modules/email/email.interface";
+import { OPENAI_SDK_CLIENT } from "../src/modules/openai-sdk/openai-sdk.tokens";
 
 const TEST_OPS_EMAIL = "ops-handoff-e2e@tripdly.com";
 
@@ -55,12 +56,19 @@ describe("WhatsApp Handoff Alert (e2e)", () => {
       .useValue(emailTransport)
       .overrideProvider(BookingAgentExtractorService)
       .useValue(extractorService)
-      .overrideProvider(BOOKING_AGENT_ANTHROPIC_CLIENT)
-      .useValue({ messages: { create: vi.fn() } })
+      .overrideProvider(OPENAI_SDK_CLIENT)
+      .useValue({
+        chat: { completions: { create: vi.fn() } },
+        withOptions: vi.fn().mockReturnThis(),
+      })
       .compile();
 
     app = moduleFixture.createNestApplication({ logger: false });
     await app.init();
+
+    const whatsappQueue = app.get(getQueueToken(WHATSAPP_AGENT_QUEUE));
+    vi.spyOn(whatsappQueue, "add").mockResolvedValue(undefined);
+    vi.spyOn(whatsappQueue, "getJob").mockResolvedValue(null);
 
     databaseService = app.get(DatabaseService);
     persistenceService = app.get(WhatsAppPersistenceService);
@@ -68,6 +76,7 @@ describe("WhatsApp Handoff Alert (e2e)", () => {
     processor = app.get(WhatsAppProcessor);
 
     vi.spyOn(senderService, "processOutbox").mockResolvedValue(undefined);
+    vi.spyOn(senderService, "processOutboxBatch").mockResolvedValue(undefined);
   });
 
   beforeEach(async () => {
@@ -96,28 +105,27 @@ describe("WhatsApp Handoff Alert (e2e)", () => {
   }) {
     const now = new Date();
     const windowExpiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const waId = params.phoneE164.replace(/^\+/, "");
+    const rawPayload = {
+      id: `wamid.${params.dedupeKey}`,
+      from: waId,
+      type: "text",
+      text: { body: params.body },
+    };
     const conversation = await persistenceService.upsertConversationForInbound({
       phoneE164: params.phoneE164,
-      payload: {
-        From: `whatsapp:${params.phoneE164}`,
-        Body: params.body,
-        ProfileName: params.profileName,
-        MessageSid: `SM-${params.dedupeKey}`,
-      },
+      waId,
+      profileName: params.profileName,
       now,
       windowExpiresAt,
     });
     const message = await persistenceService.createInboundMessage({
       conversationId: conversation.id,
-      payload: {
-        From: `whatsapp:${params.phoneE164}`,
-        Body: params.body,
-        ProfileName: params.profileName,
-        MessageSid: `SM-${params.dedupeKey}`,
-      },
+      providerMessageSid: `wamid.${params.dedupeKey}`,
       dedupeKey: params.dedupeKey,
       kind: WhatsAppMessageKind.TEXT,
       body: params.body,
+      rawPayload,
       now,
     });
     return { conversationId: conversation.id, messageId: message.id };
@@ -152,8 +160,13 @@ describe("WhatsApp Handoff Alert (e2e)", () => {
     expect(outbox.textBody).toContain("support@tripdly.com");
     expect(outbox.textBody).toContain("RESET");
 
-    expect(emailTransport.sendEmail).toHaveBeenCalledTimes(1);
-    const sentEmail = emailTransport.sendEmail.mock.calls[0]?.[0] as EmailPayload;
+    const getOpsEmails = () =>
+      emailTransport.sendEmail.mock.calls
+        .map((call) => call[0] as EmailPayload)
+        .filter((payload) => payload.to === TEST_OPS_EMAIL);
+
+    expect(getOpsEmails()).toHaveLength(1);
+    const sentEmail = getOpsEmails()[0];
     expect(sentEmail.to).toBe(TEST_OPS_EMAIL);
     expect(sentEmail.subject).toMatch(/whatsapp|handoff/i);
     expect(sentEmail.html).toContain("+2348099990001");
@@ -178,7 +191,7 @@ describe("WhatsApp Handoff Alert (e2e)", () => {
       }),
     );
 
-    expect(emailTransport.sendEmail).toHaveBeenCalledTimes(1);
+    expect(getOpsEmails()).toHaveLength(1);
     const followUpMessage = await databaseService.whatsAppMessage.findUniqueOrThrow({
       where: { id: followUp.messageId },
     });
@@ -240,8 +253,11 @@ describe("WhatsApp Handoff Alert (e2e)", () => {
     expect(outbox.textBody).toContain("support@tripdly.com");
     expect(outbox.textBody).toContain("RESET");
 
-    expect(emailTransport.sendEmail).toHaveBeenCalledTimes(1);
-    const sentEmail = emailTransport.sendEmail.mock.calls[0]?.[0] as EmailPayload;
+    const opsEmails = emailTransport.sendEmail.mock.calls
+      .map((call) => call[0] as EmailPayload)
+      .filter((payload) => payload.to === TEST_OPS_EMAIL);
+    expect(opsEmails).toHaveLength(1);
+    const sentEmail = opsEmails[0];
     expect(sentEmail.to).toBe(TEST_OPS_EMAIL);
     expect(sentEmail.html).toContain("+2348099990002");
   });

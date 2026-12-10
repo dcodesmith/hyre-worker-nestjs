@@ -1,8 +1,12 @@
-import type { BookingType, WhatsAppDeliveryMode } from "@prisma/client";
+import type { BookingType } from "@prisma/client";
 import type { PublicAddon } from "../../addons/addons.interface";
 import type { ExtractedAiSearchParams } from "../../ai-search/ai-search.interface";
 import type { BookingPricingPreviewResponseDto } from "../../booking/dto/pricing-preview.dto";
-import type { InteractiveReply, VehicleSearchOption } from "../booking-agent.interface";
+import type {
+  CreateOutboxInput,
+  InteractiveReply,
+  VehicleSearchOption,
+} from "../booking-agent.interface";
 import { BOOKING_AGENT_ANY_VEHICLE_PREFERENCE } from "./conversation.const";
 
 export type { InteractiveReply, VehicleSearchOption } from "../booking-agent.interface";
@@ -31,7 +35,6 @@ export interface BookingDraft {
 export interface UserPreferences {
   pricePreference?: "budget" | "mid" | "premium";
   rejectedVehicleIds?: string[];
-  preferredBrands?: string[];
   notes?: string[];
 }
 
@@ -47,12 +50,10 @@ export type BookingStage =
   | "collecting"
   | "searching"
   | "presenting_options"
-  | "awaiting_selection"
   | "selecting_addons"
   | "selecting_fuel"
   | "selecting_credits"
   | "confirming"
-  | "creating_hold"
   | "awaiting_payment"
   | "completed"
   | "cancelled";
@@ -86,22 +87,9 @@ export interface QuickReplyButton {
   title: string;
 }
 
-export interface ListSection {
-  title: string;
-  rows: ListRow[];
-}
-
-export interface ListRow {
-  id: string;
-  title: string;
-  description?: string;
-}
-
 export interface InteractivePayload {
-  type: "buttons" | "list";
+  type: "buttons";
   buttons?: QuickReplyButton[];
-  listTitle?: string;
-  sections?: ListSection[];
 }
 
 export interface VehicleCard {
@@ -148,16 +136,7 @@ export function createDefaultLocationValidationState(): BookingAgentLocationVali
   };
 }
 
-export interface BookingAgentOutboxItem {
-  conversationId: string;
-  dedupeKey: string;
-  mode: WhatsAppDeliveryMode;
-  textBody?: string;
-  mediaUrl?: string;
-  interactive?: InteractivePayload;
-  templateName?: string;
-  templateVariables?: Record<string, string | number>;
-}
+export type BookingAgentOutboxItem = CreateOutboxInput;
 
 export interface BookingAgentState {
   messages: ConversationMessage[];
@@ -192,6 +171,20 @@ export interface BookingAgentState {
   /** Business status messages (e.g., "vehicle unavailable", "no results found"). Not errors. */
   statusMessage: string | null;
   locationValidation?: BookingAgentLocationValidationState;
+}
+
+export interface OutboxStateContext {
+  conversationId: string;
+  inboundMessageId: string;
+  stage: BookingStage;
+  paymentLink: string | null;
+  holdExpiresAt: string | null;
+  selectedOption: VehicleSearchOption | null;
+  availableOptions: VehicleSearchOption[];
+}
+
+export interface PayNowCheckoutConfig {
+  checkoutHost: string;
 }
 
 export interface BookingAgentTurnInput {

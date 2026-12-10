@@ -489,4 +489,55 @@ describe("BookingAgentStateService", () => {
       );
     });
   });
+
+  describe("clearStateForBooking", () => {
+    it("deletes both conversation state and reverse index when bookingId matches", async () => {
+      redisMock.get.mockResolvedValueOnce(
+        JSON.stringify({
+          messages: [],
+          draft: {},
+          stage: "awaiting_payment",
+          turnCount: 3,
+          availableOptions: [],
+          lastShownOptions: [],
+          preferences: {},
+          holdId: "booking-1",
+          holdExpiresAt: null,
+          bookingId: "booking-1",
+          updatedAt: new Date().toISOString(),
+        }),
+      );
+
+      await expect(service.clearStateForBooking(conversationId, "booking-1")).resolves.toBe(true);
+      expect(redisMock.del).toHaveBeenCalledWith(
+        stateKey,
+        "booking-agent:booking-conversation:booking-1",
+      );
+    });
+
+    it("keeps a newer draft untouched when bookingId is null or different", async () => {
+      redisMock.get.mockResolvedValueOnce(
+        JSON.stringify({
+          messages: [],
+          draft: { pickupLocation: "Ikoyi" },
+          stage: "collecting",
+          turnCount: 1,
+          availableOptions: [],
+          lastShownOptions: [],
+          preferences: {},
+          holdId: null,
+          holdExpiresAt: null,
+          bookingId: null,
+          updatedAt: new Date().toISOString(),
+        }),
+      );
+
+      await expect(service.clearStateForBooking(conversationId, "booking-old")).resolves.toBe(
+        false,
+      );
+      expect(redisMock.del).toHaveBeenCalledExactlyOnceWith(
+        "booking-agent:booking-conversation:booking-old",
+      );
+    });
+  });
 });

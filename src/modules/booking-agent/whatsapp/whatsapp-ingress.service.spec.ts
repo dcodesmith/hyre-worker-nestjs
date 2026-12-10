@@ -1,239 +1,239 @@
 import { getQueueToken } from "@nestjs/bullmq";
 import { ConfigService } from "@nestjs/config";
-import { Test, type TestingModule } from "@nestjs/testing";
-import { PinoLogger } from "nestjs-pino";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Test } from "@nestjs/testing";
+import { WhatsAppMessageKind } from "@prisma/client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
-import { WHATSAPP_AGENT_QUEUE } from "../../../config/constants";
+import { PROCESS_WHATSAPP_INBOUND_JOB, WHATSAPP_AGENT_QUEUE } from "../../../config/constants";
+import { MetaWhatsAppClient } from "../../whatsapp/meta-whatsapp.client";
+import type { MetaWebhookPayload } from "../booking-agent.interface";
 import { BookingAgentWindowPolicyService } from "../booking-agent-window-policy.service";
 import { WhatsAppIngressService } from "./whatsapp-ingress.service";
 import { WhatsAppPersistenceService } from "./whatsapp-persistence.service";
 
 describe("WhatsAppIngressService", () => {
-  let moduleRef: TestingModule;
   let service: WhatsAppIngressService;
-  let persistenceService: {
-    upsertConversationForInbound: ReturnType<typeof vi.fn>;
-    createInboundMessage: ReturnType<typeof vi.fn>;
-    deleteInboundMessage: ReturnType<typeof vi.fn>;
-    markInboundMessageQueued: ReturnType<typeof vi.fn>;
-    isUniqueViolation: ReturnType<typeof vi.fn>;
-  };
-  let whatsappAgentQueue: { add: ReturnType<typeof vi.fn> };
-  let logger: PinoLogger;
-  let config: Record<string, string | undefined>;
-
-  const arrangeAcceptedInbound = () => {
-    persistenceService.upsertConversationForInbound.mockResolvedValue({ id: "conv-1" });
-    persistenceService.createInboundMessage.mockResolvedValue({ id: "msg-1" });
-    whatsappAgentQueue.add.mockResolvedValue(undefined);
-  };
+  let persistence: Record<string, ReturnType<typeof vi.fn>>;
+  let queueAdd: ReturnType<typeof vi.fn>;
+  let markAsReadAndType: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
-    config = {};
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ success: true }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      ),
-    );
-    persistenceService = {
-      upsertConversationForInbound: vi.fn(),
-      createInboundMessage: vi.fn(),
-      deleteInboundMessage: vi.fn(),
-      markInboundMessageQueued: vi.fn(),
+    persistence = {
+      hasInboundDedupeKey: vi.fn().mockResolvedValue(false),
+      upsertConversationForInbound: vi.fn().mockResolvedValue({ id: "conv-1" }),
+      createInboundMessage: vi.fn().mockResolvedValue({ id: "msg-1" }),
+      deleteInboundMessage: vi.fn().mockResolvedValue(undefined),
+      markInboundMessageQueued: vi.fn().mockResolvedValue(undefined),
+      applyOutboundDeliveryStatus: vi.fn().mockResolvedValue(true),
       isUniqueViolation: vi.fn().mockReturnValue(false),
     };
-    const windowPolicyService = {
-      computeWindowExpiry: vi.fn().mockReturnValue(new Date("2026-03-02T00:00:00.000Z")),
-    };
-    whatsappAgentQueue = {
-      add: vi.fn(),
-    };
+    queueAdd = vi.fn().mockResolvedValue({ id: "job-1" });
+    markAsReadAndType = vi.fn().mockResolvedValue(undefined);
 
-    moduleRef = await Test.createTestingModule({
+    const module = await Test.createTestingModule({
       providers: [
         WhatsAppIngressService,
-        {
-          provide: WhatsAppPersistenceService,
-          useValue: persistenceService,
-        },
-        {
-          provide: BookingAgentWindowPolicyService,
-          useValue: windowPolicyService,
-        },
+        BookingAgentWindowPolicyService,
+        { provide: WhatsAppPersistenceService, useValue: persistence },
+        { provide: MetaWhatsAppClient, useValue: { markAsReadAndType } },
         {
           provide: ConfigService,
           useValue: {
-            get: vi.fn((key: string) => config[key]),
+            get: vi.fn((key: string) =>
+              key === "META_WHATSAPP_PHONE_NUMBER_ID" ? "109876543210" : undefined,
+            ),
           },
         },
-        {
-          provide: getQueueToken(WHATSAPP_AGENT_QUEUE),
-          useValue: whatsappAgentQueue,
-        },
+        { provide: getQueueToken(WHATSAPP_AGENT_QUEUE), useValue: { add: queueAdd } },
       ],
     })
       .useMocker(mockPinoLoggerToken)
       .compile();
 
-    service = moduleRef.get(WhatsAppIngressService);
-    logger = moduleRef.get(PinoLogger);
+    service = module.get(WhatsAppIngressService);
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("skips status callback payloads", async () => {
-    await service.handleInbound({
-      MessageStatus: "delivered",
-      From: "whatsapp:+2348012345678",
-    });
-
-    expect(persistenceService.upsertConversationForInbound).not.toHaveBeenCalled();
-    expect(whatsappAgentQueue.add).not.toHaveBeenCalled();
-  });
-
-  it("ignores duplicate inbound messages", async () => {
-    persistenceService.upsertConversationForInbound.mockResolvedValue({ id: "conv-1" });
-    persistenceService.createInboundMessage.mockRejectedValue(new Error("duplicate"));
-    persistenceService.isUniqueViolation.mockReturnValue(true);
-
-    await service.handleInbound({
-      From: "whatsapp:+2348012345678",
-      MessageSid: "SM123",
-      Body: "hello",
-      NumMedia: "0",
-    });
-
-    expect(whatsappAgentQueue.add).not.toHaveBeenCalled();
-    expect(persistenceService.markInboundMessageQueued).not.toHaveBeenCalled();
-  });
-
-  it("cleans up inbound message when queue enqueue fails", async () => {
-    persistenceService.upsertConversationForInbound.mockResolvedValue({ id: "conv-1" });
-    persistenceService.createInboundMessage.mockResolvedValue({ id: "msg-1" });
-    whatsappAgentQueue.add.mockRejectedValue(new Error("queue down"));
-
-    await expect(
-      service.handleInbound({
-        From: "whatsapp:+2348012345678",
-        MessageSid: "SM999",
-        Body: "book me a ride",
-        NumMedia: "0",
-      }),
-    ).rejects.toThrow("queue down");
-
-    expect(persistenceService.deleteInboundMessage).toHaveBeenCalledWith("msg-1");
-  });
-
-  it("does not log an invalid raw phone number", async () => {
-    const invalidPhone = "whatsapp:not-a-phone";
-    await service.handleInbound({
-      From: invalidPhone,
-      MessageSid: "SM321",
-      Body: "hello",
-      NumMedia: "0",
-    });
-
-    expect(logger.debug).toHaveBeenCalledWith("Skipping non-customer webhook payload");
-    expect(JSON.stringify(vi.mocked(logger.debug).mock.calls)).not.toContain(invalidPhone);
-  });
-
-  it("sends the WhatsApp typing indicator with API key credentials", async () => {
-    config.TWILIO_API_KEY_SID = "SK123";
-    config.TWILIO_API_KEY_SECRET = "api-key-secret";
-    arrangeAcceptedInbound();
-
-    await service.handleInbound({
-      From: "whatsapp:+2348012345678",
-      MessageSid: "SM123",
-      Body: "hello",
-      NumMedia: "0",
-    });
-
-    expect(fetch).toHaveBeenCalledWith(
-      "https://messaging.twilio.com/v3/Indicators/Typing.json",
-      expect.objectContaining({
-        method: "POST",
-        headers: {
-          Authorization: "Basic U0sxMjM6YXBpLWtleS1zZWNyZXQ=",
-          "Content-Type": "application/json",
+  it("persists delivery status updates even when inbound booking-agent processing is disabled", async () => {
+    const payload: MetaWebhookPayload = {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "waba-1",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                statuses: [{ id: "wamid.out.1", status: "delivered", timestamp: "1760000000" }],
+                messages: [
+                  {
+                    id: "wamid.in.1",
+                    from: "2348012345678",
+                    type: "text",
+                    text: { body: "Hi" },
+                  },
+                ],
+              },
+            },
+          ],
         },
-        body: JSON.stringify({
-          channel: "WHATSAPP",
-          messageId: "SM123",
-        }),
-        signal: expect.any(AbortSignal),
+      ],
+    };
+
+    await service.handleMetaWebhook(payload, { processInboundMessages: false });
+
+    expect(persistence.applyOutboundDeliveryStatus).toHaveBeenCalledWith({
+      id: "wamid.out.1",
+      status: "delivered",
+      timestamp: "1760000000",
+    });
+    expect(persistence.upsertConversationForInbound).not.toHaveBeenCalled();
+    expect(queueAdd).not.toHaveBeenCalled();
+  });
+
+  it("ignores duplicate replayed webhooks BEFORE mutating conversation windowExpiresAt", async () => {
+    persistence.hasInboundDedupeKey.mockResolvedValueOnce(true);
+
+    await service.handleMetaWebhook({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messages: [
+                  {
+                    id: "wamid.dup.1",
+                    from: "2348012345678",
+                    type: "text",
+                    text: { body: "Replay" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(persistence.upsertConversationForInbound).not.toHaveBeenCalled();
+    expect(persistence.createInboundMessage).not.toHaveBeenCalled();
+    expect(queueAdd).not.toHaveBeenCalled();
+  });
+
+  it("persists inbound Meta messages, enqueues BullMQ job, and sends typing indicator", async () => {
+    await service.handleMetaWebhook({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              field: "messages",
+              value: {
+                contacts: [{ wa_id: "2348012345678", profile: { name: "Ada" } }],
+                messages: [
+                  {
+                    id: "wamid.in.2",
+                    from: "2348012345678",
+                    type: "text",
+                    text: { body: "Need a Prado" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(persistence.upsertConversationForInbound).toHaveBeenCalledWith(
+      expect.objectContaining({
+        phoneE164: "+2348012345678",
+        waId: "2348012345678",
+        profileName: "Ada",
       }),
     );
-  });
-
-  it("skips the typing indicator when API key credentials are missing", async () => {
-    arrangeAcceptedInbound();
-
-    await service.handleInbound({
-      From: "whatsapp:+2348012345678",
-      MessageSid: "SM123",
-      Body: "hello",
-      NumMedia: "0",
-    });
-
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it("swallows typing indicator request errors", async () => {
-    config.TWILIO_API_KEY_SID = "SK123";
-    config.TWILIO_API_KEY_SECRET = "api-key-secret";
-    arrangeAcceptedInbound();
-    vi.mocked(fetch).mockRejectedValueOnce(new Error("network down"));
-
-    await expect(
-      service.handleInbound({
-        From: "whatsapp:+2348012345678",
-        MessageSid: "SM123",
-        Body: "hello",
-        NumMedia: "0",
-      }),
-    ).resolves.toBeUndefined();
-
-    await vi.waitFor(() => {
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.objectContaining({ messageSid: "SM123" }),
-        "Twilio WhatsApp typing indicator request failed",
-      );
-    });
-  });
-
-  it("swallows non-success typing indicator responses", async () => {
-    config.TWILIO_API_KEY_SID = "SK123";
-    config.TWILIO_API_KEY_SECRET = "api-key-secret";
-    arrangeAcceptedInbound();
-    vi.mocked(fetch).mockResolvedValueOnce(
-      new Response(JSON.stringify({ success: false }), {
-        status: 503,
-        headers: { "Content-Type": "application/json" },
+    expect(persistence.createInboundMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: "conv-1",
+        providerMessageSid: "wamid.in.2",
+        dedupeKey: "meta:inbound:id:wamid.in.2",
+        kind: WhatsAppMessageKind.TEXT,
+        body: "Need a Prado",
       }),
     );
+    expect(queueAdd).toHaveBeenCalledWith(
+      PROCESS_WHATSAPP_INBOUND_JOB,
+      {
+        conversationId: "conv-1",
+        messageId: "msg-1",
+        dedupeKey: "meta:inbound:id:wamid.in.2",
+      },
+      expect.objectContaining({ jobId: "meta_inbound_id_wamid.in.2" }),
+    );
+    expect(markAsReadAndType).toHaveBeenCalledExactlyOnceWith("wamid.in.2");
+    expect(persistence.markInboundMessageQueued).toHaveBeenCalledWith("msg-1");
+  });
+
+  it("cleans up the persisted inbound message if BullMQ enqueue fails", async () => {
+    queueAdd.mockRejectedValueOnce(new Error("Redis down"));
 
     await expect(
-      service.handleInbound({
-        From: "whatsapp:+2348012345678",
-        MessageSid: "SM123",
-        Body: "hello",
-        NumMedia: "0",
+      service.handleMetaWebhook({
+        entry: [
+          {
+            changes: [
+              {
+                field: "messages",
+                value: {
+                  messages: [
+                    {
+                      id: "wamid.in.3",
+                      from: "2348012345678",
+                      type: "text",
+                      text: { body: "Hello" },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
       }),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow("Redis down");
 
-    await vi.waitFor(() => {
-      expect(logger.warn).toHaveBeenCalledWith(
-        { messageSid: "SM123", status: 503 },
-        "Twilio WhatsApp typing indicator request failed",
-      );
+    expect(persistence.deleteInboundMessage).toHaveBeenCalledWith("msg-1");
+    expect(markAsReadAndType).not.toHaveBeenCalled();
+  });
+
+  it("ignores webhook events addressed to a different WABA phone_number_id", async () => {
+    await service.handleMetaWebhook({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              field: "messages",
+              value: {
+                metadata: { phone_number_id: "999999999999" },
+                messages: [
+                  {
+                    id: "wamid.other-num.1",
+                    from: "2348012345678",
+                    type: "text",
+                    text: { body: "Wrong number" },
+                  },
+                ],
+                statuses: [{ id: "wamid.other-status.1", status: "delivered" }],
+              },
+            },
+          ],
+        },
+      ],
     });
+
+    expect(persistence.applyOutboundDeliveryStatus).not.toHaveBeenCalled();
+    expect(persistence.upsertConversationForInbound).not.toHaveBeenCalled();
+    expect(queueAdd).not.toHaveBeenCalled();
   });
 });

@@ -53,7 +53,6 @@ export class RespondAction {
 
       const response = await this.responderService.generateResponse(state);
       const outboxItems = buildOutboxItems(state, response, {
-        contentSid: this.configService.get("TWILIO_AGENT_PAY_NOW_CONTENT_SID", { infer: true }),
         checkoutHost: payNowCheckoutHost(this.configService.get("APP_ENV", { infer: true })),
       });
       return { response, outboxItems };

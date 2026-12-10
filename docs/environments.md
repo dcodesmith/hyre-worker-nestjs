@@ -43,19 +43,18 @@ Before running the production workflow:
 1. Configure the protected GitHub `production` environment with a required reviewer.
 2. Add an app-scoped `FLY_API_TOKEN` and Neon `NEON_API_KEY` to that environment.
 3. Configure `hyre-worker-nestjs-production` with production secrets required by
-   `src/config/env.config.ts`. This includes a dedicated `REDIS_URL`, email, Twilio, Flutterwave,
-   auth, storage, FlightAware, Google Maps, and AI credentials.
+   `src/config/env.config.ts`. This includes a dedicated `REDIS_URL`, email, Twilio Verify (SMS OTP),
+   Meta WhatsApp Cloud API, Flutterwave, auth, storage, FlightAware, Google Maps, and OpenAI credentials.
 4. Confirm DNS + Fly TLS certificate for `api.tripdly.com` are active, and point payment and
-   Twilio webhook destinations to `https://api.tripdly.com`.
+   Meta WhatsApp (`/api/webhook/whatsapp`) webhook destinations to `https://api.tripdly.com`.
 5. Keep `ENABLE_MANUAL_TRIGGERS=false`.
 
 Do not reuse the development Redis URL: both environments run queue processors and would consume
 each other's jobs.
 
-The WhatsApp booking-agent typing indicator requires `TWILIO_API_KEY_SID` and
-`TWILIO_API_KEY_SECRET` as Fly secrets. Use a Twilio API Key SID and secret, not the account auth
-token. Local and test environments may omit both; typing indicators are skipped when either value
-is absent.
+Meta WhatsApp Cloud API requires `META_WHATSAPP_ACCESS_TOKEN`, `META_WHATSAPP_PHONE_NUMBER_ID`,
+`META_WHATSAPP_APP_SECRET`, and `META_WHATSAPP_VERIFY_TOKEN` as Fly secrets/vars. Inbound
+booking-agent turns stay disabled until `WHATSAPP_BOOKING_AGENT_ENABLED=true`.
 
 Production uses the Fly-managed Upstash database `hyre-worker-production` on the Fixed 250MB plan
 in `lhr`. Eviction and automatic plan upgrades are disabled. Queue producers must keep completed
@@ -95,7 +94,8 @@ the same workflow. Only roll back across database migrations that remain compati
 earlier application version.
 
 When a custom API domain is introduced, update `DOMAIN`, `AUTH_BASE_URL`, `TRUSTED_ORIGINS`,
-`TWILIO_WEBHOOK_URL`, and `FLUTTERWAVE_WEBHOOK_URL` together in `fly.production.toml`.
+and `FLUTTERWAVE_WEBHOOK_URL` together in `fly.production.toml`, and update the Meta WhatsApp
+webhook callback URL in Meta App Dashboard to `<DOMAIN>/api/webhook/whatsapp`.
 
 ## Release versions
 

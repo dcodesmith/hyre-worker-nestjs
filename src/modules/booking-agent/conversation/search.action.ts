@@ -176,9 +176,17 @@ export class SearchAction {
         hasStrictVehicleFilters &&
         !allowAlternativeMatches;
 
+      const rejectedIds = new Set(state.preferences.rejectedVehicleIds ?? []);
+      const combinedMatches = [...searchResult.exactMatches, ...searchResult.alternatives];
+      const unrejectedMatches =
+        rejectedIds.size > 0
+          ? combinedMatches.filter((option) => !rejectedIds.has(option.id))
+          : combinedMatches;
+      const candidateOptions = unrejectedMatches.length > 0 ? unrejectedMatches : combinedMatches;
+
       const options: VehicleSearchOption[] = shouldSuppressAlternatives
         ? []
-        : [...searchResult.exactMatches, ...searchResult.alternatives].slice(0, 5);
+        : candidateOptions.slice(0, 5);
 
       const newStage = options.length > 0 ? "presenting_options" : "collecting";
 

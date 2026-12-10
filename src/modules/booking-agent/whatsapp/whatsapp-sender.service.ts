@@ -1,14 +1,22 @@
 import { InjectQueue } from "@nestjs/bullmq";
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { Prisma, WhatsAppMessageKind, WhatsAppOutboxStatus } from "@prisma/client";
+import { WhatsAppMessageKind, WhatsAppOutboxStatus } from "@prisma/client";
 import type { Queue } from "bullmq";
 import { PinoLogger } from "nestjs-pino";
-import twilio, { type Twilio } from "twilio";
-import type { MessageInstance } from "twilio/lib/rest/api/v2010/account/message";
 import { PROCESS_WHATSAPP_OUTBOX_JOB, WHATSAPP_AGENT_QUEUE } from "../../../config/constants";
 import type { EnvConfig } from "../../../config/env.config";
 import { captureException } from "../../../sentry";
+import { MetaWhatsAppClient } from "../../whatsapp/meta-whatsapp.client";
+import { DEFAULT_META_TEMPLATE_LANGUAGE } from "../../whatsapp/whatsapp.const";
+import {
+  MetaWhatsAppApiError,
+  MetaWhatsAppNotConfiguredError,
+} from "../../whatsapp/whatsapp.error";
+import type {
+  MetaInteractiveMessagePayload,
+  MetaWhatsAppSendResult,
+} from "../../whatsapp/whatsapp.interface";
 import {
   computeOutboxRetryDelayMs,
   WHATSAPP_OUTBOX_MAX_ATTEMPTS,
@@ -18,26 +26,29 @@ import {
   WhatsAppOutboundMessageEmptyException,
   WhatsAppOutboundTemplateInvalidException,
 } from "../booking-agent.error";
-import type { CreateOutboxInput, ProcessWhatsAppOutboxJobData } from "../booking-agent.interface";
+import type {
+  CreateOutboxInput,
+  OutboxDispatchPayload,
+  ProcessWhatsAppOutboxJobData,
+} from "../booking-agent.interface";
 import { WhatsAppPersistenceService } from "./whatsapp-persistence.service";
 
 @Injectable()
 export class WhatsAppSenderService {
-  private readonly twilioClient: Twilio;
-  private readonly whatsAppNumber: string;
+  private readonly templateLanguage: string;
 
   constructor(
     private readonly persistenceService: WhatsAppPersistenceService,
-    private readonly configService: ConfigService<EnvConfig>,
+    private readonly metaClient: MetaWhatsAppClient,
+    configService: ConfigService<EnvConfig>,
     private readonly logger: PinoLogger,
     @InjectQueue(WHATSAPP_AGENT_QUEUE)
     private readonly whatsappAgentQueue: Queue<ProcessWhatsAppOutboxJobData>,
   ) {
     this.logger.setContext(WhatsAppSenderService.name);
-    const accountSid = this.configService.get("TWILIO_ACCOUNT_SID", { infer: true });
-    const authToken = this.configService.get("TWILIO_AUTH_TOKEN", { infer: true });
-    this.whatsAppNumber = this.configService.get("TWILIO_WHATSAPP_NUMBER", { infer: true });
-    this.twilioClient = twilio(accountSid, authToken);
+    this.templateLanguage =
+      configService.get("META_WHATSAPP_TEMPLATE_LANGUAGE", { infer: true }) ||
+      DEFAULT_META_TEMPLATE_LANGUAGE;
   }
 
   async enqueueOutbound(input: CreateOutboxInput): Promise<void> {
@@ -54,6 +65,44 @@ export class WhatsAppSenderService {
         jobId: `whatsapp-outbox_${outboxId}`,
       },
     );
+  }
+
+  /**
+   * Persists all outbound messages for a turn and dispatches them sequentially
+   * inside one BullMQ job so multi-message replies never arrive out of order.
+   */
+  async enqueueOutboundBatch(inputs: CreateOutboxInput[]): Promise<void> {
+    if (inputs.length === 0) {
+      return;
+    }
+    if (inputs.length === 1) {
+      await this.enqueueOutbound(inputs[0]);
+      return;
+    }
+
+    const outboxIds: string[] = [];
+    for (const input of inputs) {
+      const { id } = await this.persistenceService.createOutboundOutbox(
+        input,
+        WHATSAPP_OUTBOX_MAX_ATTEMPTS,
+      );
+      outboxIds.push(id);
+    }
+
+    await this.whatsappAgentQueue.add(
+      PROCESS_WHATSAPP_OUTBOX_JOB,
+      { outboxIds },
+      {
+        ...WHATSAPP_OUTBOX_QUEUE_JOB_OPTIONS,
+        jobId: `whatsapp-outbox-batch_${outboxIds[0]}`,
+      },
+    );
+  }
+
+  async processOutboxBatch(outboxIds: string[]): Promise<void> {
+    for (const outboxId of outboxIds) {
+      await this.processOutbox(outboxId);
+    }
   }
 
   async processOutbox(outboxId: string): Promise<void> {
@@ -84,13 +133,25 @@ export class WhatsAppSenderService {
     const attemptsMade = outbox.attempts;
 
     try {
-      await this.sendPrecedingTextIfNeeded(outbox);
-      const providerMessage = await this.sendViaTwilio(outbox.conversation.phoneE164, outbox);
+      const result = await this.sendViaMeta(outbox.conversation.phoneE164, outbox);
       const sentAt = new Date();
-      await this.markOutboxSent(outbox, providerMessage, sentAt);
+      await this.persistenceService.markOutboxSent({
+        outboxId: outbox.id,
+        conversationId: outbox.conversationId,
+        textBody: outbox.textBody,
+        kind: this.deriveOutboundMessageKind(outbox),
+        providerMessageId: result.messageId,
+        sentAt,
+      });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      const isDeadLetter = attemptsMade >= outbox.maxAttempts;
+      const nonRetryable =
+        error instanceof MetaWhatsAppNotConfiguredError ||
+        (error instanceof MetaWhatsAppApiError && !error.retryable) ||
+        error instanceof WhatsAppOutboundMessageEmptyException ||
+        error instanceof WhatsAppOutboundTemplateInvalidException;
+      const isDeadLetter = nonRetryable || attemptsMade >= outbox.maxAttempts;
+
       await this.persistenceService.markOutboxFailed(
         outbox.id,
         isDeadLetter ? WhatsAppOutboxStatus.DEAD_LETTER : WhatsAppOutboxStatus.FAILED,
@@ -116,159 +177,83 @@ export class WhatsAppSenderService {
         {
           outboxId: outbox.id,
           attemptsMade,
+          nonRetryable,
         },
-        "Outbox moved to dead-letter after max attempts",
+        "Outbox moved to dead-letter",
       );
     }
   }
 
-  private async sendPrecedingTextIfNeeded(outbox: {
-    id: string;
-    conversationId: string;
-    mode: string;
-    textBody: string | null;
-    payload: Prisma.JsonValue | null;
-    conversation: { phoneE164: string };
-  }): Promise<void> {
-    if (
-      outbox.mode !== "TEMPLATE" ||
-      !outbox.textBody ||
-      this.hasPrecedingMessageSid(outbox.payload)
-    ) {
-      return;
-    }
-
-    const providerMessage = await this.twilioClient.messages.create({
-      to: `whatsapp:${outbox.conversation.phoneE164}`,
-      from: `whatsapp:${this.whatsAppNumber}`,
-      body: outbox.textBody,
-    });
-    await this.persistenceService.markOutboxPrecedingMessageSent({
-      outboxId: outbox.id,
-      conversationId: outbox.conversationId,
-      textBody: outbox.textBody,
-      providerMessage,
-      sentAt: new Date(),
-    });
-  }
-
-  private async sendViaTwilio(
+  private async sendViaMeta(
     toPhoneE164: string,
-    outbox: {
-      id: string;
-      mode: string;
-      textBody: string | null;
-      mediaUrl: string | null;
-      templateName: string | null;
-      templateVariables: Prisma.JsonValue | null;
-    },
-  ): Promise<MessageInstance> {
-    if (outbox.mode === "TEMPLATE") {
-      if (!outbox.templateName?.startsWith("HX")) {
-        throw new WhatsAppOutboundTemplateInvalidException();
-      }
-
-      const variables =
-        outbox.templateVariables && typeof outbox.templateVariables === "object"
-          ? JSON.stringify(outbox.templateVariables)
-          : undefined;
-      const variableKeys = this.extractTemplateVariableKeys(outbox.templateVariables);
-
-      this.logger.info(
-        {
-          outboxId: outbox.id,
-          contentSid: outbox.templateName,
-          variablesPresent: variableKeys.length > 0,
-          variableKeys,
-          maskedPhone: this.maskPhoneForLogs(toPhoneE164),
-        },
-        "Sending WhatsApp template via Twilio",
-      );
-
-      return this.twilioClient.messages.create({
-        to: `whatsapp:${toPhoneE164}`,
-        from: `whatsapp:${this.whatsAppNumber}`,
-        contentSid: outbox.templateName,
-        ...(variables ? { contentVariables: variables } : {}),
+    outbox: OutboxDispatchPayload,
+  ): Promise<MetaWhatsAppSendResult> {
+    const interactive = this.extractMetaInteractive(outbox.payload);
+    if (interactive) {
+      return this.metaClient.sendInteractive({
+        to: toPhoneE164,
+        interactive,
       });
     }
 
-    if (!outbox.textBody && !outbox.mediaUrl) {
+    if (outbox.mode === "TEMPLATE") {
+      if (!outbox.templateName?.trim()) {
+        throw new WhatsAppOutboundTemplateInvalidException();
+      }
+
+      const bodyParameters = this.toOrderedTemplateParameters(outbox.templateVariables);
+      return this.metaClient.sendTemplate({
+        to: toPhoneE164,
+        templateName: outbox.templateName,
+        languageCode: this.templateLanguage,
+        bodyParameters,
+      });
+    }
+
+    if (!outbox.textBody?.trim()) {
       throw new WhatsAppOutboundMessageEmptyException(outbox.id);
     }
 
-    return this.twilioClient.messages.create({
-      to: `whatsapp:${toPhoneE164}`,
-      from: `whatsapp:${this.whatsAppNumber}`,
-      ...(outbox.textBody ? { body: outbox.textBody } : {}),
-      ...(outbox.mediaUrl ? { mediaUrl: [outbox.mediaUrl] } : {}),
+    return this.metaClient.sendText({
+      to: toPhoneE164,
+      body: outbox.textBody,
     });
   }
 
-  private async markOutboxSent(
-    outbox: {
-      id: string;
-      conversationId: string;
-      mode: string;
-      textBody: string | null;
-      mediaUrl: string | null;
-    },
-    providerMessage: MessageInstance,
-    sentAt: Date,
-  ): Promise<void> {
-    const hasPrecedingText = outbox.mode === "TEMPLATE" && Boolean(outbox.textBody);
-    await this.persistenceService.markOutboxSent({
-      outboxId: outbox.id,
-      conversationId: outbox.conversationId,
-      textBody: hasPrecedingText ? null : outbox.textBody,
-      mediaUrl: outbox.mediaUrl,
-      kind: hasPrecedingText ? WhatsAppMessageKind.TEXT : this.deriveOutboundMessageKind(outbox),
-      providerMessage,
-      sentAt,
-    });
-  }
-
-  private hasPrecedingMessageSid(payload: unknown): boolean {
-    return Boolean(
-      payload &&
-        typeof payload === "object" &&
-        !Array.isArray(payload) &&
-        "precedingMessageSid" in payload &&
-        typeof payload.precedingMessageSid === "string",
-    );
-  }
-
-  private deriveOutboundMessageKind(outbox: {
-    mediaUrl: string | null;
-    textBody: string | null;
-  }): WhatsAppMessageKind {
-    if (outbox.mediaUrl) {
-      return WhatsAppMessageKind.IMAGE;
+  private extractMetaInteractive(payload: unknown): MetaInteractiveMessagePayload | null {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return null;
     }
-    if (outbox.textBody?.trim()) {
-      return WhatsAppMessageKind.TEXT;
+    const candidate = (payload as { interactive?: unknown }).interactive;
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+      return null;
     }
-    return WhatsAppMessageKind.UNKNOWN;
+    return candidate as MetaInteractiveMessagePayload;
   }
 
-  private extractTemplateVariableKeys(templateVariables: unknown): string[] {
-    if (
-      !templateVariables ||
-      typeof templateVariables !== "object" ||
-      Array.isArray(templateVariables)
-    ) {
+  private toOrderedTemplateParameters(variables: unknown): Array<string | number> {
+    if (!variables || typeof variables !== "object" || Array.isArray(variables)) {
       return [];
     }
 
-    return Object.keys(templateVariables);
+    return Object.entries(variables as Record<string, unknown>)
+      .map(([key, value]) => ({ index: Number(key), value }))
+      .filter(
+        (entry): entry is { index: number; value: string | number } =>
+          Number.isInteger(entry.index) &&
+          entry.index > 0 &&
+          (typeof entry.value === "string" || typeof entry.value === "number"),
+      )
+      .sort((a, b) => a.index - b.index)
+      .map((entry) => entry.value);
   }
 
-  private maskPhoneForLogs(phone: string): string {
-    const digitsOnly = phone.replaceAll(/\D/g, "");
-    if (!digitsOnly) {
-      return "***";
+  private deriveOutboundMessageKind(
+    outbox: Pick<OutboxDispatchPayload, "textBody" | "payload">,
+  ): WhatsAppMessageKind {
+    if (this.extractMetaInteractive(outbox.payload) || outbox.textBody?.trim()) {
+      return WhatsAppMessageKind.TEXT;
     }
-    const last4 = digitsOnly.slice(-4);
-    return `*****${last4}`;
+    return WhatsAppMessageKind.UNKNOWN;
   }
 }

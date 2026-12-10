@@ -11,7 +11,6 @@ const productionEnv = {
   TWILIO_ACCOUNT_SID: "AC123",
   TWILIO_AUTH_TOKEN: "token",
   TWILIO_VERIFY_SERVICE_SID: "VA123",
-  TWILIO_WHATSAPP_NUMBER: "+1234567890",
   FLUTTERWAVE_SECRET_KEY: "secret",
   FLUTTERWAVE_PUBLIC_KEY: "public",
   FLUTTERWAVE_BASE_URL: "https://api.flutterwave.com",
@@ -36,7 +35,6 @@ const productionEnv = {
   R2_IMAGES_BUCKET_NAME: "hyre-assets-images-development",
   R2_DOCS_BUCKET_NAME: "hyre-assets-docs-development",
   ASSET_PUBLIC_BASE_URL: "https://images-dev.tripdly.com",
-  ANTHROPIC_API_KEY: "anthropic-key",
 } as const;
 
 describe("envSchema operations email", () => {
@@ -117,6 +115,35 @@ describe("envSchema operations email", () => {
     expect(validPair.META_WHATSAPP_API_VERSION).toBe("v22.0");
     expect(validPair.META_WHATSAPP_TEMPLATE_LANGUAGE).toBe("en");
     expect(validPair.WHATSAPP_BOOKING_AGENT_ENABLED).toBe(false);
+  });
+
+  it("requires META_WHATSAPP_APP_SECRET and META_WHATSAPP_VERIFY_TOKEN together and when booking agent is enabled", () => {
+    const partialSecretOnly = envSchema.safeParse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "operations@example.com",
+      META_WHATSAPP_APP_SECRET: "app-secret-value",
+    });
+    expect(partialSecretOnly.success).toBe(false);
+
+    const enabledWithoutWebhookSecrets = envSchema.safeParse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "operations@example.com",
+      WHATSAPP_BOOKING_AGENT_ENABLED: "true",
+    });
+    expect(enabledWithoutWebhookSecrets.success).toBe(false);
+
+    const enabledWithFullMetaConfig = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "operations@example.com",
+      WHATSAPP_BOOKING_AGENT_ENABLED: "true",
+      META_WHATSAPP_ACCESS_TOKEN: "meta-token",
+      META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
+      META_WHATSAPP_APP_SECRET: "app-secret-value",
+      META_WHATSAPP_VERIFY_TOKEN: "verify-token-value",
+    });
+    expect(enabledWithFullMetaConfig.WHATSAPP_BOOKING_AGENT_ENABLED).toBe(true);
+    expect(enabledWithFullMetaConfig.META_WHATSAPP_APP_SECRET).toBe("app-secret-value");
+    expect(enabledWithFullMetaConfig.META_WHATSAPP_VERIFY_TOKEN).toBe("verify-token-value");
   });
 });
 
@@ -873,6 +900,10 @@ describe("envSchema Meta WhatsApp settings", () => {
         ...productionEnv,
         OPERATIONS_EMAIL: "ops@example.com",
         WHATSAPP_BOOKING_AGENT_ENABLED: "true",
+        META_WHATSAPP_ACCESS_TOKEN: "meta-access-token",
+        META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
+        META_WHATSAPP_APP_SECRET: "meta-app-secret",
+        META_WHATSAPP_VERIFY_TOKEN: "meta-verify-token",
       }).WHATSAPP_BOOKING_AGENT_ENABLED,
     ).toBe(true);
   });

@@ -1,45 +1,11 @@
-import { addDays, format } from "date-fns";
+import { addDays } from "date-fns";
+import { formatInTimeZone } from "date-fns-tz";
 import type { BuildExtractorPromptInput } from "../conversation.interface";
 
-export function buildExtractorSystemPrompt(input: BuildExtractorPromptInput): string {
-  const { currentDraft, lastShownOptions, stage, messages } = input;
-  const now = new Date();
-  const todayFormatted = format(now, "yyyy-MM-dd");
-  const timeFormatted = format(now, "HH:mm");
-  const tomorrowFormatted = format(addDays(now, 1), "yyyy-MM-dd");
+const LAGOS_TIMEZONE = "Africa/Lagos";
 
-  const optionsList =
-    lastShownOptions.length > 0
-      ? lastShownOptions
-          .map(
-            (opt, i) =>
-              `${i + 1}. ${opt.make} ${opt.model} (${opt.color ?? "any color"}) - ₦${opt.estimatedTotalInclVat.toLocaleString("en-NG")}`,
-          )
-          .join("\n")
-      : "No options shown yet";
-
-  const recentMessages = messages.slice(-6);
-  const conversationHistory =
-    recentMessages.length > 0
-      ? recentMessages.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join("\n")
-      : "No previous messages";
-
-  return `You are an extraction assistant for a car booking service in Lagos, Nigeria.
-
-TODAY: ${todayFormatted}
-CURRENT TIME: ${timeFormatted}
-TIMEZONE: Africa/Lagos
-
-CURRENT BOOKING DRAFT:
-${JSON.stringify(currentDraft, null, 2)}
-
-CURRENT STAGE: ${stage}
-
-RECENT CONVERSATION HISTORY:
-${conversationHistory}
-
-LAST SHOWN OPTIONS:
-${optionsList}
+// Keep static rules at the top of the system prompt for OpenAI prefix caching.
+const EXTRACTOR_STATIC_RULES = `You are an extraction assistant for a car booking service in Lagos, Nigeria.
 
 BOOKING TYPES (daily service duration - NOT total trip length):
 - DAY: 12hrs/day (7am-7pm). Chauffeur drops off at night, returns next morning. Can span multiple days.
@@ -52,14 +18,15 @@ CRITICAL: "for X days" ONLY sets durationDays. It does NOT set bookingType. The 
 - "day service for 3 days" → durationDays: 3, bookingType: "DAY"
 
 VEHICLE TYPES: SEDAN, SUV, VAN, CROSSOVER
+SERVICE TIERS: STANDARD, EXECUTIVE, LUXURY, ULTRA_LUXURY
 
 YOUR TASK:
-Extract structured booking information from the user's message. Return a JSON object with:
+Extract structured booking information from the user's latest message. Return a JSON object with:
 
 {
   "intent": "greeting" | "provide_info" | "update_info" | "select_option" | "confirm" | "reject" | "cancel" | "reset" | "new_booking" | "ask_question" | "request_agent" | "unknown",
   "draftPatch": {
-    // Only include fields mentioned in the message
+    // Only include fields explicitly mentioned in the message (omit unmentioned fields)
     "bookingType": "DAY" | "NIGHT" | "FULL_DAY" | "AIRPORT_PICKUP",
     "pickupDate": "YYYY-MM-DD",
     "pickupTime": "HH:mm",
@@ -67,23 +34,23 @@ Extract structured booking information from the user's message. Return a JSON ob
     "durationDays": number,
     "pickupLocation": "string",
     "dropoffLocation": "string",
-    "vehicleType": "SEDAN" | "SUV" | etc,
+    "vehicleType": "SEDAN" | "SUV" | "VAN" | "CROSSOVER" | "ANY",
+    "serviceTier": "STANDARD" | "EXECUTIVE" | "LUXURY" | "ULTRA_LUXURY",
     "color": "string",
     "make": "string",
     "model": "string",
     "flightNumber": "string",
     "notes": "string"
   },
-  "selectionHint": "the 2nd one" | "cheapest" | "the Lexus" | vehicle_id,
+  "selectionHint": "1" | "cheapest" | "Toyota Prado" | vehicle_id,
   "preferenceHint": "cheaper" | "bigger" | "black" | "show_alternatives",
   "question": "user's question if asking something",
   "confidence": 0.0-1.0
 }
 
-DATE PARSING:
-- "tomorrow" → ${tomorrowFormatted}
-- "next Monday" → calculate from today
-- "in 3 days" → calculate from today
+DATE & TIME PARSING:
+- "next Monday" → calculate from TODAY (Africa/Lagos)
+- "in 3 days" → calculate from TODAY (Africa/Lagos)
 - "Friday" → next Friday
 - "9am" → "09:00"
 - "2pm" → "14:00"
@@ -93,14 +60,15 @@ DATE PARSING:
 
 SELECTION HINTS (when user selects from options):
 - "the first one", "1", "option 1" → selectionHint: "1"
-- "the second one", "2" → selectionHint: "2"
+- "the second one", "2", "option 2" → selectionHint: "2"
 - "cheapest", "most affordable" → selectionHint: "cheapest"
-- "the Lexus", "the black one" → selectionHint: extract the identifying term
+- "the Lexus", "the black one", "Toyota Prado" → selectionHint: extract the identifying term
 
 PREFERENCE HINTS:
 - "show me cheaper options" → preferenceHint: "cheaper"
 - "something bigger" → preferenceHint: "bigger"
 - "I prefer black" → preferenceHint: "black", also add to draftPatch.color
+- "yes, show alternatives" / "show other cars" → preferenceHint: "show_alternatives"
 
 BOOKING TYPE MAPPING:
 - "day service", "day booking", "daytime" → bookingType: "DAY"
@@ -113,8 +81,7 @@ AIRPORT PICKUP EXTRACTION:
 - Extract bookingType, flightNumber, pickupDate (flight date), and dropoffLocation (destination address)
 - DO NOT set pickupLocation for airport pickups - the system derives it from the flight
 - DO NOT set pickupTime for airport pickups - the system derives it from flight arrival time
-- "airport pickup for tomorrow, flight BA75, going to Mason Apartments, Ikoyi" →
-  bookingType: "AIRPORT_PICKUP", pickupDate: "${tomorrowFormatted}", flightNumber: "BA75", dropoffLocation: "Mason Apartments, Ikoyi"
+- Example: "I need an airport pickup tomorrow, flight BA75 to Mason Apartments, Ikoyi" → intent: "new_booking", draftPatch: { bookingType: "AIRPORT_PICKUP", flightNumber: "BA75", pickupDate: "<TOMORROW>", dropoffLocation: "Mason Apartments, Ikoyi" }
 
 INTENT DETECTION:
 - "hi", "hello", "good morning" → greeting
@@ -158,15 +125,60 @@ RULES:
 8. Be conservative with confidence - if unsure, use lower value
 9. If message is ambiguous, prefer ask_question intent
 10. If user explicitly says a brand/model with vehicle type, extract it:
-   - "Toyota SUV" -> make: "Toyota"
-   - "Toyota Highlander SUV" -> make: "Toyota", model: "Highlander"
+    - "Toyota SUV" -> make: "Toyota"
+    - "Toyota Highlander SUV" -> make: "Toyota", model: "Highlander"
 11. If user does NOT explicitly mention make/model/color, do NOT invent them
 12. Record explicit no-preference answers using "ANY":
-   - "any vehicle type", "no preference", "I don't mind", or "whatever is available" -> vehicleType: "ANY"
-   - "any make" or "no make preference" -> make: "ANY"
-   - "any model" or "no model preference" -> model: "ANY"
-   - "any make or model" -> make: "ANY", model: "ANY"
+    - "any vehicle type", "no preference", "I don't mind", or "whatever is available" -> vehicleType: "ANY"
+    - "any make" or "no make preference" -> make: "ANY"
+    - "any model" or "no model preference" -> model: "ANY"
+    - "any make or model" -> make: "ANY", model: "ANY"
 13. Vehicle type is required before search. Make, model, and color are optional filters:
     - "SUV" is sufficient to search all available SUVs
     - Add make/model/color only when the user explicitly provides them`;
+
+export function buildExtractorSystemPrompt(input: BuildExtractorPromptInput): string {
+  const { currentDraft, lastShownOptions, stage, messages } = input;
+  const now = new Date();
+  const todayFormatted = formatInTimeZone(now, LAGOS_TIMEZONE, "yyyy-MM-dd");
+  const timeFormatted = formatInTimeZone(now, LAGOS_TIMEZONE, "HH:mm");
+  const tomorrowFormatted = formatInTimeZone(addDays(now, 1), LAGOS_TIMEZONE, "yyyy-MM-dd");
+
+  const optionsList =
+    lastShownOptions.length > 0
+      ? lastShownOptions
+          .map(
+            (opt, i) =>
+              `${i + 1}. ${opt.make} ${opt.model} (${opt.color ?? "any color"}) - ₦${opt.estimatedTotalInclVat.toLocaleString("en-NG")}`,
+          )
+          .join("\n")
+      : "No options shown yet";
+
+  // Exclude the trailing live user message — it is already sent separately in the `user` role.
+  const priorMessages =
+    messages.length > 0 && messages[messages.length - 1]?.role === "user"
+      ? messages.slice(0, -1).slice(-6)
+      : messages.slice(-6);
+  const conversationHistory =
+    priorMessages.length > 0
+      ? priorMessages.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join("\n")
+      : "No previous messages";
+
+  return `${EXTRACTOR_STATIC_RULES}
+
+---
+RUNTIME CONTEXT (Africa/Lagos):
+TODAY: ${todayFormatted}
+TOMORROW: ${tomorrowFormatted}
+CURRENT TIME: ${timeFormatted}
+CURRENT STAGE: ${stage}
+
+CURRENT BOOKING DRAFT:
+${JSON.stringify(currentDraft, null, 2)}
+
+PRIOR CONVERSATION HISTORY:
+${conversationHistory}
+
+LAST SHOWN OPTIONS:
+${optionsList}`;
 }

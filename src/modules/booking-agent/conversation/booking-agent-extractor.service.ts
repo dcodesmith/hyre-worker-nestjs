@@ -4,6 +4,7 @@ import { z } from "zod";
 import { OPENAI_SDK_CLIENT, type OpenAiSdkClient } from "../../openai-sdk/openai-sdk.tokens";
 import { getMissingRequiredFields } from "../booking-agent.helper";
 import { getDurationUnitClarification, shouldApplyDraftPatch } from "./booking-rules";
+import { isAwaitingCancelClarification } from "./cancel-clarification.policy";
 import {
   isAgentRequestControl,
   isBareCancelControl,
@@ -28,6 +29,9 @@ import type {
 } from "./conversation.interface";
 import { buildExtractorSystemPrompt } from "./prompts/extractor.prompt";
 
+const nullToUndefined = <T extends z.ZodTypeAny>(schema: T) =>
+  schema.nullish().transform((value) => (value === null ? undefined : value));
+
 const extractionSchema = z.object({
   intent: z.enum([
     "greeting",
@@ -43,21 +47,27 @@ const extractionSchema = z.object({
     "request_agent",
     "unknown",
   ]),
-  draftPatch: z.object({
-    bookingType: z.enum(["DAY", "NIGHT", "FULL_DAY", "AIRPORT_PICKUP"]).optional(),
-    pickupDate: z.string().optional(),
-    pickupTime: z.string().optional(),
-    dropoffDate: z.string().optional(),
-    durationDays: z.number().optional(),
-    pickupLocation: z.string().optional(),
-    dropoffLocation: z.string().optional(),
-    vehicleType: z.enum(["SEDAN", "SUV", "VAN", "CROSSOVER", "ANY"]).optional(),
-    color: z.string().optional(),
-    make: z.string().optional(),
-    model: z.string().optional(),
-    flightNumber: z.string().optional(),
-    notes: z.string().optional(),
-  }),
+  draftPatch: z
+    .object({
+      bookingType: nullToUndefined(z.enum(["DAY", "NIGHT", "FULL_DAY", "AIRPORT_PICKUP"])),
+      pickupDate: nullToUndefined(z.string()),
+      pickupTime: nullToUndefined(z.string()),
+      dropoffDate: nullToUndefined(z.string()),
+      durationDays: nullToUndefined(z.number()),
+      pickupLocation: nullToUndefined(z.string()),
+      dropoffLocation: nullToUndefined(z.string()),
+      vehicleType: nullToUndefined(z.enum(["SEDAN", "SUV", "VAN", "CROSSOVER", "ANY"])),
+      serviceTier: nullToUndefined(z.enum(["STANDARD", "EXECUTIVE", "LUXURY", "ULTRA_LUXURY"])),
+      color: nullToUndefined(z.string()),
+      make: nullToUndefined(z.string()),
+      model: nullToUndefined(z.string()),
+      flightNumber: nullToUndefined(z.string()),
+      notes: nullToUndefined(z.string()),
+    })
+    .default({})
+    .transform((patch) =>
+      Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
+    ),
   selectionHint: z.string().nullish(),
   preferenceHint: z.string().nullish(),
   question: z.string().nullish(),
@@ -122,7 +132,12 @@ export class BookingAgentExtractorService {
       return this.handleInteractiveReply(inboundInteractive, lastShownOptions);
     }
 
-    const deterministicResult = this.getDeterministicTextResult(inboundMessage, stage, draft);
+    const deterministicResult = this.getDeterministicTextResult(
+      inboundMessage,
+      stage,
+      draft,
+      messages,
+    );
     if (deterministicResult) {
       return deterministicResult;
     }
@@ -320,8 +335,7 @@ export class BookingAgentExtractorService {
         }
       }
 
-      // Check for raw vehicle ID from Content Template buttons
-      // Twilio Content Templates send the button payload directly as the ID
+      // Meta interactive vehicle cards send the vehicle ID directly as the reply button ID.
       const selectedByRawId = lastShownOptions.find((v) => v.id === buttonId);
       if (selectedByRawId) {
         this.logger.info(
@@ -383,6 +397,7 @@ export class BookingAgentExtractorService {
     inboundMessage: string,
     stage: BookingAgentState["stage"],
     draft: BookingAgentState["draft"],
+    messages: BookingAgentState["messages"] = [],
   ): ExtractionResult | null {
     const normalized = normalizeControlText(inboundMessage);
     if (!normalized) {
@@ -391,6 +406,20 @@ export class BookingAgentExtractorService {
 
     if (isAgentRequestControl(normalized)) {
       return { intent: "request_agent", draftPatch: {}, confidence: 1 };
+    }
+
+    if (stage === "confirming" && isAwaitingCancelClarification(messages)) {
+      if (isBareCancelControl(normalized) || isLikelyAffirmativeControl(normalized)) {
+        return { intent: "cancel", draftPatch: {}, confidence: 1 };
+      }
+      if (isLikelyNegativeControl(normalized)) {
+        return {
+          intent: "reject",
+          draftPatch: {},
+          preferenceHint: "show_alternatives",
+          confidence: 1,
+        };
+      }
     }
 
     if (stage === "confirming" && isBareCancelControl(normalized)) {
@@ -425,7 +454,9 @@ export class BookingAgentExtractorService {
 
     if (
       ["selecting_addons", "selecting_fuel", "selecting_credits"].includes(stage) &&
-      (["add", "apply", "skip"].includes(normalized) ||
+      (["add", "apply", "skip", "skip all", "none", "no addons", "no add ons"].includes(
+        normalized,
+      ) ||
         isLikelyAffirmativeControl(normalized) ||
         isLikelyNegativeControl(normalized))
     ) {

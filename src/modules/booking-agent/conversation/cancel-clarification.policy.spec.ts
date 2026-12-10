@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildState, buildVehicleOption } from "./conversation.factory";
 import {
   CANCEL_CLARIFICATION_CONFIDENCE_THRESHOLD,
   shouldClarifyCancelIntent,
 } from "./cancel-clarification.policy";
+import { buildState, buildVehicleOption } from "./conversation.factory";
 
 describe("booking-agent-cancel-clarification.policy", () => {
   it("clarifies for low-confidence bare cancel during confirming", () => {

@@ -13,7 +13,10 @@ import Decimal from "decimal.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import { CREATE_FLIGHT_ALERT_JOB, FLIGHT_ALERTS_QUEUE } from "../../config/constants";
-import { BOOKING_CONFIRMED_EVENT } from "../../shared/events/airport-activation.events";
+import {
+  BOOKING_CONFIRMED_EVENT,
+  BOOKING_PAYMENT_CONFIRMED_EVENT,
+} from "../../shared/events/airport-activation.events";
 import { createBooking, createCar, createUser } from "../../shared/helper.fixtures";
 import type { BookingWithRelations } from "../../types";
 import { DatabaseService } from "../database/database.service";
@@ -244,7 +247,13 @@ describe("BookingConfirmationService", () => {
           legs: { include: { extensions: true } },
         },
       });
-      expect(eventEmitter.emit).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).toHaveBeenCalledWith(BOOKING_PAYMENT_CONFIRMED_EVENT, {
+        bookingId: "booking-123",
+      });
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        BOOKING_CONFIRMED_EVENT,
+        expect.any(Object),
+      );
     });
 
     it("preserves the pending chauffeur hold and notifies that assignment", async () => {

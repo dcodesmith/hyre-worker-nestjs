@@ -1,135 +1,217 @@
 import { createHash } from "node:crypto";
-import type { TwilioInboundWebhookPayload, WhatsAppMediaPayload } from "../booking-agent.interface";
+import { WhatsAppMessageKind } from "@prisma/client";
+import type {
+  ExtractedMetaWebhookEvents,
+  InteractiveReply,
+  MetaWebhookContact,
+  MetaWebhookInboundMessage,
+  MetaWebhookPayload,
+  MetaWebhookStatus,
+  NormalizedMetaInboundMessage,
+} from "../booking-agent.interface";
 
-function toE164(value: string): string {
-  const trimmed = value.trim();
-  if (trimmed.startsWith("+")) {
-    return `+${trimmed.slice(1).replaceAll(/[^\d]/g, "")}`;
-  }
-  return `+${trimmed.replaceAll(/[^\d]/g, "")}`;
-}
-
-export function normalizeTwilioWhatsAppPhone(phone: string | undefined): string | null {
+export function normalizeMetaWhatsAppPhone(phone: string | undefined): string | null {
   if (!phone) {
     return null;
   }
 
-  const normalized = phone.replace(/^whatsapp:/i, "").trim();
-  if (!normalized) {
+  const digits = phone.replaceAll(/\D/g, "");
+  // E.164 allows 8–15 digits after leading plus for international mobile numbers.
+  if (!/^\d{8,15}$/.test(digits)) {
     return null;
   }
 
-  const e164 = toE164(normalized);
-  // E.164 allows up to 15 digits after plus; enforce sensible minimum.
-  if (!/^\+\d{8,15}$/.test(e164)) {
-    return null;
-  }
-
-  return e164;
+  return `+${digits}`;
 }
 
-export function extractInboundMedia(payload: TwilioInboundWebhookPayload): WhatsAppMediaPayload[] {
-  const countRaw = payload.NumMedia ?? "0";
-  const count = Number.parseInt(countRaw, 10);
-  if (!Number.isFinite(count) || count <= 0) {
-    return [];
+export function buildMetaInboundDedupeKey(message: MetaWebhookInboundMessage): string {
+  if (message.id) {
+    return `meta:inbound:id:${message.id}`;
   }
 
-  const media: WhatsAppMediaPayload[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const url = payload[`MediaUrl${index}`];
-    if (!url) {
-      continue;
-    }
-    media.push({
-      url,
-      contentType: payload[`MediaContentType${index}`],
-    });
-  }
-
-  return media;
+  const digest = createHash("sha256").update(JSON.stringify(message)).digest("hex");
+  return `meta:inbound:hash:${digest}`;
 }
 
-export function deriveMessageKind(payload: TwilioInboundWebhookPayload) {
-  const body = payload.Body?.trim();
-  const media = extractInboundMedia(payload);
-  const firstContentType = media[0]?.contentType?.toLowerCase() ?? "";
-
-  if (media.length > 0) {
-    if (firstContentType.startsWith("image/")) return "IMAGE" as const;
-    if (firstContentType.startsWith("audio/")) return "AUDIO" as const;
-    if (firstContentType.includes("location")) return "LOCATION" as const;
-    return "DOCUMENT" as const;
-  }
-
-  if (body) {
-    return "TEXT" as const;
-  }
-
-  return "UNKNOWN" as const;
-}
-
-export function buildInboundDedupeKey(payload: TwilioInboundWebhookPayload): string {
-  if (payload.MessageSid) {
-    return `twilio:inbound:sid:${payload.MessageSid}`;
-  }
-
-  const fallbackData = JSON.stringify(payload);
-  const digest = createHash("sha256").update(fallbackData).digest("hex");
-  return `twilio:inbound:hash:${digest}`;
-}
-
-export function isInboundCustomerMessage(payload: TwilioInboundWebhookPayload): boolean {
-  if (payload.MessageStatus) {
-    return false;
-  }
-
-  const fromPhone = normalizeTwilioWhatsAppPhone(payload.From);
-  if (!fromPhone) {
-    return false;
-  }
-
-  return true;
-}
-
-function asInteractiveString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-/**
- * Parse interactive reply data from Twilio raw payload.
- * Twilio sends ButtonPayload/ButtonText for quick reply buttons,
- * and ListId/ListTitle for list replies.
- */
-export function parseInteractiveReply(rawPayload: unknown): {
-  type: "button" | "list_reply";
-  buttonId?: string;
-  listRowId?: string;
-  title?: string;
-} | null {
+export function parseInteractiveReply(rawPayload: unknown): InteractiveReply | null {
   if (!rawPayload || typeof rawPayload !== "object") {
     return null;
   }
 
-  const payload = rawPayload as Record<string, unknown>;
+  const message = rawPayload as MetaWebhookInboundMessage;
 
-  // Check for button reply (Quick Reply button click)
-  if (payload.ButtonPayload || payload.ButtonText) {
-    return {
-      type: "button",
-      buttonId: asInteractiveString(payload.ButtonPayload) ?? "",
-      title: asInteractiveString(payload.ButtonText),
-    };
+  if (message.interactive?.button_reply) {
+    const { id, title } = message.interactive.button_reply;
+    if (id || title) {
+      return {
+        type: "button",
+        buttonId: typeof id === "string" ? id : "",
+        title: typeof title === "string" ? title : undefined,
+      };
+    }
   }
 
-  // Check for list reply
-  if (payload.ListId || payload.ListTitle) {
+  if (message.interactive?.list_reply) {
+    const { id, title } = message.interactive.list_reply;
+    if (id || title) {
+      return {
+        type: "list_reply",
+        listRowId: typeof id === "string" ? id : undefined,
+        title: typeof title === "string" ? title : undefined,
+      };
+    }
+  }
+
+  if (message.button && (message.button.payload || message.button.text)) {
     return {
-      type: "list_reply",
-      listRowId: asInteractiveString(payload.ListId),
-      title: asInteractiveString(payload.ListTitle),
+      type: "button",
+      buttonId: typeof message.button.payload === "string" ? message.button.payload : "",
+      title: typeof message.button.text === "string" ? message.button.text : undefined,
     };
   }
 
   return null;
+}
+
+function formatLocationBody(location: MetaWebhookInboundMessage["location"]): string | undefined {
+  if (!location) {
+    return undefined;
+  }
+
+  const named = [location.name?.trim(), location.address?.trim()].filter(Boolean).join(", ");
+  if (named) {
+    return named;
+  }
+
+  if (typeof location.latitude === "number" && typeof location.longitude === "number") {
+    return `${location.latitude}, ${location.longitude}`;
+  }
+
+  return undefined;
+}
+
+function normalizeInboundMessage(
+  message: MetaWebhookInboundMessage,
+  contactNamesByWaId: Map<string, string>,
+): NormalizedMetaInboundMessage | null {
+  const phoneE164 = normalizeMetaWhatsAppPhone(message.from);
+  if (!phoneE164) {
+    return null;
+  }
+
+  const waId = message.from?.replaceAll(/\D/g, "") || null;
+  const profileName = (waId ? contactNamesByWaId.get(waId) : undefined) ?? null;
+  const interactive = parseInteractiveReply(message) ?? undefined;
+  const type = message.type?.toLowerCase();
+
+  let kind: WhatsAppMessageKind = WhatsAppMessageKind.UNKNOWN;
+  let body: string | undefined;
+  let mediaId: string | undefined;
+  let mediaContentType: string | undefined;
+
+  if (type === "text") {
+    kind = WhatsAppMessageKind.TEXT;
+    body = message.text?.body;
+  } else if (type === "interactive" || type === "button") {
+    kind = WhatsAppMessageKind.TEXT;
+    body = interactive?.title ?? interactive?.buttonId ?? interactive?.listRowId;
+  } else if (type === "audio") {
+    kind = WhatsAppMessageKind.AUDIO;
+    mediaId = message.audio?.id;
+    mediaContentType = message.audio?.mime_type ?? "audio/ogg";
+  } else if (type === "image") {
+    kind = WhatsAppMessageKind.IMAGE;
+    body = message.image?.caption;
+    mediaId = message.image?.id;
+    mediaContentType = message.image?.mime_type;
+  } else if (type === "document") {
+    kind = WhatsAppMessageKind.DOCUMENT;
+    body = message.document?.caption;
+    mediaId = message.document?.id;
+    mediaContentType = message.document?.mime_type;
+  } else if (type === "location") {
+    kind = WhatsAppMessageKind.LOCATION;
+    body = formatLocationBody(message.location);
+  }
+
+  return {
+    providerMessageId: message.id ?? null,
+    dedupeKey: buildMetaInboundDedupeKey(message),
+    phoneE164,
+    waId,
+    profileName,
+    kind,
+    body,
+    mediaId,
+    mediaContentType,
+    interactive,
+    rawPayload: message,
+  };
+}
+
+function buildContactNamesMap(contacts: MetaWebhookContact[] | undefined): Map<string, string> {
+  const contactNamesByWaId = new Map<string, string>();
+  for (const contact of contacts ?? []) {
+    const waId = contact.wa_id?.replaceAll(/\D/g, "");
+    const name = contact.profile?.name?.trim();
+    if (waId && name) {
+      contactNamesByWaId.set(waId, name);
+    }
+  }
+  return contactNamesByWaId;
+}
+
+function collectChangeEvents(
+  change: NonNullable<NonNullable<MetaWebhookPayload["entry"]>[number]["changes"]>[number],
+  expectedPhoneNumberId: string | undefined,
+  messages: NormalizedMetaInboundMessage[],
+  statuses: MetaWebhookStatus[],
+): void {
+  if (change.field && change.field !== "messages") {
+    return;
+  }
+
+  const value = change.value;
+  if (!value) {
+    return;
+  }
+
+  const webhookPhoneNumberId = value.metadata?.phone_number_id?.trim();
+  if (
+    expectedPhoneNumberId &&
+    webhookPhoneNumberId &&
+    webhookPhoneNumberId !== expectedPhoneNumberId
+  ) {
+    return;
+  }
+
+  const contactNamesByWaId = buildContactNamesMap(value.contacts);
+  for (const message of value.messages ?? []) {
+    const normalized = normalizeInboundMessage(message, contactNamesByWaId);
+    if (normalized) {
+      messages.push(normalized);
+    }
+  }
+
+  for (const status of value.statuses ?? []) {
+    if (status.id && status.status) {
+      statuses.push(status);
+    }
+  }
+}
+
+export function extractMetaWebhookEvents(
+  payload: MetaWebhookPayload,
+  expectedPhoneNumberId?: string,
+): ExtractedMetaWebhookEvents {
+  const messages: NormalizedMetaInboundMessage[] = [];
+  const statuses: MetaWebhookStatus[] = [];
+
+  for (const entry of payload.entry ?? []) {
+    for (const change of entry.changes ?? []) {
+      collectChangeEvents(change, expectedPhoneNumberId, messages, statuses);
+    }
+  }
+
+  return { messages, statuses };
 }

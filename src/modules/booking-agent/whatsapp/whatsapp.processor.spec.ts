@@ -10,6 +10,7 @@ import {
   PROCESS_WHATSAPP_INACTIVITY_CLEAR_JOB,
   PROCESS_WHATSAPP_INACTIVITY_NUDGE_JOB,
   PROCESS_WHATSAPP_INBOUND_JOB,
+  PROCESS_WHATSAPP_OUTBOX_JOB,
   WHATSAPP_AGENT_QUEUE,
 } from "../../../config/constants";
 import { EmailService } from "../../email/email.service";
@@ -26,10 +27,7 @@ vi.mock("../../infra/queue-infra/bullmq-telemetry", () => ({
 import { WhatsAppProcessingLockAcquireFailedException } from "../booking-agent.error";
 import type {
   ProcessWhatsAppAccountLinkNotificationJobData,
-  ProcessWhatsAppInactivityClearJobData,
-  ProcessWhatsAppInactivityNudgeJobData,
-  ProcessWhatsAppInboundJobData,
-  ProcessWhatsAppOutboxJobData,
+  WhatsAppAgentJobData,
 } from "../booking-agent.interface";
 import { BookingAgentOrchestratorService } from "../booking-agent-orchestrator.service";
 import { BookingAgentStateService } from "../conversation/booking-agent-state.service";
@@ -41,13 +39,6 @@ import { WhatsAppSenderService } from "./whatsapp-sender.service";
 type ProcessorTestInternals = {
   acquireProcessingLockWithBackoff: (conversationId: string, lockToken: string) => Promise<boolean>;
 };
-
-type WhatsAppAgentJobData =
-  | ProcessWhatsAppInboundJobData
-  | ProcessWhatsAppOutboxJobData
-  | ProcessWhatsAppAccountLinkNotificationJobData
-  | ProcessWhatsAppInactivityNudgeJobData
-  | ProcessWhatsAppInactivityClearJobData;
 
 function buildJob(
   name: string,
@@ -79,10 +70,14 @@ describe("WhatsAppProcessor", () => {
   let bookingAgentStateService: {
     loadState: ReturnType<typeof vi.fn>;
     clearState: ReturnType<typeof vi.fn>;
+    findConversationIdByBookingId: ReturnType<typeof vi.fn>;
+    clearStateForBooking: ReturnType<typeof vi.fn>;
   };
   let senderService: {
     enqueueOutbound: ReturnType<typeof vi.fn>;
+    enqueueOutboundBatch: ReturnType<typeof vi.fn>;
     processOutbox: ReturnType<typeof vi.fn>;
+    processOutboxBatch: ReturnType<typeof vi.fn>;
   };
   let audioTranscriptionService: {
     transcribeInboundAudio: ReturnType<typeof vi.fn>;
@@ -122,10 +117,14 @@ describe("WhatsAppProcessor", () => {
     bookingAgentStateService = {
       loadState: vi.fn(),
       clearState: vi.fn(),
+      findConversationIdByBookingId: vi.fn().mockResolvedValue(null),
+      clearStateForBooking: vi.fn().mockResolvedValue(true),
     };
     senderService = {
       enqueueOutbound: vi.fn(),
+      enqueueOutboundBatch: vi.fn(),
       processOutbox: vi.fn(),
+      processOutboxBatch: vi.fn(),
     };
     audioTranscriptionService = {
       transcribeInboundAudio: vi.fn(),
@@ -239,7 +238,7 @@ describe("WhatsAppProcessor", () => {
       }),
     );
 
-    expect(senderService.enqueueOutbound).toHaveBeenCalledTimes(1);
+    expect(senderService.enqueueOutboundBatch).toHaveBeenCalledTimes(1);
     expect(persistenceService.markConversationHandoff).toHaveBeenCalledWith(
       "conv-1",
       "USER_REQUESTED_AGENT",
@@ -289,14 +288,18 @@ describe("WhatsAppProcessor", () => {
     const vehicleCard = {
       conversationId: "conv-airport",
       dedupeKey: "booking-agent:msg-vehicle-type:vehicle:0",
-      mode: WhatsAppDeliveryMode.TEMPLATE,
-      templateName: "HX43448303892f9f4026057adb597e0c22",
-      templateVariables: {
-        "1": "Toyota Prado · ₦150,000",
-        "2": "₦150,000",
-        "3": "https://cdn.tripdly.com/airport-suv.jpg",
-        "4": "Select",
-        "5": "airport_suv",
+      mode: WhatsAppDeliveryMode.FREE_FORM,
+      textBody: "Option 1: Toyota Prado · ₦150,000",
+      metaInteractive: {
+        type: "button" as const,
+        header: {
+          type: "image" as const,
+          image: { link: "https://cdn.tripdly.com/airport-suv.jpg" },
+        },
+        body: { text: "Option 1: Toyota Prado · ₦150,000" },
+        action: {
+          buttons: [{ type: "reply" as const, reply: { id: "airport_suv", title: "Select" } }],
+        },
       },
     };
     orchestratorService.decide.mockResolvedValue({
@@ -312,9 +315,8 @@ describe("WhatsAppProcessor", () => {
       }),
     );
 
-    expect(senderService.enqueueOutbound).toHaveBeenCalledTimes(2);
-    expect(senderService.enqueueOutbound).toHaveBeenNthCalledWith(1, intro);
-    expect(senderService.enqueueOutbound).toHaveBeenNthCalledWith(2, vehicleCard);
+    expect(senderService.enqueueOutboundBatch).toHaveBeenCalledTimes(1);
+    expect(senderService.enqueueOutboundBatch).toHaveBeenCalledWith([intro, vehicleCard]);
   });
 
   it("enqueues account-link notification after identity sync returns a pending link", async () => {
@@ -535,7 +537,7 @@ describe("WhatsAppProcessor", () => {
       conversationId: "conv-1",
       body: null,
       kind: WhatsAppMessageKind.AUDIO,
-      mediaUrl: "https://api.twilio.com/media/123",
+      mediaUrl: "meta_media_123",
       mediaContentType: "audio/ogg",
       rawPayload: {},
       conversation: { windowExpiresAt: new Date("2026-03-01T00:00:00.000Z") },
@@ -554,7 +556,11 @@ describe("WhatsAppProcessor", () => {
       }),
     );
 
-    expect(audioTranscriptionService.transcribeInboundAudio).toHaveBeenCalledTimes(1);
+    expect(audioTranscriptionService.transcribeInboundAudio).toHaveBeenCalledWith({
+      mediaId: "meta_media_123",
+      mediaContentType: "audio/ogg",
+      traceId: "conv-1:msg-1",
+    });
     expect(orchestratorService.decide).toHaveBeenCalledWith(
       expect.objectContaining({
         body: "book a camry tomorrow",
@@ -570,7 +576,7 @@ describe("WhatsAppProcessor", () => {
       conversationId: "conv-1",
       body: null,
       kind: WhatsAppMessageKind.AUDIO,
-      mediaUrl: "https://api.twilio.com/media/123",
+      mediaUrl: "meta_media_fallback_123",
       mediaContentType: "audio/ogg",
       rawPayload: {},
       conversation: { windowExpiresAt: new Date("2026-03-01T00:00:00.000Z") },
@@ -780,6 +786,8 @@ describe("WhatsAppProcessor", () => {
   });
 
   it("clears state when inactivity grace period elapses without reply", async () => {
+    persistenceService.acquireProcessingLock.mockResolvedValue(true);
+    bookingAgentStateService.loadState.mockResolvedValue({ stage: "confirming" });
     persistenceService.getConversationActivity.mockResolvedValue({
       lastInboundAt: new Date(1000),
     });
@@ -799,9 +807,15 @@ describe("WhatsAppProcessor", () => {
         mode: WhatsAppDeliveryMode.FREE_FORM,
       }),
     );
+    expect(persistenceService.releaseProcessingLock).toHaveBeenCalledWith(
+      "conv-1",
+      expect.any(String),
+    );
   });
 
   it("does not clear state when user replies during grace period", async () => {
+    persistenceService.acquireProcessingLock.mockResolvedValue(true);
+    bookingAgentStateService.loadState.mockResolvedValue({ stage: "confirming" });
     persistenceService.getConversationActivity.mockResolvedValue({
       lastInboundAt: new Date(3000),
     });
@@ -815,6 +829,42 @@ describe("WhatsAppProcessor", () => {
 
     expect(bookingAgentStateService.clearState).not.toHaveBeenCalled();
     expect(senderService.enqueueOutbound).not.toHaveBeenCalled();
+    expect(persistenceService.releaseProcessingLock).toHaveBeenCalledWith(
+      "conv-1",
+      expect.any(String),
+    );
+  });
+
+  it("clears Redis state and cancels inactivity jobs when booking payment is confirmed", async () => {
+    const removeNudge = vi.fn().mockResolvedValue(undefined);
+    const removeClear = vi.fn().mockResolvedValue(undefined);
+    bookingAgentStateService.findConversationIdByBookingId.mockResolvedValue("conv-paid-1");
+    whatsappAgentQueue.getJob
+      .mockResolvedValueOnce({ remove: removeNudge })
+      .mockResolvedValueOnce({ remove: removeClear });
+
+    await processor.handleBookingPaymentConfirmed({ bookingId: "booking-paid-1" });
+
+    expect(bookingAgentStateService.findConversationIdByBookingId).toHaveBeenCalledWith(
+      "booking-paid-1",
+    );
+    expect(removeNudge).toHaveBeenCalledTimes(1);
+    expect(removeClear).toHaveBeenCalledTimes(1);
+    expect(bookingAgentStateService.clearStateForBooking).toHaveBeenCalledWith(
+      "conv-paid-1",
+      "booking-paid-1",
+    );
+  });
+
+  it("dispatches sequential outbox batches via senderService.processOutboxBatch", async () => {
+    await processor.process(
+      buildJob(PROCESS_WHATSAPP_OUTBOX_JOB, {
+        outboxIds: ["out-1", "out-2", "out-3"],
+      }),
+    );
+
+    expect(senderService.processOutboxBatch).toHaveBeenCalledWith(["out-1", "out-2", "out-3"]);
+    expect(senderService.processOutbox).not.toHaveBeenCalled();
   });
 
   describe("account-link notification job", () => {

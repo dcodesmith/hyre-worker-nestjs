@@ -1,25 +1,87 @@
 import type { WhatsAppDeliveryMode, WhatsAppMessageKind } from "@prisma/client";
 import { ExtractedAiSearchParams } from "../ai-search/ai-search.interface";
+import type { MetaInteractiveMessagePayload } from "../whatsapp/whatsapp.interface";
 
-export interface TwilioInboundWebhookPayload {
-  MessageSid?: string;
-  AccountSid?: string;
-  From?: string;
-  To?: string;
-  WaId?: string;
-  ProfileName?: string;
-  Body?: string;
-  NumMedia?: string;
-  MessageStatus?: string;
-  SmsStatus?: string;
-  ErrorCode?: string;
-  ErrorMessage?: string;
-  [key: string]: string | undefined;
+export interface MetaWebhookContact {
+  wa_id?: string;
+  profile?: {
+    name?: string;
+  };
 }
 
-export interface WhatsAppMediaPayload {
-  url: string;
-  contentType?: string;
+export interface MetaWebhookInboundMessage {
+  id?: string;
+  from?: string;
+  timestamp?: string;
+  type?: string;
+  text?: { body?: string };
+  audio?: { id?: string; mime_type?: string; voice?: boolean };
+  image?: { id?: string; mime_type?: string; caption?: string };
+  document?: { id?: string; mime_type?: string; caption?: string; filename?: string };
+  location?: {
+    latitude?: number;
+    longitude?: number;
+    name?: string;
+    address?: string;
+  };
+  button?: { payload?: string; text?: string };
+  interactive?: {
+    type?: string;
+    button_reply?: { id?: string; title?: string };
+    list_reply?: { id?: string; title?: string; description?: string };
+  };
+}
+
+export interface MetaWebhookStatus {
+  id?: string;
+  status?: "sent" | "delivered" | "read" | "failed" | string;
+  timestamp?: string;
+  recipient_id?: string;
+  errors?: Array<{
+    code?: number;
+    title?: string;
+    message?: string;
+    error_data?: { details?: string };
+  }>;
+}
+
+export interface MetaWebhookPayload {
+  object?: string;
+  entry?: Array<{
+    id?: string;
+    changes?: Array<{
+      field?: string;
+      value?: {
+        messaging_product?: string;
+        metadata?: {
+          display_phone_number?: string;
+          phone_number_id?: string;
+        };
+        contacts?: MetaWebhookContact[];
+        messages?: MetaWebhookInboundMessage[];
+        statuses?: MetaWebhookStatus[];
+      };
+    }>;
+  }>;
+}
+
+export interface NormalizedMetaInboundMessage {
+  providerMessageId: string | null;
+  dedupeKey: string;
+  phoneE164: string;
+  waId: string | null;
+  profileName: string | null;
+  kind: WhatsAppMessageKind;
+  body?: string;
+  mediaId?: string;
+  mediaContentType?: string;
+  interactive?: InteractiveReply;
+  rawPayload: MetaWebhookInboundMessage;
+}
+
+export interface ExtractedMetaWebhookEvents {
+  messages: NormalizedMetaInboundMessage[];
+  statuses: MetaWebhookStatus[];
 }
 
 export interface ProcessWhatsAppInboundJobData {
@@ -29,7 +91,8 @@ export interface ProcessWhatsAppInboundJobData {
 }
 
 export interface ProcessWhatsAppOutboxJobData {
-  outboxId: string;
+  outboxId?: string;
+  outboxIds?: string[];
 }
 
 export interface ProcessWhatsAppAccountLinkNotificationJobData {
@@ -49,14 +112,39 @@ export interface ProcessWhatsAppInactivityClearJobData {
   nudgeScheduledAtMs: number;
 }
 
+export type WhatsAppAgentJobData =
+  | ProcessWhatsAppInboundJobData
+  | ProcessWhatsAppOutboxJobData
+  | ProcessWhatsAppAccountLinkNotificationJobData
+  | ProcessWhatsAppInactivityNudgeJobData
+  | ProcessWhatsAppInactivityClearJobData;
+
 export interface CreateOutboxInput {
   conversationId: string;
   dedupeKey: string;
   mode: WhatsAppDeliveryMode;
   textBody?: string;
-  mediaUrl?: string;
+  metaInteractive?: MetaInteractiveMessagePayload;
   templateName?: string;
   templateVariables?: Record<string, string | number>;
+}
+
+export interface OutboxDispatchPayload {
+  id: string;
+  mode: string;
+  textBody: string | null;
+  templateName: string | null;
+  templateVariables: unknown;
+  payload: unknown;
+}
+
+export interface MarkOutboxSentInput {
+  outboxId: string;
+  conversationId: string;
+  textBody: string | null;
+  kind: WhatsAppMessageKind;
+  providerMessageId: string;
+  sentAt: Date;
 }
 
 export interface OrchestratorResult {

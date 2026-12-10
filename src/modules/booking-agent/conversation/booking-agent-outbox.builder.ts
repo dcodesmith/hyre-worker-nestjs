@@ -1,76 +1,61 @@
 import { formatInTimeZone } from "date-fns-tz";
+import type { MetaInteractiveMessagePayload } from "../../whatsapp/whatsapp.interface";
 import {
   BOOKING_AGENT_BUTTON_ID,
   BOOKING_AGENT_OUTBOUND_MODE,
-  BOOKING_CONFIRMATION_CONTENT_SID,
-  VEHICLE_CARD_CONTENT_SID,
+  MAX_VEHICLE_CARDS,
+  META_BODY_TEXT_MAX_CHARS,
+  META_BUTTON_TITLE_MAX_CHARS,
+  META_FOOTER_TEXT_MAX_CHARS,
 } from "./conversation.const";
 import type {
   AgentResponse,
   BookingAgentOutboxItem,
-  BookingStage,
-  VehicleSearchOption,
+  InteractivePayload,
+  OutboxStateContext,
+  PayNowCheckoutConfig,
 } from "./conversation.interface";
 
-type OutboxStateContext = {
-  conversationId: string;
-  inboundMessageId: string;
-  stage: BookingStage;
-  paymentLink: string | null;
-  holdExpiresAt: string | null;
-  selectedOption: VehicleSearchOption | null;
-  availableOptions: VehicleSearchOption[];
-};
-
-function formatPriceForTemplate(vehicle: VehicleSearchOption): string {
-  const basePrice = vehicle.estimatedSubtotal ?? vehicle.rates.day;
-  return `₦${basePrice.toLocaleString()}`;
+function truncate(value: string, maxChars: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxChars) {
+    return trimmed;
+  }
+  return `${trimmed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
-function isConfirmationResponse(response: AgentResponse): boolean {
-  return Boolean(
-    response.interactive?.buttons?.some((button) => button.id === BOOKING_AGENT_BUTTON_ID.CONFIRM),
-  );
+function isValidHttpsImageUrl(url: string | null | undefined): url is string {
+  if (!url) {
+    return false;
+  }
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
-function removeConfirmationPrompt(text: string): string {
-  return text.replace(/\n\nReady to confirm this booking\?$/, "");
-}
-
-export type PayNowTemplateConfig = {
-  contentSid?: string;
-  checkoutHost: string;
-};
-
-function resolvePayNowTemplate(
-  paymentLink: string,
-  payNow: PayNowTemplateConfig,
-): {
-  contentSid: string;
-  paymentId: string;
-} | null {
-  if (!payNow.contentSid) {
-    return null;
+function isTrustedPayNowUrl(paymentLink: string, checkoutHost: string): boolean {
+  if (!checkoutHost) {
+    return false;
   }
 
   try {
     const url = new URL(paymentLink);
-    const paymentId = url.pathname.match(/^\/v3\/hosted\/pay\/([A-Za-z0-9_-]+)$/)?.[1];
-    if (
-      url.protocol !== "https:" ||
-      url.hostname !== payNow.checkoutHost ||
-      url.port ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash ||
-      !paymentId
-    ) {
-      return null;
-    }
-    return { contentSid: payNow.contentSid, paymentId };
+    const hasPaymentId = /^\/v3\/hosted\/pay\/([A-Za-z0-9_-]+)$/.test(url.pathname);
+    return (
+      url.protocol === "https:" &&
+      url.hostname === checkoutHost &&
+      !url.port &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      hasPaymentId
+    );
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -81,87 +66,152 @@ function formatReservationExpiry(holdExpiresAt: string): string | null {
     : formatInTimeZone(expiry, "Africa/Lagos", "do MMM yyyy 'at' h:mm aaa '(Lagos time)'");
 }
 
+function toMetaInteractivePayload(
+  bodyText: string,
+  interactive: InteractivePayload | undefined,
+): MetaInteractiveMessagePayload | undefined {
+  if (!interactive) {
+    return undefined;
+  }
+
+  const safeBody = truncate(bodyText, META_BODY_TEXT_MAX_CHARS);
+
+  if (interactive.type === "buttons" && interactive.buttons && interactive.buttons.length > 0) {
+    return {
+      type: "button",
+      body: { text: safeBody },
+      action: {
+        buttons: interactive.buttons.slice(0, 3).map((button) => ({
+          type: "reply",
+          reply: {
+            id: button.id,
+            title: truncate(button.title, META_BUTTON_TITLE_MAX_CHARS),
+          },
+        })),
+      },
+    };
+  }
+
+  return undefined;
+}
+
+/**
+ * Emits the intro text followed by one native Meta Interactive Reply Button card
+ * per vehicle (image header when available + one-tap Select reply button).
+ * Delivered strictly in order via WhatsAppSenderService.enqueueOutboundBatch.
+ */
+function buildVehicleCardOutboxItems(
+  state: OutboxStateContext,
+  response: AgentResponse,
+): BookingAgentOutboxItem[] | null {
+  if (!response.vehicleCards || response.vehicleCards.length === 0) {
+    return null;
+  }
+
+  const resolvedCards = response.vehicleCards
+    .map((card) => {
+      const vehicle = state.availableOptions.find((option) => option.id === card.vehicleId);
+      return vehicle ? { card, vehicle } : null;
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    .slice(0, MAX_VEHICLE_CARDS);
+
+  if (resolvedCards.length === 0) {
+    return null;
+  }
+
+  const introItem: BookingAgentOutboxItem = {
+    conversationId: state.conversationId,
+    dedupeKey: `booking-agent:${state.inboundMessageId}:intro`,
+    mode: BOOKING_AGENT_OUTBOUND_MODE.FREE_FORM,
+    textBody: response.text,
+  };
+
+  const singleResult = resolvedCards.length === 1;
+  const cardItems: BookingAgentOutboxItem[] = resolvedCards.map(({ card, vehicle }, index) => {
+    const buttons = [
+      {
+        type: "reply" as const,
+        reply: {
+          id: vehicle.id,
+          title: truncate(card.buttonTitle || "Select", META_BUTTON_TITLE_MAX_CHARS),
+        },
+      },
+      ...(singleResult
+        ? [
+            {
+              type: "reply" as const,
+              reply: {
+                id: BOOKING_AGENT_BUTTON_ID.SHOW_OTHERS,
+                title: "Show Other Cars",
+              },
+            },
+          ]
+        : []),
+    ];
+
+    const cardInteractive: MetaInteractiveMessagePayload = {
+      type: "button",
+      ...(isValidHttpsImageUrl(card.imageUrl)
+        ? {
+            header: {
+              type: "image" as const,
+              image: { link: card.imageUrl },
+            },
+          }
+        : {}),
+      body: { text: truncate(card.caption, META_BODY_TEXT_MAX_CHARS) },
+      action: { buttons },
+    };
+
+    return {
+      conversationId: state.conversationId,
+      dedupeKey: `booking-agent:${state.inboundMessageId}:vehicle:${index}`,
+      mode: BOOKING_AGENT_OUTBOUND_MODE.FREE_FORM,
+      textBody: card.caption,
+      metaInteractive: cardInteractive,
+    };
+  });
+
+  return [introItem, ...cardItems];
+}
+
 export function buildOutboxItems(
   state: OutboxStateContext,
   response: AgentResponse,
-  payNow: PayNowTemplateConfig = { checkoutHost: "" },
+  payNow: PayNowCheckoutConfig = { checkoutHost: "" },
 ): BookingAgentOutboxItem[] {
-  const outboxItems: BookingAgentOutboxItem[] = [];
-
-  if (response.vehicleCards && response.vehicleCards.length > 0) {
-    outboxItems.push({
-      conversationId: state.conversationId,
-      dedupeKey: `booking-agent:${state.inboundMessageId}:intro`,
-      mode: BOOKING_AGENT_OUTBOUND_MODE.FREE_FORM,
-      textBody: response.text,
-    });
-
-    response.vehicleCards.forEach((card, index) => {
-      const vehicle = state.availableOptions.find((option) => option.id === card.vehicleId);
-      if (!vehicle) {
-        return;
-      }
-
-      if (!card.imageUrl) {
-        outboxItems.push({
-          conversationId: state.conversationId,
-          dedupeKey: `booking-agent:${state.inboundMessageId}:vehicle:${index}`,
-          mode: BOOKING_AGENT_OUTBOUND_MODE.FREE_FORM,
-          textBody: `${card.caption}\n\nReply "Option ${index + 1}" to select this car.`,
-        });
-        return;
-      }
-
-      const priceLabel = formatPriceForTemplate(vehicle);
-      const templateVariables = {
-        "1": `${vehicle.make} ${vehicle.model} · ${priceLabel}`,
-        "2": priceLabel,
-        "3": card.imageUrl,
-        "4": "Select",
-        "5": vehicle.id,
-      } as const;
-
-      outboxItems.push({
-        conversationId: state.conversationId,
-        dedupeKey: `booking-agent:${state.inboundMessageId}:vehicle:${index}`,
-        mode: BOOKING_AGENT_OUTBOUND_MODE.TEMPLATE,
-        templateName: VEHICLE_CARD_CONTENT_SID,
-        templateVariables,
-      });
-    });
-
-    // Fallback in case vehicle cards exist but no matching options were found.
-    if (outboxItems.length > 1) {
-      return outboxItems;
-    }
-  }
-
-  if (state.stage === "confirming" && state.selectedOption && isConfirmationResponse(response)) {
-    return [
-      {
-        conversationId: state.conversationId,
-        dedupeKey: `booking-agent:${state.inboundMessageId}:confirmation`,
-        mode: BOOKING_AGENT_OUTBOUND_MODE.TEMPLATE,
-        textBody: removeConfirmationPrompt(response.text),
-        templateName: BOOKING_CONFIRMATION_CONTENT_SID,
-      },
-    ];
+  const vehicleItems = buildVehicleCardOutboxItems(state, response);
+  if (vehicleItems) {
+    return vehicleItems;
   }
 
   if (state.stage === "awaiting_payment" && state.paymentLink) {
-    const template = resolvePayNowTemplate(state.paymentLink, payNow);
-    const expiry = state.holdExpiresAt ? formatReservationExpiry(state.holdExpiresAt) : null;
-    if (template && expiry) {
+    if (isTrustedPayNowUrl(state.paymentLink, payNow.checkoutHost)) {
+      const expiry = state.holdExpiresAt ? formatReservationExpiry(state.holdExpiresAt) : null;
+      const footerText = expiry
+        ? `Reserved until ${expiry}`
+        : "Reply CANCEL to cancel or AGENT for help";
+      const ctaPayload: MetaInteractiveMessagePayload = {
+        type: "cta_url",
+        body: { text: truncate(response.text, META_BODY_TEXT_MAX_CHARS) },
+        footer: { text: truncate(footerText, META_FOOTER_TEXT_MAX_CHARS) },
+        action: {
+          name: "cta_url",
+          parameters: {
+            display_text: "Pay Now",
+            url: state.paymentLink,
+          },
+        },
+      };
+
       return [
         {
           conversationId: state.conversationId,
           dedupeKey: `booking-agent:${state.inboundMessageId}:payment-link`,
-          mode: BOOKING_AGENT_OUTBOUND_MODE.TEMPLATE,
-          templateName: template.contentSid,
-          templateVariables: {
-            "1": expiry,
-            "2": template.paymentId,
-          },
+          mode: BOOKING_AGENT_OUTBOUND_MODE.FREE_FORM,
+          textBody: response.text,
+          metaInteractive: ctaPayload,
         },
       ];
     }
@@ -176,10 +226,12 @@ export function buildOutboxItems(
         dedupeKey: `booking-agent:${state.inboundMessageId}:payment-link`,
         mode: BOOKING_AGENT_OUTBOUND_MODE.FREE_FORM,
         textBody,
-        interactive: response.interactive,
+        metaInteractive: toMetaInteractivePayload(textBody, response.interactive),
       },
     ];
   }
+
+  const metaInteractive = toMetaInteractivePayload(response.text, response.interactive);
 
   return [
     {
@@ -187,7 +239,7 @@ export function buildOutboxItems(
       dedupeKey: `booking-agent:${state.inboundMessageId}`,
       mode: BOOKING_AGENT_OUTBOUND_MODE.FREE_FORM,
       textBody: response.text,
-      interactive: response.interactive,
+      ...(metaInteractive ? { metaInteractive } : {}),
     },
   ];
 }

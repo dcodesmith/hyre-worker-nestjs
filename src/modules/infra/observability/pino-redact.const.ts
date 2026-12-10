@@ -15,7 +15,7 @@ export const PINO_REDACT_PATHS = [
   'headers["x-payment-status-token"]',
   'headers["x-hyre-edge"]',
   'headers["verif-hash"]',
-  'headers["x-twilio-signature"]',
+  'headers["x-hub-signature-256"]',
   "req.headers.authorization",
   "req.headers.cookie",
   'req.headers["x-api-key"]',
@@ -23,5 +23,5 @@ export const PINO_REDACT_PATHS = [
   'req.headers["x-payment-status-token"]',
   'req.headers["x-hyre-edge"]',
   'req.headers["verif-hash"]',
-  'req.headers["x-twilio-signature"]',
+  'req.headers["x-hub-signature-256"]',
 ] as const;

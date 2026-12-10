@@ -57,7 +57,7 @@ export class BookingAgentOrchestratorService {
       };
     }
 
-    // Voice/media-specific fallback prompt for MVP until transcription/media flows are enabled.
+    // Media fallback (only reached for audio when transcription failed/returned empty).
     if (
       context.kind === WhatsAppMessageKind.AUDIO ||
       context.kind === WhatsAppMessageKind.DOCUMENT ||
@@ -68,7 +68,7 @@ export class BookingAgentOrchestratorService {
           this.buildSingleOutboxReply(context, {
             dedupeKey: `media-fallback:${context.messageId}`,
             textBody:
-              "Thanks. For now, please send your pickup and drop-off locations, date/time, booking type, and preferred vehicle type as text. Include a make, model, or colour only if you have a preference.",
+              "Thanks. Please send your pickup and drop-off locations, date/time, booking type, and preferred vehicle type as text or a clear voice note.",
           }),
         ],
       };
@@ -101,7 +101,7 @@ export class BookingAgentOrchestratorService {
       }
 
       const outboxItems: OrchestratorResult["enqueueOutbox"] = result.outboxItems.map(
-        ({ interactive, ...outboxItem }) => {
+        (outboxItem) => {
           const delivery = this.resolveOutboundDelivery(
             context.windowExpiresAt,
             outboxItem.templateName,
@@ -175,20 +175,15 @@ export class BookingAgentOrchestratorService {
     };
   }
 
-  /**
-   * Never enqueue TEMPLATE without an HX Content SID — sender rejects that state.
-   * Outside the free-form window with no SID, fall back to FREE_FORM (Twilio may still
-   * reject) until a dedicated reopen template is configured.
-   */
   private resolveOutboundDelivery(
     windowExpiresAt: Date | null | undefined,
     templateName: string | undefined,
     dedupeKey: string,
   ): { mode: WhatsAppDeliveryMode; templateName: string | undefined } {
-    if (templateName?.startsWith("HX")) {
+    if (templateName?.trim()) {
       return {
         mode: WhatsAppDeliveryMode.TEMPLATE,
-        templateName,
+        templateName: templateName.trim(),
       };
     }
 
@@ -199,7 +194,7 @@ export class BookingAgentOrchestratorService {
           dedupeKey,
           strippedTemplateName: templateName,
         },
-        "Closed WhatsApp window requires a template SID; falling back to FREE_FORM",
+        "Closed WhatsApp window requires a template; falling back to FREE_FORM",
       );
     }
 

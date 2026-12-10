@@ -119,14 +119,14 @@ describe("BookingAgentOrchestratorService", () => {
     expect(result.enqueueOutbox[0]?.textBody).toContain("I'm having trouble processing");
   });
 
-  it("keeps TEMPLATE mode for a valid HX content sid", async () => {
+  it("keeps TEMPLATE mode when a Meta template name is provided", async () => {
     bookingAgentService.invoke.mockResolvedValue({
       outboxItems: [
         {
           conversationId: "conv_1",
-          dedupeKey: "booking-agent:msg_1:vehicle:0",
+          dedupeKey: "booking-agent:msg_1:template",
           mode: WhatsAppDeliveryMode.FREE_FORM,
-          templateName: "HX43448303892f9f4026057adb597e0c22",
+          templateName: "booking_confirmation",
           templateVariables: { "1": "Toyota Prado" },
         },
       ],
@@ -139,11 +139,22 @@ describe("BookingAgentOrchestratorService", () => {
     const result = await service.decide(buildContext());
 
     expect(result.enqueueOutbox[0]?.mode).toBe(WhatsAppDeliveryMode.TEMPLATE);
-    expect(result.enqueueOutbox[0]?.templateName).toBe("HX43448303892f9f4026057adb597e0c22");
+    expect(result.enqueueOutbox[0]?.templateName).toBe("booking_confirmation");
     expect(windowPolicyService.resolveOutboundMode).not.toHaveBeenCalled();
   });
 
-  it("preserves both the vehicle-options intro and card for outbound delivery", async () => {
+  it("preserves metaInteractive buttons and vehicle cards for outbound Meta delivery", async () => {
+    const vehicleMetaInteractive = {
+      type: "button" as const,
+      header: {
+        type: "image" as const,
+        image: { link: "https://cdn.tripdly.com/airport-suv.jpg" },
+      },
+      body: { text: "Option 1: Toyota Prado · ₦150,000" },
+      action: {
+        buttons: [{ type: "reply" as const, reply: { id: "airport_suv", title: "Select" } }],
+      },
+    };
     bookingAgentService.invoke.mockResolvedValue({
       outboxItems: [
         {
@@ -155,15 +166,9 @@ describe("BookingAgentOrchestratorService", () => {
         {
           conversationId: "conv_1",
           dedupeKey: "booking-agent:msg_1:vehicle:0",
-          mode: WhatsAppDeliveryMode.TEMPLATE,
-          templateName: "HX43448303892f9f4026057adb597e0c22",
-          templateVariables: {
-            "1": "Toyota Prado · ₦150,000",
-            "2": "₦150,000",
-            "3": "https://cdn.tripdly.com/airport-suv.jpg",
-            "4": "Select",
-            "5": "airport_suv",
-          },
+          mode: WhatsAppDeliveryMode.FREE_FORM,
+          textBody: "Option 1: Toyota Prado · ₦150,000",
+          metaInteractive: vehicleMetaInteractive,
         },
       ],
       response: { text: "Here are your options" },
@@ -184,29 +189,21 @@ describe("BookingAgentOrchestratorService", () => {
     expect(result.enqueueOutbox[1]).toEqual(
       expect.objectContaining({
         dedupeKey: "booking-agent:msg_1:vehicle:0",
-        mode: WhatsAppDeliveryMode.TEMPLATE,
-        templateName: "HX43448303892f9f4026057adb597e0c22",
+        mode: WhatsAppDeliveryMode.FREE_FORM,
+        metaInteractive: vehicleMetaInteractive,
       }),
     );
   });
 
-  it("strips invalid template names and never enqueues TEMPLATE without an HX SID", async () => {
+  it("falls back to FREE_FORM without templateName when window is closed and no templateName is set", async () => {
     windowPolicyService.resolveOutboundMode.mockReturnValue(WhatsAppDeliveryMode.TEMPLATE);
     bookingAgentService.invoke.mockResolvedValue({
       outboxItems: [
         {
           conversationId: "conv_1",
           dedupeKey: "booking-agent:msg_1",
-          mode: WhatsAppDeliveryMode.TEMPLATE,
+          mode: WhatsAppDeliveryMode.FREE_FORM,
           textBody: "Welcome back",
-          templateName: "booking-reopen",
-        },
-        {
-          conversationId: "conv_1",
-          dedupeKey: "booking-agent:handoff:msg_1",
-          mode: WhatsAppDeliveryMode.TEMPLATE,
-          textBody: "An agent will join shortly",
-          templateName: "handoff-reopen",
         },
       ],
       response: { text: "Welcome back" },
@@ -224,14 +221,6 @@ describe("BookingAgentOrchestratorService", () => {
         mode: WhatsAppDeliveryMode.FREE_FORM,
         templateName: undefined,
       }),
-      expect.objectContaining({
-        dedupeKey: "booking-agent:handoff:msg_1",
-        mode: WhatsAppDeliveryMode.FREE_FORM,
-        templateName: undefined,
-      }),
     ]);
-    expect(result.enqueueOutbox.map((item) => item.templateName)).not.toEqual(
-      expect.arrayContaining(["booking-reopen", "handoff-reopen"]),
-    );
   });
 });

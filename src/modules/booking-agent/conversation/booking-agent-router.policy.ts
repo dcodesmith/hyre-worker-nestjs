@@ -1,15 +1,20 @@
 import { getMissingRequiredFields } from "../booking-agent.helper";
-import { shouldClarifyCancelIntent } from "./cancel-clarification.policy";
 import {
+  isAwaitingCancelClarification,
+  shouldClarifyCancelIntent,
+} from "./cancel-clarification.policy";
+import {
+  isBareCancelControl,
   isLikelyAffirmativeControl,
   isLikelyNegativeControl,
   normalizeControlText,
 } from "./control-intent.policy";
 import { BOOKING_AGENT_ACTIONS, BOOKING_AGENT_BUTTON_ID } from "./conversation.const";
-import type {
-  BookingAgentRouteDecision,
-  BookingAgentState,
-  VehicleSearchOption,
+import {
+  type BookingAgentRouteDecision,
+  type BookingAgentState,
+  createDefaultLocationValidationState,
+  type VehicleSearchOption,
 } from "./conversation.interface";
 
 export function resolveRouteDecision(state: BookingAgentState): BookingAgentRouteDecision {
@@ -66,8 +71,18 @@ export function resolveSelection(
     return null;
   }
 
-  const hintLower = hint.toLowerCase();
-  const ordinalMatch = /^(\d+)(?:st|nd|rd|th)?$/.exec(hintLower);
+  const trimmed = hint.trim();
+  const matchById = options.find((o) => o.id === trimmed);
+  if (matchById) return matchById;
+
+  const hintLower = trimmed.toLowerCase();
+  const stripped = hintLower
+    .replace(/^(?:the|a|an)\s+/, "")
+    .replace(/^(?:option|number|choice|car|#)\s*#?/, "")
+    .replace(/\s+one$/, "")
+    .trim();
+
+  const ordinalMatch = /^(\d+)(?:st|nd|rd|th)?$/.exec(stripped);
   if (ordinalMatch) {
     const index = Number.parseInt(ordinalMatch[1], 10) - 1;
     if (index >= 0 && index < options.length) {
@@ -75,11 +90,13 @@ export function resolveSelection(
     }
   }
 
-  if (hintLower === "first" || hintLower === "1") return options[0];
-  if (hintLower === "second" || hintLower === "2") return options[1];
-  if (hintLower === "third" || hintLower === "3") return options[2];
+  if (stripped === "first" || stripped === "1") return options[0];
+  if (stripped === "second" || stripped === "2") return options[1] ?? null;
+  if (stripped === "third" || stripped === "3") return options[2] ?? null;
+  if (stripped === "fourth" || stripped === "4") return options[3] ?? null;
+  if (stripped === "fifth" || stripped === "5") return options[4] ?? null;
 
-  if (hintLower === "cheapest" || hintLower === "most affordable") {
+  if (stripped === "cheapest" || stripped === "most affordable") {
     return [...options].sort(
       (a, b) =>
         (a.estimatedTotalInclVat ?? Number.POSITIVE_INFINITY) -
@@ -87,22 +104,24 @@ export function resolveSelection(
     )[0];
   }
 
-  if (hintLower === "expensive" || hintLower === "premium" || hintLower === "best") {
+  if (stripped === "expensive" || stripped === "premium" || stripped === "best") {
     return [...options].sort(
       (a, b) => (b.estimatedTotalInclVat ?? 0) - (a.estimatedTotalInclVat ?? 0),
     )[0];
   }
 
-  const matchById = options.find((o) => o.id === hint);
-  if (matchById) return matchById;
+  const matchByFullName = options.find((o) =>
+    `${o.make} ${o.model}`.toLowerCase().includes(stripped),
+  );
+  if (matchByFullName) return matchByFullName;
 
-  const matchByMake = options.find((o) => o.make.toLowerCase().includes(hintLower));
+  const matchByMake = options.find((o) => o.make.toLowerCase().includes(stripped));
   if (matchByMake) return matchByMake;
 
-  const matchByModel = options.find((o) => o.model.toLowerCase().includes(hintLower));
+  const matchByModel = options.find((o) => o.model.toLowerCase().includes(stripped));
   if (matchByModel) return matchByModel;
 
-  const matchByColor = options.find((o) => o.color?.toLowerCase().includes(hintLower));
+  const matchByColor = options.find((o) => o.color?.toLowerCase().includes(stripped));
   if (matchByColor) return matchByColor;
 
   return null;
@@ -121,6 +140,20 @@ function getDeterministicStageGuard(state: BookingAgentState): BookingAgentRoute
       return resolveCreditsSelection(state, interactiveId, normalizedMessage);
     case "confirming":
       return resolveConfirmation(state, interactiveId, normalizedMessage);
+    case "awaiting_payment":
+      return {
+        nextAction: BOOKING_AGENT_ACTIONS.RESPOND,
+        stage: "awaiting_payment",
+      };
+    case "completed":
+    case "cancelled":
+      if (state.extraction?.intent === "provide_info") {
+        return null;
+      }
+      return {
+        nextAction: BOOKING_AGENT_ACTIONS.RESPOND,
+        stage: state.stage,
+      };
     default:
       return null;
   }
@@ -146,7 +179,8 @@ function getInteractiveStageGuard(state: BookingAgentState): BookingAgentRouteDe
         ? null
         : { nextAction: BOOKING_AGENT_ACTIONS.RESPOND };
     case "presenting_options":
-      return state.extraction?.intent === "select_option"
+      return state.extraction?.intent === "select_option" ||
+        interactiveId === BOOKING_AGENT_BUTTON_ID.SHOW_OTHERS
         ? null
         : { nextAction: BOOKING_AGENT_ACTIONS.RESPOND };
     case "awaiting_payment":
@@ -176,7 +210,14 @@ function resolveAddonSelection(
     return { nextAction: BOOKING_AGENT_ACTIONS.PREPARE_QUOTE };
   }
 
-  if (interactiveId === BOOKING_AGENT_BUTTON_ID.ADDON_SKIP_ALL) {
+  if (
+    interactiveId === BOOKING_AGENT_BUTTON_ID.ADDON_SKIP_ALL ||
+    (!interactiveId &&
+      (normalizedMessage === "skip all" ||
+        normalizedMessage === "none" ||
+        normalizedMessage === "no addons" ||
+        normalizedMessage === "no add ons"))
+  ) {
     return {
       addonSelectionIndex: availableAddons.length,
       nextAction: BOOKING_AGENT_ACTIONS.PREPARE_QUOTE,
@@ -258,6 +299,20 @@ function resolveConfirmation(
   if (!state.selectedOption) return null;
   if (interactiveId) {
     return resolveInteractiveConfirmation(state, interactiveId);
+  }
+  if (isAwaitingCancelClarification(state.messages)) {
+    if (isBareCancelControl(normalizedMessage) || isLikelyAffirmativeControl(normalizedMessage)) {
+      return {
+        nextAction: BOOKING_AGENT_ACTIONS.RESPOND,
+        stage: "cancelled",
+        availableOptions: [],
+        lastShownOptions: [],
+        selectedOption: null,
+      };
+    }
+    if (isLikelyNegativeControl(normalizedMessage)) {
+      return buildRejectDecision(state);
+    }
   }
   if (isLikelyAffirmativeControl(normalizedMessage)) {
     return {
@@ -394,6 +449,11 @@ function buildResetDecision(): BookingAgentRouteDecision {
     requiresFullTank: false,
     useCredits: 0,
     pricingPreview: null,
+    holdId: null,
+    holdExpiresAt: null,
+    bookingId: null,
+    paymentLink: null,
+    locationValidation: createDefaultLocationValidationState(),
     preferences: { __clear: true },
   };
 }
@@ -415,27 +475,19 @@ function buildNewBookingDecision(
     requiresFullTank: false,
     useCredits: 0,
     pricingPreview: null,
+    holdId: null,
+    holdExpiresAt: null,
+    bookingId: null,
+    paymentLink: null,
+    locationValidation: createDefaultLocationValidationState(),
+    preferences: { __clear: true },
   };
 }
 
 function buildGreetingDecision(stage: BookingAgentState["stage"]): BookingAgentRouteDecision {
   const staleStages = ["completed", "cancelled", "awaiting_payment"];
   if (staleStages.includes(stage)) {
-    return {
-      nextAction: BOOKING_AGENT_ACTIONS.RESPOND,
-      stage: "greeting",
-      draft: { __clear: true },
-      availableOptions: [],
-      lastShownOptions: [],
-      selectedOption: null,
-      availableAddons: [],
-      selectedAddonIds: [],
-      addonSelectionIndex: 0,
-      requiresFullTank: false,
-      useCredits: 0,
-      pricingPreview: null,
-      preferences: { __clear: true },
-    };
+    return buildResetDecision();
   }
   return { nextAction: BOOKING_AGENT_ACTIONS.RESPOND, stage: "greeting" };
 }
@@ -470,10 +522,19 @@ function buildSelectionDecision(
 function buildRejectDecision(state: BookingAgentState): BookingAgentRouteDecision {
   const shouldShowAlternatives = state.extraction?.preferenceHint === "show_alternatives";
   const hasNoMissingFields = getMissingRequiredFields(state.draft).length === 0;
+  const rejectedId =
+    state.selectedOption?.id ??
+    (state.availableOptions.length === 1 ? state.availableOptions[0]?.id : undefined);
+  const rejectedVehicleIds = rejectedId
+    ? [...new Set([...(state.preferences.rejectedVehicleIds ?? []), rejectedId])]
+    : state.preferences.rejectedVehicleIds;
+
   if (shouldShowAlternatives && hasNoMissingFields) {
+    const { make: _make, model: _model, color: _color, ...broadDraft } = state.draft;
     return {
       nextAction: BOOKING_AGENT_ACTIONS.SEARCH,
       stage: "searching",
+      draft: { __clear: true, ...broadDraft },
       selectedOption: null,
       availableAddons: [],
       selectedAddonIds: [],
@@ -483,6 +544,10 @@ function buildRejectDecision(state: BookingAgentState): BookingAgentRouteDecisio
       pricingPreview: null,
       availableOptions: [],
       lastShownOptions: [],
+      preferences: {
+        ...state.preferences,
+        ...(rejectedVehicleIds ? { rejectedVehicleIds } : {}),
+      },
     };
   }
 
@@ -498,5 +563,13 @@ function buildRejectDecision(state: BookingAgentState): BookingAgentRouteDecisio
     pricingPreview: null,
     availableOptions: [],
     lastShownOptions: [],
+    ...(rejectedVehicleIds
+      ? {
+          preferences: {
+            ...state.preferences,
+            rejectedVehicleIds,
+          },
+        }
+      : {}),
   };
 }
