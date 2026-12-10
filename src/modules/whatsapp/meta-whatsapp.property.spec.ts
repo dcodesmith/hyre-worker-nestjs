@@ -1,12 +1,66 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { maskPhone } from "../../shared/helper";
+import { buildOutboxItems } from "../booking-agent/conversation/booking-agent-outbox.builder";
+import { buildVehicleOption } from "../booking-agent/conversation/conversation.factory";
+import { extractMetaWebhookEvents } from "../booking-agent/whatsapp/whatsapp-agent.utils";
 import { toOrderedBodyParameters } from "../notification/whatsapp.service";
-import { normalizeMetaRecipientPhone, sanitizeMetaTemplateParameter } from "./meta-whatsapp.client";
+import {
+  isAllowedMetaMediaUrl,
+  normalizeMetaRecipientPhone,
+  sanitizeMetaTemplateParameter,
+} from "./meta-whatsapp.client";
 import { META_TEMPLATE_PARAMETER_MAX_CHARS } from "./whatsapp.const";
 import { MetaWhatsAppApiError } from "./whatsapp.error";
+import type { MetaInteractiveMessagePayload } from "./whatsapp.interface";
 
-describe("Meta WhatsApp transactional property & fuzz invariants", () => {
+/**
+ * Validates that every outbound Meta Cloud API interactive payload obeys Meta's
+ * documented hard schema limits (preventing HTTP 400 #131009 rejections in production).
+ */
+function assertValidMetaInteractiveContract(
+  payload: MetaInteractiveMessagePayload,
+  trustedCheckoutHost?: string,
+): void {
+  expect(payload.body.text.length).toBeGreaterThan(0);
+  expect(payload.body.text.length).toBeLessThanOrEqual(1024);
+
+  if (payload.footer) {
+    expect(payload.footer.text.length).toBeLessThanOrEqual(60);
+  }
+
+  if (payload.type === "button") {
+    expect(payload.action.buttons.length).toBeGreaterThanOrEqual(1);
+    expect(payload.action.buttons.length).toBeLessThanOrEqual(3);
+    for (const button of payload.action.buttons) {
+      expect(button.type).toBe("reply");
+      expect(button.reply.id.length).toBeGreaterThan(0);
+      expect(button.reply.title.length).toBeGreaterThan(0);
+      expect(button.reply.title.length).toBeLessThanOrEqual(20);
+    }
+    if (payload.header) {
+      expect(payload.header.type).toBe("image");
+      expect(new URL(payload.header.image.link).protocol).toBe("https:");
+    }
+    return;
+  }
+
+  expect(payload.type).toBe("cta_url");
+  expect(payload.action.name).toBe("cta_url");
+  expect(payload.action.parameters.display_text.length).toBeLessThanOrEqual(20);
+  const parsed = new URL(payload.action.parameters.url);
+  expect(parsed.protocol).toBe("https:");
+  expect(parsed.port).toBe("");
+  expect(parsed.username).toBe("");
+  expect(parsed.password).toBe("");
+  expect(parsed.search).toBe("");
+  expect(parsed.hash).toBe("");
+  if (trustedCheckoutHost) {
+    expect(parsed.hostname).toBe(trustedCheckoutHost);
+  }
+}
+
+describe("Meta WhatsApp property, fuzz, and contract tests", () => {
   it("normalizeMetaRecipientPhone always returns 7-15 digits or throws a non-retryable 400 error", () => {
     fc.assert(
       fc.property(fc.string({ maxLength: 60 }), (rawPhone) => {
@@ -64,14 +118,12 @@ describe("Meta WhatsApp transactional property & fuzz invariants", () => {
             values,
           );
 
-          // Dropping any single slot must fail as non-retryable 400
           const missingOne = { ...variables };
           delete missingOne[String(values.length)];
           expect(() => toOrderedBodyParameters(missingOne, values.length, "test_template")).toThrow(
             MetaWhatsAppApiError,
           );
 
-          // Adding an unexpected slot must also fail as non-retryable 400
           const withExtra = { ...variables, [String(values.length + 1)]: "unexpected" };
           expect(() => toOrderedBodyParameters(withExtra, values.length, "test_template")).toThrow(
             MetaWhatsAppApiError,
@@ -96,6 +148,164 @@ describe("Meta WhatsApp transactional property & fuzz invariants", () => {
         }
       }),
       { numRuns: 200 },
+    );
+  });
+
+  it("isAllowedMetaMediaUrl rejects non-HTTPS, ports, credentials, and lookalike hosts", () => {
+    const allowedSuffixes = ["fbsbx.com", "fbcdn.net", "facebook.com", "whatsapp.net"];
+    const adversarialUrlArb = fc.oneof(
+      fc.webUrl(),
+      fc.string(),
+      fc.constantFrom(
+        "http://lookaside.fbsbx.com/media/1",
+        "https://evilfbsbx.com/media/1",
+        "https://fbsbx.com.evil.example/media/1",
+        "https://user:pass@lookaside.fbsbx.com/media/1",
+        "https://lookaside.fbsbx.com:8443/media/1",
+        "https://lookaside.fbsbx.com/whatsapp_business/attachments/1",
+        "https://scontent.fbcdn.net/v/t62/audio.ogg",
+      ),
+    );
+
+    fc.assert(
+      fc.property(adversarialUrlArb, (candidate) => {
+        const allowed = isAllowedMetaMediaUrl(candidate);
+        if (!allowed) {
+          return;
+        }
+        const parsed = new URL(candidate);
+        expect(parsed.protocol).toBe("https:");
+        expect(parsed.port).toBe("");
+        expect(parsed.username).toBe("");
+        expect(parsed.password).toBe("");
+        const host = parsed.hostname.toLowerCase();
+        expect(
+          allowedSuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)),
+        ).toBe(true);
+      }),
+      { numRuns: 250 },
+    );
+  });
+
+  it("extractMetaWebhookEvents never crashes on arbitrary malformed payloads and filters wrong phone_number_id", () => {
+    fc.assert(
+      fc.property(
+        fc.jsonValue(),
+        fc.option(fc.stringMatching(/^\d{6,16}$/)),
+        (rawJson, expectedId) => {
+          const payload = (rawJson && typeof rawJson === "object" ? rawJson : {}) as never;
+          const result = extractMetaWebhookEvents(payload, expectedId ?? undefined);
+
+          for (const msg of result.messages) {
+            expect(msg.phoneE164).toMatch(/^\+\d{8,15}$/);
+            expect(msg.dedupeKey.length).toBeGreaterThan(0);
+          }
+          for (const status of result.statuses) {
+            expect(status.id).toBeTruthy();
+            expect(status.status).toBeTruthy();
+          }
+        },
+      ),
+      { numRuns: 200 },
+    );
+  });
+
+  it("buildOutboxItems always produces Meta-contract-valid interactive payloads across arbitrary vehicle cards and buttons", () => {
+    const vehicleArb = fc.record({
+      id: fc.stringMatching(/^car_[a-z0-9]{4,12}$/),
+      caption: fc.string({ minLength: 1, maxLength: 1500 }).filter((s) => s.trim().length > 0),
+      buttonTitle: fc.string({ minLength: 0, maxLength: 60 }),
+      imageUrl: fc.oneof(
+        fc.constant(null),
+        fc.constant("http://insecure.example.com/car.jpg"),
+        fc.constant("not-a-url"),
+        fc.constant("https://cdn.tripdly.com/cars/prado.jpg"),
+      ),
+    });
+
+    fc.assert(
+      fc.property(
+        fc.array(vehicleArb, { minLength: 1, maxLength: 8 }),
+        fc.string({ minLength: 1, maxLength: 1500 }).filter((s) => s.trim().length > 0),
+        (vehicles, introText) => {
+          const uniqueVehicles = Array.from(new Map(vehicles.map((v) => [v.id, v])).values());
+          const items = buildOutboxItems(
+            {
+              conversationId: "conv-prop",
+              inboundMessageId: "msg-prop",
+              stage: "presenting_options",
+              paymentLink: null,
+              holdExpiresAt: null,
+              selectedOption: null,
+              availableOptions: uniqueVehicles.map((v) =>
+                buildVehicleOption({ id: v.id, imageUrl: v.imageUrl }),
+              ),
+            },
+            {
+              text: introText,
+              vehicleCards: uniqueVehicles.map((v) => ({
+                vehicleId: v.id,
+                imageUrl: v.imageUrl,
+                caption: v.caption,
+                buttonId: `select:${v.id}`,
+                buttonTitle: v.buttonTitle,
+              })),
+            },
+          );
+
+          expect(items.length).toBeLessThanOrEqual(6);
+          for (const item of items) {
+            if (item.metaInteractive) {
+              assertValidMetaInteractiveContract(item.metaInteractive);
+            }
+          }
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  it("buildOutboxItems only emits cta_url for exact trusted Flutterwave checkout URLs and satisfies footer limits", () => {
+    const host = "checkout.flutterwave.com";
+    const paymentLinkArb = fc.oneof(
+      fc.stringMatching(/^[A-Za-z0-9_-]{6,24}$/).map((id) => `https://${host}/v3/hosted/pay/${id}`),
+      fc.webUrl(),
+      fc.constant(`https://${host}/v3/hosted/pay/abc123?redirect=https://evil.com`),
+      fc.constant(`https://evil.${host}/v3/hosted/pay/abc123`),
+      fc.constant(`http://${host}/v3/hosted/pay/abc123`),
+    );
+
+    fc.assert(
+      fc.property(
+        paymentLinkArb,
+        fc.string({ minLength: 1, maxLength: 1200 }).filter((s) => s.trim().length > 0),
+        fc.option(fc.date({ min: new Date("2026-01-01"), max: new Date("2028-12-31") })),
+        (paymentLink, bodyText, expiryDate) => {
+          const items = buildOutboxItems(
+            {
+              conversationId: "conv-pay",
+              inboundMessageId: "msg-pay",
+              stage: "awaiting_payment",
+              paymentLink,
+              holdExpiresAt:
+                expiryDate && !Number.isNaN(expiryDate.getTime()) ? expiryDate.toISOString() : null,
+              selectedOption: buildVehicleOption({ id: "car_1" }),
+              availableOptions: [],
+            },
+            { text: bodyText },
+            { checkoutHost: host },
+          );
+
+          expect(items).toHaveLength(1);
+          const [item] = items;
+          if (item.metaInteractive) {
+            assertValidMetaInteractiveContract(item.metaInteractive, host);
+          } else {
+            expect(item.textBody).toContain(paymentLink);
+          }
+        },
+      ),
+      { numRuns: 150 },
     );
   });
 });

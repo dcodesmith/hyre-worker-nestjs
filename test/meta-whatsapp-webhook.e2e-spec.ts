@@ -171,6 +171,40 @@ describe("Meta WhatsApp Webhook E2E Tests", () => {
     expect(updated.status).toBe("DELIVERED");
     expect(updated.providerStatus).toBe("delivered");
 
+    // Delivery statuses progress forward (DELIVERED -> READ) and ignore stale downgrades (READ -> SENT).
+    const readPayload = JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "waba-1",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                statuses: [
+                  { id: wamid, status: "read", timestamp: String(Math.floor(Date.now() / 1000)) },
+                  { id: wamid, status: "sent", timestamp: String(Math.floor(Date.now() / 1000)) },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const readRes = await request(app.getHttpServer())
+      .post("/api/webhook/whatsapp")
+      .set("Content-Type", "application/json")
+      .set("x-hub-signature-256", signPayload(readPayload))
+      .send(readPayload);
+    expect(readRes.status).toBe(HttpStatus.OK);
+
+    const afterRead = await databaseService.whatsAppMessage.findUniqueOrThrow({
+      where: { id: outbound.id },
+    });
+    expect(afterRead.status).toBe("READ");
+    expect(afterRead.providerStatus).toBe("read");
+
     const inboundMessages = await databaseService.whatsAppMessage.findMany({
       where: { conversationId: conversation.id, direction: "INBOUND" },
     });

@@ -85,7 +85,7 @@ function toMetaInteractivePayload(
           type: "reply",
           reply: {
             id: button.id,
-            title: truncate(button.title, META_BUTTON_TITLE_MAX_CHARS),
+            title: truncate(button.title.trim() || "Select", META_BUTTON_TITLE_MAX_CHARS),
           },
         })),
       },
@@ -134,7 +134,7 @@ function buildVehicleCardOutboxItems(
         type: "reply" as const,
         reply: {
           id: vehicle.id,
-          title: truncate(card.buttonTitle || "Select", META_BUTTON_TITLE_MAX_CHARS),
+          title: truncate(card.buttonTitle?.trim() || "Select", META_BUTTON_TITLE_MAX_CHARS),
         },
       },
       ...(singleResult
