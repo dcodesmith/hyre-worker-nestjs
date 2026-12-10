@@ -18,10 +18,10 @@ describe("BookingLegService", () => {
     service = module.get<BookingLegService>(BookingLegService);
   });
   describe("DAY bookings", () => {
-    it("should generate one leg for single-day booking", () => {
+    it("should generate one leg for single-day booking in Africa/Lagos time", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00Z"),
-        endDate: new Date("2025-03-01T23:59:59Z"),
+        startDate: new Date("2025-03-01T08:00:00Z"), // 9:00 AM WAT
+        endDate: new Date("2025-03-01T20:00:00Z"), // 9:00 PM WAT
         bookingType: "DAY",
         pickupTime: "9 AM",
       };
@@ -30,15 +30,14 @@ describe("BookingLegService", () => {
 
       expect(legs).toHaveLength(1);
       expect(legs[0].legDate.toISOString().startsWith("2025-03-01")).toBe(true);
-      expect(legs[0].legStartTime.getUTCHours()).toBe(9);
-      expect(legs[0].legStartTime.getUTCMinutes()).toBe(0);
-      expect(legs[0].legEndTime.getUTCHours()).toBe(21);
+      expect(legs[0].legStartTime.toISOString()).toBe("2025-03-01T08:00:00.000Z"); // 9:00 AM WAT
+      expect(legs[0].legEndTime.toISOString()).toBe("2025-03-01T20:00:00.000Z"); // 9:00 PM WAT
     });
 
-    it("should generate multiple legs for multi-day booking", () => {
+    it("should generate multiple legs for multi-day booking in Africa/Lagos time", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00Z"),
-        endDate: new Date("2025-03-03T23:59:59Z"),
+        startDate: new Date("2025-03-01T09:00:00Z"), // 10:00 AM WAT
+        endDate: new Date("2025-03-03T21:00:00Z"), // 10:00 PM WAT
         bookingType: "DAY",
         pickupTime: "10 AM",
       };
@@ -51,15 +50,15 @@ describe("BookingLegService", () => {
       expect(legs[2].legDate.toISOString().startsWith("2025-03-03")).toBe(true);
 
       for (const leg of legs) {
-        expect(leg.legStartTime.getUTCHours()).toBe(10);
-        expect(leg.legEndTime.getUTCHours()).toBe(22);
+        expect(leg.legStartTime.getUTCHours()).toBe(9); // 10:00 AM WAT
+        expect(leg.legEndTime.getUTCHours()).toBe(21); // 10:00 PM WAT
       }
     });
 
     it("should handle PM pickup time correctly", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00Z"),
-        endDate: new Date("2025-03-01T23:59:59Z"),
+        startDate: new Date("2025-03-01T13:00:00Z"), // 2:00 PM WAT
+        endDate: new Date("2025-03-01T22:59:59Z"), // 11:59:59 PM WAT
         bookingType: "DAY",
         pickupTime: "2 PM",
       };
@@ -67,14 +66,14 @@ describe("BookingLegService", () => {
       const legs = service.generateLegs(input);
 
       expect(legs).toHaveLength(1);
-      expect(legs[0].legStartTime.getUTCHours()).toBe(14);
-      expect(legs[0].legEndTime.getUTCHours()).toBe(2);
+      expect(legs[0].legStartTime.toISOString()).toBe("2025-03-01T13:00:00.000Z"); // 2:00 PM WAT
+      expect(legs[0].legEndTime.toISOString()).toBe("2025-03-02T01:00:00.000Z"); // 2:00 AM WAT
     });
 
     it("should handle pickup time with minutes", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00Z"),
-        endDate: new Date("2025-03-01T23:59:59Z"),
+        startDate: new Date("2025-03-01T08:30:00Z"), // 9:30 AM WAT
+        endDate: new Date("2025-03-01T20:30:00Z"), // 9:30 PM WAT
         bookingType: "DAY",
         pickupTime: "9:30 AM",
       };
@@ -82,15 +81,15 @@ describe("BookingLegService", () => {
       const legs = service.generateLegs(input);
 
       expect(legs).toHaveLength(1);
-      expect(legs[0].legStartTime.getUTCHours()).toBe(9);
-      expect(legs[0].legStartTime.getUTCMinutes()).toBe(30);
+      expect(legs[0].legStartTime.toISOString()).toBe("2025-03-01T08:30:00.000Z"); // 9:30 AM WAT
+      expect(legs[0].legEndTime.toISOString()).toBe("2025-03-01T20:30:00.000Z"); // 9:30 PM WAT
     });
 
-    it("should handle midnight end date edge case", () => {
-      // End date at exactly midnight should not add an extra day
+    it("should handle Lagos midnight end date edge case", () => {
+      // End date at exactly Lagos midnight (00:00:00.000 WAT = 23:00:00.000Z) should not add an extra day
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00.000Z"),
-        endDate: new Date("2025-03-02T00:00:00.000Z"), // Exactly midnight
+        startDate: new Date("2025-02-28T23:00:00.000Z"), // 2025-03-01 00:00 WAT
+        endDate: new Date("2025-03-01T23:00:00.000Z"), // 2025-03-02 00:00 WAT
         bookingType: "DAY",
         pickupTime: "9 AM",
       };
@@ -100,28 +99,30 @@ describe("BookingLegService", () => {
       // Should only be 1 leg (March 1st), not 2
       expect(legs).toHaveLength(1);
       expect(legs[0].legDate.toISOString().startsWith("2025-03-01")).toBe(true);
+      expect(legs[0].legStartTime.toISOString()).toBe("2025-03-01T08:00:00.000Z");
+      expect(legs[0].legEndTime.toISOString()).toBe("2025-03-01T20:00:00.000Z");
     });
   });
 
   describe("NIGHT bookings", () => {
-    it("should generate one leg for single-night booking", () => {
+    it("should generate one leg for single-night booking in Africa/Lagos time", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00Z"),
-        endDate: new Date("2025-03-02T00:00:00Z"),
+        startDate: new Date("2025-03-01T22:00:00Z"), // 11:00 PM WAT
+        endDate: new Date("2025-03-02T04:00:00Z"), // 5:00 AM WAT
         bookingType: "NIGHT",
       };
 
       const legs = service.generateLegs(input);
 
       expect(legs).toHaveLength(1);
-      expect(legs[0].legStartTime.getUTCHours()).toBe(23);
-      expect(legs[0].legEndTime.getUTCHours()).toBe(5);
+      expect(legs[0].legStartTime.toISOString()).toBe("2025-03-01T22:00:00.000Z"); // 11:00 PM WAT
+      expect(legs[0].legEndTime.toISOString()).toBe("2025-03-02T04:00:00.000Z"); // 5:00 AM WAT
     });
 
-    it("should generate multiple legs for multi-night booking", () => {
+    it("should generate multiple legs for multi-night booking in Africa/Lagos time", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00Z"),
-        endDate: new Date("2025-03-04T00:00:00Z"),
+        startDate: new Date("2025-03-01T22:00:00Z"), // 11:00 PM WAT
+        endDate: new Date("2025-03-04T04:00:00Z"), // 5:00 AM WAT
         bookingType: "NIGHT",
       };
 
@@ -130,15 +131,15 @@ describe("BookingLegService", () => {
       expect(legs).toHaveLength(3);
 
       for (const leg of legs) {
-        expect(leg.legStartTime.getUTCHours()).toBe(23);
-        expect(leg.legEndTime.getUTCHours()).toBe(5);
+        expect(leg.legStartTime.getUTCHours()).toBe(22); // 11:00 PM WAT
+        expect(leg.legEndTime.getUTCHours()).toBe(4); // 5:00 AM WAT
       }
     });
 
     it("should have leg end time on the next day", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00Z"),
-        endDate: new Date("2025-03-02T00:00:00Z"),
+        startDate: new Date("2025-03-01T22:00:00Z"),
+        endDate: new Date("2025-03-02T04:00:00Z"),
         bookingType: "NIGHT",
       };
 
@@ -164,10 +165,10 @@ describe("BookingLegService", () => {
   });
 
   describe("FULL_DAY bookings", () => {
-    it("should generate one leg for single 24-hour period", () => {
+    it("should generate one leg for single 24-hour period in Africa/Lagos time", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00Z"),
-        endDate: new Date("2025-03-02T00:00:00Z"),
+        startDate: new Date("2025-03-01T09:00:00Z"), // 10:00 AM WAT
+        endDate: new Date("2025-03-02T09:00:00Z"), // 10:00 AM WAT
         bookingType: "FULL_DAY",
         pickupTime: "10 AM",
       };
@@ -175,7 +176,8 @@ describe("BookingLegService", () => {
       const legs = service.generateLegs(input);
 
       expect(legs).toHaveLength(1);
-      expect(legs[0].legStartTime.getUTCHours()).toBe(10);
+      expect(legs[0].legStartTime.toISOString()).toBe("2025-03-01T09:00:00.000Z"); // 10:00 AM WAT
+      expect(legs[0].legEndTime.toISOString()).toBe("2025-03-02T09:00:00.000Z"); // 10:00 AM WAT
 
       const durationMs = legs[0].legEndTime.getTime() - legs[0].legStartTime.getTime();
       const durationHours = durationMs / (1000 * 60 * 60);
@@ -184,7 +186,7 @@ describe("BookingLegService", () => {
 
     it("should generate multiple legs for multi-day booking", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00Z"),
+        startDate: new Date("2025-03-01T09:00:00Z"),
         endDate: new Date("2025-03-03T12:00:00Z"),
         bookingType: "FULL_DAY",
         pickupTime: "10 AM",
@@ -192,8 +194,6 @@ describe("BookingLegService", () => {
 
       const legs = service.generateLegs(input);
 
-      // ceil((50 - 10) / 24) = ceil(40/24) = ceil(1.67) = 2, but we need to account for
-      // the actual calculation which is based on total time from pickup
       expect(legs.length).toBeGreaterThanOrEqual(2);
 
       // All legs should be exactly 24 hours
@@ -206,8 +206,8 @@ describe("BookingLegService", () => {
 
     it("should chain legs consecutively (each starts when previous ends)", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00Z"),
-        endDate: new Date("2025-03-04T00:00:00Z"),
+        startDate: new Date("2025-03-01T07:00:00Z"),
+        endDate: new Date("2025-03-04T07:00:00Z"),
         bookingType: "FULL_DAY",
         pickupTime: "8 AM",
       };
@@ -223,15 +223,15 @@ describe("BookingLegService", () => {
 
     it("should handle PM pickup times", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00Z"),
-        endDate: new Date("2025-03-02T20:00:00Z"),
+        startDate: new Date("2025-03-01T17:00:00Z"), // 6:00 PM WAT
+        endDate: new Date("2025-03-02T17:00:00Z"), // 6:00 PM WAT
         bookingType: "FULL_DAY",
         pickupTime: "6 PM",
       };
 
       const legs = service.generateLegs(input);
 
-      expect(legs[0].legStartTime.getUTCHours()).toBe(18); // 6 PM
+      expect(legs[0].legStartTime.toISOString()).toBe("2025-03-01T17:00:00.000Z"); // 6:00 PM WAT
     });
   });
 
@@ -366,10 +366,10 @@ describe("BookingLegService", () => {
   });
 
   describe("getEffectiveEndDate (midnight edge case)", () => {
-    it("should subtract 1ms from exact midnight", () => {
+    it("should subtract 1ms from exact Lagos midnight", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00.000Z"),
-        endDate: new Date("2025-03-03T00:00:00.000Z"), // Exactly midnight
+        startDate: new Date("2025-02-28T23:00:00.000Z"), // 2025-03-01 00:00 WAT
+        endDate: new Date("2025-03-02T23:00:00.000Z"), // 2025-03-03 00:00 WAT (exact Lagos midnight)
         bookingType: "DAY",
         pickupTime: "9 AM",
       };
@@ -382,7 +382,7 @@ describe("BookingLegService", () => {
 
     it("should not modify non-midnight end dates", () => {
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00.000Z"),
+        startDate: new Date("2025-03-01T08:00:00.000Z"),
         endDate: new Date("2025-03-03T12:00:00.000Z"), // Not midnight
         bookingType: "DAY",
         pickupTime: "9 AM",
@@ -394,12 +394,12 @@ describe("BookingLegService", () => {
       expect(legs).toHaveLength(3);
     });
 
-    it("should not crash when startDate equals endDate at midnight (defensive)", () => {
+    it("should not crash when startDate equals endDate at Lagos midnight (defensive)", () => {
       // This edge case is now blocked by DTO validation (endDate > startDate),
       // but the service handles it defensively to avoid RangeError from eachDayOfInterval
       const input: LegGenerationInput = {
-        startDate: new Date("2025-03-01T00:00:00.000Z"),
-        endDate: new Date("2025-03-01T00:00:00.000Z"), // Same as startDate, both midnight
+        startDate: new Date("2025-02-28T23:00:00.000Z"), // 2025-03-01 00:00 WAT
+        endDate: new Date("2025-02-28T23:00:00.000Z"), // Same as startDate, both Lagos midnight
         bookingType: "DAY",
         pickupTime: "9 AM",
       };

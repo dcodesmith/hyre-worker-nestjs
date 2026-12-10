@@ -1,6 +1,8 @@
 import { UTCDate } from "@date-fns/utc";
 import { Injectable } from "@nestjs/common";
-import { addDays, addHours, setHours, setMinutes, setSeconds } from "date-fns";
+import { addDays, addHours } from "date-fns";
+import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
+import { TIMEZONE } from "../../config/constants";
 import {
   AIRPORT_PICKUP_BUFFER_MINUTES,
   AIRPORT_PICKUP_DRIVE_TIME_MULTIPLIER,
@@ -11,6 +13,18 @@ import {
 } from "./booking.const";
 import { calculateFullDayLegCount, calculateNightLegCount, getDayLegDates } from "./booking.helper";
 import { GeneratedLeg, LegGenerationInput } from "./booking.interface";
+
+function zonedDateTime(dateKey: string, hours: number, minutes = 0): Date {
+  const hh = String(hours).padStart(2, "0");
+  const mm = String(minutes).padStart(2, "0");
+  return fromZonedTime(`${dateKey}T${hh}:${mm}:00`, TIMEZONE);
+}
+
+function addCalendarDays(dateKey: string, days: number): string {
+  return addDays(new UTCDate(`${dateKey}T00:00:00.000Z`), days)
+    .toISOString()
+    .slice(0, 10);
+}
 
 /**
  * Service for generating booking legs for different booking types.
@@ -69,7 +83,8 @@ export class BookingLegService {
     const days = getDayLegDates(startDate, endDate);
 
     return days.map((day) => {
-      const legStartTime = setSeconds(setMinutes(setHours(day, hours), minutes), 0);
+      const dateKey = day.toISOString().slice(0, 10);
+      const legStartTime = zonedDateTime(dateKey, hours, minutes);
       const legEndTime = addHours(legStartTime, DAY_BOOKING_DURATION_HOURS);
 
       return {
@@ -98,22 +113,18 @@ export class BookingLegService {
 
     const legs: GeneratedLeg[] = [];
     const numberOfNights = calculateNightLegCount(startDate, endDate);
-
-    // Convert to UTCDate for timezone-safe operations
-    const utcStart = new UTCDate(startDate);
+    const startDateKey = formatInTimeZone(startDate, TIMEZONE, "yyyy-MM-dd");
 
     for (let i = 0; i < numberOfNights; i++) {
-      const nightDate = addDays(utcStart, i);
+      const nightDateKey = addCalendarDays(startDateKey, i);
+      const nextDateKey = addCalendarDays(startDateKey, i + 1);
 
-      // Leg starts at 11 PM on the night date (UTC)
-      const legStartTime = setSeconds(setMinutes(setHours(nightDate, NIGHT_START_HOUR), 0), 0);
-
-      // Leg ends at 5 AM the next day (UTC)
-      const nextDay = addDays(nightDate, 1);
-      const legEndTime = setSeconds(setMinutes(setHours(nextDay, NIGHT_END_HOUR), 0), 0);
+      // Leg starts at 11 PM Lagos time on the night date and ends at 5 AM Lagos time the next day
+      const legStartTime = zonedDateTime(nightDateKey, NIGHT_START_HOUR);
+      const legEndTime = zonedDateTime(nextDateKey, NIGHT_END_HOUR);
 
       legs.push({
-        legDate: nightDate,
+        legDate: new Date(`${nightDateKey}T00:00:00.000Z`),
         legStartTime,
         legEndTime,
       });
@@ -139,12 +150,10 @@ export class BookingLegService {
     const { startDate, endDate, pickupTime } = input;
 
     const { hours, minutes } = this.parsePickupTime(pickupTime);
+    const startDateKey = formatInTimeZone(startDate, TIMEZONE, "yyyy-MM-dd");
 
-    // Convert to UTCDate for timezone-safe operations
-    const utcStart = new UTCDate(startDate);
-
-    // Calculate base start time on the start date (UTC)
-    const baseStartTime = setSeconds(setMinutes(setHours(utcStart, hours), minutes), 0);
+    // Calculate base start time on the start date in Africa/Lagos
+    const baseStartTime = zonedDateTime(startDateKey, hours, minutes);
 
     // Calculate total hours and number of legs
     const numberOfLegs = calculateFullDayLegCount(startDate, endDate, baseStartTime);
@@ -156,7 +165,7 @@ export class BookingLegService {
       const legEndTime = addHours(legStartTime, FULL_DAY_DURATION_HOURS);
 
       legs.push({
-        legDate: legStartTime, // Use the actual start time as the leg date
+        legDate: new Date(`${addCalendarDays(startDateKey, i)}T00:00:00.000Z`),
         legStartTime,
         legEndTime,
       });

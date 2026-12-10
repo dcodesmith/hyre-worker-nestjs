@@ -26,9 +26,9 @@ describe("calculateLegCount", () => {
         expected: 2,
       },
       {
-        name: "midnight UTC endDate boundary",
+        name: "midnight Africa/Lagos endDate boundary",
         startDate: "2026-03-01T08:00:00.000Z",
-        endDate: "2026-03-03T00:00:00.000Z",
+        endDate: "2026-03-02T23:00:00.000Z",
         expected: 2,
       },
       {
@@ -40,7 +40,7 @@ describe("calculateLegCount", () => {
       {
         name: "adjusted endDate before startDate",
         startDate: "2026-03-01T08:00:00.000Z",
-        endDate: "2026-03-01T00:00:00.000Z",
+        endDate: "2026-02-28T23:00:00.000Z",
         expected: 1,
       },
     ])("returns $expected leg(s) for $name", ({ startDate, endDate, expected }) => {
