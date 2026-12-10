@@ -17,6 +17,8 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
   > Pickup: {{5}}
   > Drop-off: {{6}}
   > Total paid: {{7}}
+  >
+  > Thank you for choosing Tripdly.
 
 ## 2. `booking_status_update`
 - **Recipient:** Customer or Chauffeur *(Chauffeur receives `N/A` for `{{9}}`)*
@@ -29,6 +31,8 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
   > Pickup: {{7}}
   > Drop-off: {{8}}
   > Amount: {{9}}
+  >
+  > Open the Tripdly app or website for full booking details.
 
 ## 3. `client_booking_leg_start_reminder`
 - **Recipient:** Customer (1 hour before trip leg starts)
@@ -40,6 +44,8 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
   > Pickup: {{5}}
   > Drop-off: {{6}}
   > Chauffeur: {{7}}
+  >
+  > Safe travels with Tripdly.
 
 ## 4. `chauffeur_booking_leg_start_reminder`
 - **Recipient:** Chauffeur (1 hour before trip leg starts)
@@ -51,6 +57,8 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
   > Pickup: {{5}}
   > Drop-off: {{6}}
   > Passenger: {{7}}
+  >
+  > Please arrive ahead of pickup time — Tripdly.
 
 ## 5. `client_booking_leg_end_reminder`
 - **Recipient:** Customer (1 hour before trip leg ends)
@@ -76,6 +84,8 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
   > Pickup: {{5}}
   > Drop-off: {{6}}
   > Passenger: {{7}}
+  >
+  > Please confirm trip completion in Tripdly when finished.
 
 ## 7. `booking_cancellation_client`
 - **Recipient:** Customer
@@ -88,6 +98,8 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
   > End: {{6}}
   > Pickup: {{7}}
   > Drop-off: {{8}}
+  >
+  > Contact support@tripdly.com if you need assistance.
 
 ## 8. `booking_cancellation_fleet_owner`
 - **Recipient:** Fleet Owner
@@ -102,6 +114,8 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
   > Pickup: {{7}}
   > Drop-off: {{8}}
   > Booking amount: {{9}}
+  >
+  > Open your Tripdly dashboard for details.
 
 ## 9. `fleet_owner_booking_notification`
 - **Recipient:** Fleet Owner
@@ -116,6 +130,8 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
   > Drop-off: {{7}}
   > Total: {{8}}
   > Booking ID: {{9}}
+  >
+  > Open your Tripdly dashboard to manage this booking.
 
 ## 10. `booking_extension_confirmation`
 - **Recipient:** Customer
@@ -133,6 +149,8 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
   > Expected arrival: {{6}}
   > Pickup window: {{7}}
   > Arrival: {{8}}
+  >
+  > Check the Tripdly app for the latest trip updates.
 
 ## 12. `payout_succeeded`
 - **Recipient:** Fleet Owner

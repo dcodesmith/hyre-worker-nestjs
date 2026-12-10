@@ -850,3 +850,50 @@ describe("envSchema APP_REVIEW_EMAIL and APP_REVIEW_OTP", () => {
     expect(result.success).toBe(false);
   });
 });
+
+describe("envSchema Meta WhatsApp settings", () => {
+  it("defaults omitted or blank WHATSAPP_BOOKING_AGENT_ENABLED to false", () => {
+    expect(
+      envSchema.parse({
+        ...productionEnv,
+        OPERATIONS_EMAIL: "ops@example.com",
+      }).WHATSAPP_BOOKING_AGENT_ENABLED,
+    ).toBe(false);
+
+    expect(
+      envSchema.parse({
+        ...productionEnv,
+        OPERATIONS_EMAIL: "ops@example.com",
+        WHATSAPP_BOOKING_AGENT_ENABLED: "",
+      }).WHATSAPP_BOOKING_AGENT_ENABLED,
+    ).toBe(false);
+
+    expect(
+      envSchema.parse({
+        ...productionEnv,
+        OPERATIONS_EMAIL: "ops@example.com",
+        WHATSAPP_BOOKING_AGENT_ENABLED: "true",
+      }).WHATSAPP_BOOKING_AGENT_ENABLED,
+    ).toBe(true);
+  });
+
+  it("rejects whitespace-only META_WHATSAPP_ACCESS_TOKEN when phone number ID is set", () => {
+    const result = envSchema.safeParse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      META_WHATSAPP_ACCESS_TOKEN: "   ",
+      META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
+    });
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ["META_WHATSAPP_ACCESS_TOKEN"],
+          }),
+        ]),
+      );
+    }
+  });
+});

@@ -10,21 +10,20 @@ const optionalTwilioContentSidSchema = z.preprocess(
   twilioContentSidSchema.optional(),
 );
 const optionalNonEmptyString = z.preprocess(
-  (value) => (value === "" ? undefined : value),
+  (value) => (typeof value === "string" ? value.trim() || undefined : value),
   z.string().min(1).optional(),
 );
 const optionalBooleanFlag = (errorMessage: string) =>
-  z
-    .preprocess((val) => {
-      if (val === "") return undefined;
-      if (typeof val === "string") {
-        const normalized = val.toLowerCase();
-        if (normalized === "true") return true;
-        if (normalized === "false") return false;
-      }
-      return val;
-    }, z.boolean(errorMessage))
-    .default(false);
+  z.preprocess((val) => {
+    if (val === "") return undefined;
+    if (typeof val === "string") {
+      const normalized = val.trim().toLowerCase();
+      if (normalized === "") return undefined;
+      if (normalized === "true") return true;
+      if (normalized === "false") return false;
+    }
+    return val;
+  }, z.boolean(errorMessage).default(false));
 const optionalMetaPhoneNumberId = z.preprocess(
   (value) => (value === "" ? undefined : value),
   z
