@@ -12,13 +12,15 @@ import type { BookingAgentState } from "../src/modules/booking-agent/conversatio
 import { DatabaseService } from "../src/modules/database/database.service";
 import { GooglePlacesService } from "../src/modules/maps/google-places.service";
 import { OPENAI_SDK_CLIENT } from "../src/modules/openai-sdk/openai-sdk.tokens";
+import { StorageService } from "../src/modules/storage/storage.service";
 import { TestDataFactory, uniqueEmail } from "./helpers";
 
 describe("Booking Agent", () => {
   let app: INestApplication;
   let databaseService: DatabaseService;
   let orchestratorService: BookingAgentOrchestratorService;
-  let extractorService: { extract: ReturnType<typeof vi.fn> };
+  let realExtractorService: BookingAgentExtractorService;
+  let extractorService: { extract: ReturnType<typeof vi.spyOn> };
   let openaiService: {
     chat: { completions: { create: ReturnType<typeof vi.fn> } };
     withOptions: ReturnType<typeof vi.fn>;
@@ -42,6 +44,7 @@ describe("Booking Agent", () => {
 
   const seedCar = async (
     overrides?: Parameters<TestDataFactory["createCar"]>[1],
+    imageUrls?: string[],
   ): Promise<{ id: string }> => {
     const car = await factory.createCar(ownerId, overrides);
     if (overrides?.vehicleType || overrides?.serviceTier) {
@@ -53,11 +56,12 @@ describe("Booking Agent", () => {
         },
       });
     }
-    await databaseService.vehicleImage.create({
-      data: {
+    const urls = imageUrls?.length ? imageUrls : [`https://cdn.tripdly.test/${car.id}.jpg`];
+    await databaseService.vehicleImage.createMany({
+      data: urls.map((url) => ({
         carId: car.id,
-        url: `https://cdn.tripdly.test/${car.id}.jpg`,
-      },
+        url,
+      })),
     });
     return car;
   };
@@ -70,10 +74,6 @@ describe("Booking Agent", () => {
   };
 
   beforeAll(async () => {
-    extractorService = {
-      extract: vi.fn(),
-    };
-
     openaiService = {
       chat: {
         completions: {
@@ -95,12 +95,12 @@ describe("Booking Agent", () => {
     })
       .overrideProvider(AuthEmailService)
       .useValue({ sendOTPEmail: vi.fn().mockResolvedValue(undefined) })
-      .overrideProvider(BookingAgentExtractorService)
-      .useValue(extractorService)
       .overrideProvider(OPENAI_SDK_CLIENT)
       .useValue(openaiService)
       .overrideProvider(GooglePlacesService)
       .useValue(googlePlacesService)
+      .overrideProvider(StorageService)
+      .useValue({ ensurePublicJpeg: vi.fn(async (url: string) => url) })
       .compile();
 
     app = moduleFixture.createNestApplication({ logger: false });
@@ -108,6 +108,10 @@ describe("Booking Agent", () => {
 
     databaseService = app.get(DatabaseService);
     orchestratorService = app.get(BookingAgentOrchestratorService);
+    realExtractorService = app.get(BookingAgentExtractorService);
+    extractorService = {
+      extract: vi.spyOn(realExtractorService, "extract"),
+    };
     factory = new TestDataFactory(databaseService);
 
     const owner = await factory.createFleetOwner({ email: uniqueEmail("wa-agent-owner") });
@@ -129,7 +133,8 @@ describe("Booking Agent", () => {
 
   beforeEach(async () => {
     await databaseService.car.deleteMany({ where: { ownerId } });
-    extractorService.extract.mockReset();
+    extractorService.extract.mockRestore();
+    extractorService.extract = vi.spyOn(realExtractorService, "extract");
     openaiService.chat.completions.create.mockReset();
     openaiService.chat.completions.create.mockResolvedValue({
       choices: [{ message: { content: "Please share the missing booking details." } }],
@@ -191,14 +196,18 @@ describe("Booking Agent", () => {
       windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
     });
 
-    expect(result.enqueueOutbox[0]?.dedupeKey).toBe("booking-agent:msg_s1:intro");
+    expect(result.enqueueOutbox).toHaveLength(1);
+    expect(result.enqueueOutbox[0]?.dedupeKey).toBe("booking-agent:msg_s1:carousel");
     const text = result.enqueueOutbox[0]?.textBody ?? "";
     expect(text).toContain("Here are your options");
-    expect(
-      result.enqueueOutbox.some((item) =>
-        item.dedupeKey.startsWith("booking-agent:msg_s1:vehicle:"),
-      ),
-    ).toBe(true);
+    const outbox0 = result.enqueueOutbox[0];
+    expect(outbox0?.mode).toBe("FREE_FORM");
+    if (outbox0?.mode === "FREE_FORM") {
+      expect(outbox0.metaInteractive?.type).toBe("carousel");
+      if (outbox0.metaInteractive?.type === "carousel") {
+        expect(outbox0.metaInteractive.action.cards).toHaveLength(3);
+      }
+    }
   });
 
   it("returns fallback unavailable message when extractor service is down", async () => {
@@ -254,7 +263,18 @@ describe("Booking Agent", () => {
 
     const text = result.enqueueOutbox[0]?.textBody ?? "";
     expect(result.enqueueOutbox[0]?.dedupeKey).toBe("booking-agent:msg_s2");
-    expect(text).toContain("booking type");
+    expect(text).toContain("booking type (Day or Full Day)");
+    expect(text).not.toContain("Airport Pickup");
+    const outbox0 = result.enqueueOutbox[0];
+    if (outbox0?.mode === "FREE_FORM") {
+      expect(outbox0.metaInteractive?.type).toBe("button");
+      if (outbox0.metaInteractive?.type === "button") {
+        expect(outbox0.metaInteractive.action.buttons.map((b) => b.reply.id)).toEqual([
+          "day",
+          "fullday",
+        ]);
+      }
+    }
   });
 
   it("Scenario 3: carries slot context across turns when follow-up provides only dates", async () => {
@@ -737,5 +757,353 @@ describe("Booking Agent", () => {
     const persisted = await stateService.loadState(conversationId);
     expect(persisted?.paymentLink).toBe(paymentLink);
     expect(persisted?.bookingId).toBe("booking_phase1");
+  });
+
+  it("Scenario 9: runs full interactive tap flow (Service list -> Vehicle list -> Carousel -> More Photos gallery -> Select) with real extractor and zero LLM calls on taps", async () => {
+    const prado = await seedCar(
+      {
+        make: "Toyota",
+        model: "Prado",
+        year: 2024,
+        color: "Black",
+        vehicleType: "SUV",
+        dayRate: 150000,
+        registrationNumber: "WA-S9-001",
+      },
+      [
+        "https://cdn.tripdly.test/prado-exterior.jpg",
+        "https://cdn.tripdly.test/prado-interior.jpg",
+        "https://cdn.tripdly.test/prado-rear.jpg",
+      ],
+    );
+    const lexus = await seedCar(
+      {
+        make: "Lexus",
+        model: "LX 570",
+        year: 2024,
+        color: "White",
+        vehicleType: "SUV",
+        dayRate: 220000,
+        registrationNumber: "WA-S9-002",
+      },
+      ["https://cdn.tripdly.test/lx570-exterior.jpg"],
+    );
+
+    const conversationId = "conv_s9_interactive_e2e";
+
+    // Turn 1: customer types partial trip info (missing bookingType & vehicleType).
+    extractorService.extract.mockResolvedValueOnce({
+      intent: "provide_info",
+      draftPatch: {
+        pickupDate: FUTURE_PICKUP_DATE,
+        dropoffDate: FUTURE_PICKUP_DATE,
+        pickupTime: "09:00",
+        pickupLocation: "Eko Hotel, Victoria Island",
+        dropoffLocation: "Lekki Phase 1",
+      },
+      confidence: 0.95,
+    });
+
+    const turn1 = await orchestratorService.decide({
+      messageId: "msg_s9_1",
+      conversationId,
+      body: "I need a car tomorrow at 9am from Eko Hotel VI to Lekki Phase 1",
+      kind: WhatsAppMessageKind.TEXT,
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    expect(turn1.enqueueOutbox).toHaveLength(1);
+    const outbox1 = turn1.enqueueOutbox[0];
+    expect(outbox1?.mode).toBe("FREE_FORM");
+    if (outbox1?.mode === "FREE_FORM") {
+      expect(outbox1.metaInteractive?.type).toBe("button");
+      if (outbox1.metaInteractive?.type === "button") {
+        expect(outbox1.metaInteractive.action.buttons.map((b) => b.reply.id)).toEqual([
+          "day",
+          "fullday",
+        ]);
+      }
+    }
+
+    // All remaining turns use the REAL BookingAgentExtractorService with ZERO LLM calls.
+    openaiService.chat.completions.create.mockClear();
+
+    // Turn 2: tap "Day (12hrs)" button -> receives "Choose Vehicle" list.
+    const turn2 = await orchestratorService.decide({
+      messageId: "msg_s9_2",
+      conversationId,
+      body: "Day (12hrs)",
+      kind: WhatsAppMessageKind.TEXT,
+      interactive: { type: "button", buttonId: "day", title: "Day (12hrs)" },
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    const outbox2 = turn2.enqueueOutbox[0];
+    expect(outbox2?.mode).toBe("FREE_FORM");
+    if (outbox2?.mode === "FREE_FORM") {
+      expect(outbox2.metaInteractive?.type).toBe("list");
+      if (outbox2.metaInteractive?.type === "list") {
+        expect(outbox2.metaInteractive.action.button).toBe("Choose Vehicle");
+        expect(outbox2.metaInteractive.action.sections[0]?.rows.map((r) => r.id)).toEqual([
+          "vehicle_suv",
+          "vehicle_sedan",
+          "vehicle_crossover",
+          "vehicle_van",
+          "vehicle_any",
+        ]);
+      }
+    }
+
+    // Turn 3: tap "SUV" from Vehicle list -> real Postgres search -> 1 swipeable 2-card carousel.
+    const turn3 = await orchestratorService.decide({
+      messageId: "msg_s9_3",
+      conversationId,
+      body: "SUV",
+      kind: WhatsAppMessageKind.TEXT,
+      interactive: { type: "list_reply", listRowId: "vehicle_suv", title: "SUV" },
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    expect(turn3.enqueueOutbox).toHaveLength(1);
+    const outbox3 = turn3.enqueueOutbox[0];
+    expect(outbox3?.dedupeKey).toBe("booking-agent:msg_s9_3:carousel");
+    if (outbox3?.mode === "FREE_FORM" && outbox3.metaInteractive?.type === "carousel") {
+      const cards = outbox3.metaInteractive.action.cards;
+      expect(cards).toHaveLength(2);
+      const bodies = cards.map((c) => c.body.text);
+      expect(bodies.some((b) => b.includes("*Toyota Prado 2024*"))).toBe(true);
+      expect(bodies.some((b) => b.includes("*Lexus LX 570 2024*"))).toBe(true);
+      expect(bodies.every((b) => !b.includes("Option "))).toBe(true);
+      expect(cards.every((c) => c.action.buttons.length === 2)).toBe(true);
+    } else {
+      throw new Error("Expected carousel payload on turn 3");
+    }
+
+    // Turn 4: tap "More Photos" on the 3-photo Prado -> 3-card swipeable gallery carousel.
+    const turn4 = await orchestratorService.decide({
+      messageId: "msg_s9_4",
+      conversationId,
+      body: "More Photos",
+      kind: WhatsAppMessageKind.TEXT,
+      interactive: { type: "button", buttonId: `photos:${prado.id}`, title: "More Photos" },
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    expect(turn4.resultingStage).toBe("presenting_options");
+    expect(turn4.enqueueOutbox).toHaveLength(1);
+    const outbox4 = turn4.enqueueOutbox[0];
+    expect(outbox4?.dedupeKey).toBe("booking-agent:msg_s9_4:gallery");
+    if (outbox4?.mode === "FREE_FORM" && outbox4.metaInteractive?.type === "carousel") {
+      expect(outbox4.metaInteractive.action.cards).toHaveLength(3);
+      expect(
+        outbox4.metaInteractive.action.cards.map((c) => c.action.buttons[0]?.quick_reply.id),
+      ).toEqual([
+        `select_vehicle:${prado.id}#0`,
+        `select_vehicle:${prado.id}#1`,
+        `select_vehicle:${prado.id}#2`,
+      ]);
+    } else {
+      throw new Error("Expected 3-photo gallery carousel on turn 4");
+    }
+
+    // Turn 5: tap "More Photos" on the 1-photo Lexus -> graceful single-photo fallback buttons.
+    const turn5 = await orchestratorService.decide({
+      messageId: "msg_s9_5",
+      conversationId,
+      body: "More Photos",
+      kind: WhatsAppMessageKind.TEXT,
+      interactive: { type: "button", buttonId: `photos:${lexus.id}`, title: "More Photos" },
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    expect(turn5.resultingStage).toBe("presenting_options");
+    const outbox5 = turn5.enqueueOutbox[0];
+    expect(outbox5?.textBody).toContain("only photo currently available");
+    if (outbox5?.mode === "FREE_FORM" && outbox5.metaInteractive?.type === "button") {
+      expect(outbox5.metaInteractive.action.buttons.map((b) => b.reply.id)).toEqual([
+        `select_vehicle:${lexus.id}`,
+        "show_others",
+      ]);
+    } else {
+      throw new Error("Expected fallback button payload for single-photo car");
+    }
+
+    // Turn 6: tap "✓ Select" from Prado photo #2 (#1) -> selects Prado and prepares quote.
+    const turn6 = await orchestratorService.decide({
+      messageId: "msg_s9_6",
+      conversationId,
+      body: "✓ Select",
+      kind: WhatsAppMessageKind.TEXT,
+      interactive: { type: "button", buttonId: `select_vehicle:${prado.id}#1`, title: "✓ Select" },
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    expect(turn6.resultingStage).not.toBe("presenting_options");
+    const persisted = await app.get(BookingAgentStateService).loadState(conversationId);
+    expect(persisted?.selectedOption?.id).toBe(prado.id);
+    expect(openaiService.chat.completions.create).not.toHaveBeenCalled();
+  });
+
+  it("Scenario 10: strict filter shows Show Alternatives / Change Search buttons and tapping Show Alternatives returns carousel", async () => {
+    await seedCar({
+      make: "Toyota",
+      model: "Prado",
+      year: 2024,
+      color: "White",
+      vehicleType: "SUV",
+      dayRate: 150000,
+      registrationNumber: "WA-S10-001",
+    });
+    await seedCar({
+      make: "Lexus",
+      model: "LX 570",
+      year: 2024,
+      color: "Black",
+      vehicleType: "SUV",
+      dayRate: 220000,
+      registrationNumber: "WA-S10-002",
+    });
+
+    const conversationId = "conv_s10_strict_alternatives";
+    extractorService.extract.mockResolvedValueOnce({
+      intent: "provide_info",
+      draftPatch: {
+        bookingType: "DAY",
+        vehicleType: "SUV",
+        color: "Pink",
+        pickupDate: FUTURE_PICKUP_DATE,
+        dropoffDate: FUTURE_PICKUP_DATE,
+        pickupTime: "09:00",
+        pickupLocation: "Eko Hotel, Victoria Island",
+        dropoffLocation: "Lekki Phase 1",
+      },
+      confidence: 0.95,
+    });
+
+    const strictTurn = await orchestratorService.decide({
+      messageId: "msg_s10_1",
+      conversationId,
+      body: "I need a pink SUV day booking tomorrow 9am from Eko Hotel VI to Lekki",
+      kind: WhatsAppMessageKind.TEXT,
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    const strictOutbox = strictTurn.enqueueOutbox[0];
+    expect(strictOutbox?.mode).toBe("FREE_FORM");
+    if (strictOutbox?.mode === "FREE_FORM" && strictOutbox.metaInteractive?.type === "button") {
+      expect(strictOutbox.metaInteractive.action.buttons.map((b) => b.reply.id)).toEqual([
+        "show_alternatives",
+        "change_search",
+      ]);
+    } else {
+      throw new Error("Expected Show Alternatives / Change Search buttons");
+    }
+
+    openaiService.chat.completions.create.mockClear();
+
+    const altTurn = await orchestratorService.decide({
+      messageId: "msg_s10_2",
+      conversationId,
+      body: "Show Alternatives",
+      kind: WhatsAppMessageKind.TEXT,
+      interactive: {
+        type: "button",
+        buttonId: "show_alternatives",
+        title: "Show Alternatives",
+      },
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    expect(altTurn.resultingStage).toBe("presenting_options");
+    expect(altTurn.enqueueOutbox).toHaveLength(1);
+    const altOutbox = altTurn.enqueueOutbox[0];
+    if (altOutbox?.mode === "FREE_FORM" && altOutbox.metaInteractive?.type === "carousel") {
+      expect(altOutbox.metaInteractive.action.cards).toHaveLength(2);
+    } else {
+      throw new Error("Expected alternatives carousel after tapping Show Alternatives");
+    }
+    const persisted = await app.get(BookingAgentStateService).loadState(conversationId);
+    expect(persisted?.awaitingAlternativesConfirmation).toBe(false);
+    expect(openaiService.chat.completions.create).not.toHaveBeenCalled();
+  });
+
+  it("Scenario 11: one-shot 2-day 9am street SUV request offers only Day/Full Day buttons and searches immediately on tap", async () => {
+    await seedCar(
+      {
+        make: "Toyota",
+        model: "Prado",
+        year: 2024,
+        color: "Black",
+        vehicleType: "SUV",
+        dayRate: 150000,
+        registrationNumber: "WA-S11-001",
+      },
+      ["https://cdn.tripdly.test/s11-prado.jpg"],
+    );
+    await seedCar(
+      {
+        make: "Lexus",
+        model: "LX 570",
+        year: 2024,
+        color: "White",
+        vehicleType: "SUV",
+        dayRate: 220000,
+        registrationNumber: "WA-S11-002",
+      },
+      ["https://cdn.tripdly.test/s11-lx570.jpg"],
+    );
+
+    const conversationId = "conv_s11_oneshot_suv_service_filter";
+    extractorService.extract.mockResolvedValueOnce({
+      intent: "new_booking",
+      draftPatch: {
+        vehicleType: "SUV",
+        pickupDate: FUTURE_PICKUP_DATE,
+        pickupTime: "09:00",
+        durationDays: 2,
+        pickupLocation: "6 Gerrard Road, Ikoyi",
+      },
+      confidence: 0.95,
+    });
+
+    // Turn 1: one-shot message with street pickup, 9am, 2 days, "same place" drop-off, no bookingType.
+    const turn1 = await orchestratorService.decide({
+      messageId: "msg_s11_1",
+      conversationId,
+      body: "I'd like to book an SUV for tomorrow from 9am for 2 days. Pick me up at 6 Gerrard Road, Ikoyi, and drop me off at the same place",
+      kind: WhatsAppMessageKind.TEXT,
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    expect(turn1.resultingStage).toBe("collecting");
+    const outbox1 = turn1.enqueueOutbox[0];
+    expect(outbox1?.textBody).toContain("Day or Full Day");
+    expect(outbox1?.textBody).not.toContain("Airport Pickup");
+    expect(outbox1?.textBody).not.toContain("Night");
+    if (outbox1?.mode === "FREE_FORM" && outbox1.metaInteractive?.type === "button") {
+      expect(outbox1.metaInteractive.action.buttons.map((b) => b.reply.id)).toEqual([
+        "day",
+        "fullday",
+      ]);
+    } else {
+      throw new Error("Expected Day / Full Day quick-reply buttons on turn 1");
+    }
+
+    openaiService.chat.completions.create.mockClear();
+
+    // Turn 2: tap "Day (12hrs)" -> zero LLM calls -> derives 2-day DAY dropoffDate + same-place dropoff -> SUV carousel.
+    const turn2 = await orchestratorService.decide({
+      messageId: "msg_s11_2",
+      conversationId,
+      body: "Day (12hrs)",
+      kind: WhatsAppMessageKind.TEXT,
+      interactive: { type: "button", buttonId: "day", title: "Day (12hrs)" },
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    expect(turn2.resultingStage).toBe("presenting_options");
+    const outbox2 = turn2.enqueueOutbox[0];
+    expect(outbox2?.dedupeKey).toBe("booking-agent:msg_s11_2:carousel");
+    if (outbox2?.mode === "FREE_FORM" && outbox2.metaInteractive?.type === "carousel") {
+      expect(outbox2.metaInteractive.action.cards).toHaveLength(2);
+    } else {
+      throw new Error("Expected SUV carousel immediately after tapping Day (12hrs)");
+    }
+
+    const persisted = await app.get(BookingAgentStateService).loadState(conversationId);
+    expect(persisted?.draft.bookingType).toBe("DAY");
+    expect(persisted?.draft.dropoffDate).toBe(FUTURE_NEXT_DAY_DROPOFF_DATE);
+    expect(persisted?.draft.dropoffLocation).toBe(persisted?.draft.pickupLocation);
+    expect(openaiService.chat.completions.create).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,7 @@
 import { formatInTimeZone } from "date-fns-tz";
 import { getMissingRequiredFields } from "../../booking-agent.helper";
+import { getEligibleBookingTypes } from "../booking-rules";
+import { BOOKING_SERVICE_OPTIONS } from "../conversation.const";
 import type {
   BookingAgentState,
   BookingStage,
@@ -128,6 +130,15 @@ export function buildResponderUserContext(
 
   if (missingFields.length > 0) {
     context += `MISSING REQUIRED FIELDS: ${missingFields.join(", ")}\n`;
+    if (missingFields.includes("bookingType")) {
+      const eligibleTypes = new Set(getEligibleBookingTypes(draft));
+      const eligibleLabels = BOOKING_SERVICE_OPTIONS.filter((opt) =>
+        eligibleTypes.has(opt.bookingType),
+      ).map((opt) => opt.title);
+      context += `ELIGIBLE BOOKING TYPES: ${eligibleLabels.join(", ")}\n`;
+      context +=
+        "INSTRUCTION: Only offer the eligible booking types listed above — do NOT mention excluded types.\n";
+    }
     context += "INSTRUCTION: Ask for ALL missing fields in one message. Be concise.\n";
   }
 

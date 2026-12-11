@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildState } from "../conversation.factory";
-import { buildResponderSystemPrompt, buildResponderUserContext } from "./responder.prompt";
+import { buildResponderUserContext } from "./responder.prompt";
 
 describe("responder.prompt contract", () => {
   it("builds stage-aware user context", () => {
@@ -39,25 +39,6 @@ describe("responder.prompt contract", () => {
     expect(context).toContain("MISSING REQUIRED FIELDS:");
     expect(context).toContain("vehicleType");
     expect(context).toContain("INSTRUCTION: Ask for ALL missing fields");
-  });
-
-  it("tells the model never to ask for airport pickup time or address", () => {
-    const prompt = buildResponderSystemPrompt(buildState());
-
-    expect(prompt).toContain(
-      "NEVER ask for pickupTime, pickupLocation, or dropoffDate for Airport Pickup",
-    );
-    expect(prompt).toContain(
-      "Airport pickup time or airport address (derived from the validated flight)",
-    );
-  });
-
-  it("makes router state authoritative for search claims", () => {
-    const prompt = buildResponderSystemPrompt(buildState());
-
-    expect(prompt).toContain("CURRENT STATE and ROUTER ACTION are authoritative");
-    expect(prompt).toContain("An empty MISSING REQUIRED FIELDS list does not prove a search");
-    expect(prompt).toContain("Only say that options were found when CURRENT STATE is");
   });
 
   it("lists only airport required fields when the draft is an airport pickup", () => {

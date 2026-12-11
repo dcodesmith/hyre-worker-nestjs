@@ -1,5 +1,12 @@
+import type { BookingType } from "@prisma/client";
 import { addDays, format, parseISO } from "date-fns";
 import { normalizeControlText } from "./control-intent.policy";
+import {
+  AIRPORT_PICKUP_LOCATION_PATTERN,
+  DAYTIME_PICKUP_END_HOUR,
+  DAYTIME_PICKUP_START_HOUR,
+  PICKUP_TIME_HOUR_PATTERN,
+} from "./conversation.const";
 import type { BookingDraft, UserIntent } from "./conversation.interface";
 
 export function shouldApplyDraftPatch(intent: UserIntent): boolean {
@@ -137,4 +144,78 @@ export function hasSameLocationInstruction(message: string): boolean {
   ];
 
   return sameLocationPhrases.some((phrase) => normalizedMessage.includes(phrase));
+}
+
+export function getEligibleBookingTypes(draft: BookingDraft): BookingType[] {
+  const hasFlightNumber = Boolean(draft.flightNumber?.trim());
+  const pickupLocation = draft.pickupLocation?.trim() ?? "";
+  const hasNonAirportPickupLocation =
+    pickupLocation.length > 0 && !AIRPORT_PICKUP_LOCATION_PATTERN.test(pickupLocation);
+  const isMultiDay =
+    (typeof draft.durationDays === "number" && draft.durationDays > 1) ||
+    isMultiDayDateRange(draft.pickupDate, draft.dropoffDate);
+
+  const pickupHour = parsePickupHour(draft.pickupTime);
+  const isDaytimePickup =
+    pickupHour !== null &&
+    pickupHour >= DAYTIME_PICKUP_START_HOUR &&
+    pickupHour < DAYTIME_PICKUP_END_HOUR;
+
+  const eligible: BookingType[] = ["DAY"];
+  if (!isDaytimePickup) {
+    eligible.push("NIGHT");
+  }
+  eligible.push("FULL_DAY");
+  if (hasFlightNumber || (!hasNonAirportPickupLocation && !isMultiDay)) {
+    eligible.push("AIRPORT_PICKUP");
+  }
+
+  return eligible;
+}
+
+function parsePickupHour(pickupTime: string | undefined): number | null {
+  const trimmed = pickupTime?.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const match = PICKUP_TIME_HOUR_PATTERN.exec(trimmed);
+  if (!match) {
+    return null;
+  }
+
+  const rawHour = Number(match[1]);
+  const meridiem = match[3]?.toLowerCase();
+
+  if (meridiem) {
+    if (rawHour < 1 || rawHour > 12) {
+      return null;
+    }
+    if (meridiem === "am") {
+      return rawHour === 12 ? 0 : rawHour;
+    }
+    return rawHour === 12 ? 12 : rawHour + 12;
+  }
+
+  if (!match[2] || rawHour > 23) {
+    return null;
+  }
+  return rawHour;
+}
+
+function isMultiDayDateRange(
+  pickupDate: string | undefined,
+  dropoffDate: string | undefined,
+): boolean {
+  if (!pickupDate?.trim() || !dropoffDate?.trim()) {
+    return false;
+  }
+
+  const start = parseISO(pickupDate.trim());
+  const end = parseISO(dropoffDate.trim());
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return false;
+  }
+
+  return end.getTime() > start.getTime();
 }

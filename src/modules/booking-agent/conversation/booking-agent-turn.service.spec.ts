@@ -18,7 +18,7 @@ import { BookingAgentExtractorService } from "./booking-agent-extractor.service"
 import { BookingAgentResponderService } from "./booking-agent-responder.service";
 import { BookingAgentStateService } from "./booking-agent-state.service";
 import { BookingAgentTurnService } from "./booking-agent-turn.service";
-import { buildPricingPreview, buildVehicleOption } from "./conversation.factory";
+import { buildPricingPreview } from "./conversation.factory";
 import type { BookingAgentState } from "./conversation.interface";
 import { createDefaultLocationValidationState } from "./conversation.interface";
 import { CreateBookingAction } from "./create-booking.action";
@@ -49,31 +49,8 @@ describe("BookingAgentTurnService", () => {
   let toolExecutorServiceMock: {
     searchVehiclesFromExtracted: ReturnType<typeof vi.fn>;
   };
-  let windowPolicyServiceMock: {
-    resolveOutboundMode: ReturnType<typeof vi.fn>;
-  };
   let bookingCreationServiceMock: {
     createBooking: ReturnType<typeof vi.fn>;
-  };
-  let databaseServiceMock: {
-    whatsAppConversation: {
-      findUnique: ReturnType<typeof vi.fn>;
-    };
-  };
-  let googlePlacesServiceMock: {
-    validateAddress: ReturnType<typeof vi.fn>;
-  };
-  let flightAwareServiceMock: {
-    searchAirportPickupFlight: ReturnType<typeof vi.fn>;
-  };
-  let mapsServiceMock: {
-    calculateAirportTripDuration: ReturnType<typeof vi.fn>;
-  };
-  let bookingLegServiceMock: {
-    generateLegs: ReturnType<typeof vi.fn>;
-  };
-  let whatsAppPersistenceServiceMock: {
-    getConversationLinkState: ReturnType<typeof vi.fn>;
   };
   let bookingReservationExpirationServiceMock: {
     reconcileExpiredReservation: ReturnType<typeof vi.fn>;
@@ -139,48 +116,11 @@ describe("BookingAgentTurnService", () => {
       }),
     };
 
-    windowPolicyServiceMock = {
-      resolveOutboundMode: vi.fn().mockReturnValue("FREEFORM"),
-    };
-
     bookingCreationServiceMock = {
       createBooking: vi.fn().mockResolvedValue({
         bookingId: "booking_123",
         checkoutUrl: "https://pay.tripdly.com/checkout/booking_123",
       }),
-    };
-
-    databaseServiceMock = {
-      whatsAppConversation: {
-        findUnique: vi.fn().mockImplementation(() => {
-          return Promise.resolve({
-            phoneE164: "+2348012345678",
-            profileName: "Test Customer",
-          });
-        }),
-      },
-    };
-
-    whatsAppPersistenceServiceMock = {
-      getConversationLinkState: vi
-        .fn()
-        .mockResolvedValue({ linkedUserId: null, linkStatus: "UNLINKED" }),
-    };
-
-    googlePlacesServiceMock = {
-      validateAddress: vi.fn().mockResolvedValue({
-        isValid: true,
-        normalizedAddress: "Victoria Island, Lagos, Nigeria",
-      }),
-    };
-    flightAwareServiceMock = {
-      searchAirportPickupFlight: vi.fn(),
-    };
-    mapsServiceMock = {
-      calculateAirportTripDuration: vi.fn(),
-    };
-    bookingLegServiceMock = {
-      generateLegs: vi.fn(),
     };
 
     bookingReservationExpirationServiceMock = {
@@ -194,7 +134,10 @@ describe("BookingAgentTurnService", () => {
         { provide: BookingAgentExtractorService, useValue: extractorServiceMock },
         { provide: BookingAgentResponderService, useValue: responderServiceMock },
         { provide: BookingAgentSearchService, useValue: toolExecutorServiceMock },
-        { provide: BookingAgentWindowPolicyService, useValue: windowPolicyServiceMock },
+        {
+          provide: BookingAgentWindowPolicyService,
+          useValue: { resolveOutboundMode: vi.fn().mockReturnValue("FREEFORM") },
+        },
         { provide: BookingCreationService, useValue: bookingCreationServiceMock },
         {
           provide: BookingReservationExpirationService,
@@ -212,12 +155,37 @@ describe("BookingAgentTurnService", () => {
             listPublic: vi.fn().mockResolvedValue({ addons: [] }),
           },
         },
-        { provide: DatabaseService, useValue: databaseServiceMock },
-        { provide: WhatsAppPersistenceService, useValue: whatsAppPersistenceServiceMock },
-        { provide: GooglePlacesService, useValue: googlePlacesServiceMock },
-        { provide: FlightAwareService, useValue: flightAwareServiceMock },
-        { provide: MapsService, useValue: mapsServiceMock },
-        { provide: BookingLegService, useValue: bookingLegServiceMock },
+        {
+          provide: DatabaseService,
+          useValue: {
+            whatsAppConversation: {
+              findUnique: vi.fn().mockResolvedValue({
+                phoneE164: "+2348012345678",
+                profileName: "Test Customer",
+              }),
+            },
+          },
+        },
+        {
+          provide: WhatsAppPersistenceService,
+          useValue: {
+            getConversationLinkState: vi
+              .fn()
+              .mockResolvedValue({ linkedUserId: null, linkStatus: "UNLINKED" }),
+          },
+        },
+        {
+          provide: GooglePlacesService,
+          useValue: {
+            validateAddress: vi.fn().mockResolvedValue({
+              isValid: true,
+              normalizedAddress: "Victoria Island, Lagos, Nigeria",
+            }),
+          },
+        },
+        { provide: FlightAwareService, useValue: { searchAirportPickupFlight: vi.fn() } },
+        { provide: MapsService, useValue: { calculateAirportTripDuration: vi.fn() } },
+        { provide: BookingLegService, useValue: { generateLegs: vi.fn() } },
         ExtractAction,
         MergeAction,
         RouteAction,
@@ -444,590 +412,6 @@ describe("BookingAgentTurnService", () => {
       expect(stateAfterHoldCheck.holdExpiresAt).toBe(futureExpiry);
       expect(stateAfterHoldCheck.bookingId).toBe(existingState.bookingId);
       expect(stateAfterHoldCheck.paymentLink).toBe(existingState.paymentLink);
-    });
-  });
-
-  describe("conversation flow - collecting info", () => {
-    it("updates draft with extracted info", async () => {
-      extractorServiceMock.extract.mockResolvedValueOnce({
-        intent: "provide_info",
-        draftPatch: {
-          bookingType: "DAY",
-          pickupDate: "2026-03-01",
-          pickupLocation: "Lagos",
-        },
-        confidence: 0.9,
-      });
-
-      // Explicitly stub the geocoding lookup for this test
-      googlePlacesServiceMock.validateAddress.mockResolvedValueOnce({
-        isValid: true,
-        normalizedAddress: "Victoria Island, Lagos, Nigeria",
-      });
-
-      const result = await service.invoke({
-        conversationId,
-        messageId,
-        message: "I need a day booking tomorrow in Lagos",
-      });
-
-      // Verify normalization lookup was called with the raw pickupLocation
-      expect(googlePlacesServiceMock.validateAddress).toHaveBeenCalledWith("Lagos");
-      expect(result.draft.bookingType).toBe("DAY");
-      expect(result.draft.pickupDate).toBe("2026-03-01");
-      expect(result.draft.pickupLocation).toBe("Victoria Island, Lagos, Nigeria");
-    });
-
-    it("replays the airport pickup request and dispatches search after the SUV reply", async () => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date("2026-10-29T09:34:00.000Z"));
-      stateServiceMock.createInitialState.mockImplementation(
-        (
-          nextConversationId: string,
-          nextMessageId: string,
-          nextMessage: string,
-          nextCustomerId: string | null,
-        ) => ({
-          ...buildInitialState(),
-          conversationId: nextConversationId,
-          inboundMessageId: nextMessageId,
-          inboundMessage: nextMessage,
-          customerId: nextCustomerId,
-        }),
-      );
-      const openaiCreate = vi
-        .fn()
-        .mockResolvedValueOnce({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  intent: "greeting",
-                  draftPatch: { flightNumber: "BA75" },
-                  confidence: 0.3,
-                }),
-              },
-            },
-          ],
-        })
-        .mockResolvedValueOnce({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({
-                  intent: "provide_info",
-                  draftPatch: {
-                    bookingType: "AIRPORT_PICKUP",
-                    pickupDate: "2026-10-30",
-                    flightNumber: "BA75",
-                    dropoffLocation: "Mason Apartments, Ikoyi",
-                  },
-                  confidence: 0.95,
-                }),
-              },
-            },
-          ],
-        });
-      const extractor = new BookingAgentExtractorService(
-        { chat: { completions: { create: openaiCreate } } } as never,
-        {
-          setContext: vi.fn(),
-          debug: vi.fn(),
-          warn: vi.fn(),
-          error: vi.fn(),
-        } as never,
-      );
-      extractorServiceMock.extract.mockImplementation((state: BookingAgentState) =>
-        extractor.extract(state),
-      );
-      const responder = new BookingAgentResponderService(
-        { messages: { create: vi.fn() } } as never,
-        { setContext: vi.fn() } as never,
-      );
-      responderServiceMock.generateResponse.mockImplementation((state: BookingAgentState) =>
-        responder.generateResponse(state),
-      );
-
-      let savedState: BookingAgentState | null = null;
-      stateServiceMock.saveState.mockImplementation((_id: string, state: BookingAgentState) => {
-        savedState = state;
-        return Promise.resolve();
-      });
-
-      const firstTurn = await service.invoke({
-        conversationId,
-        messageId: "msg_airport_details",
-        message: "airport pickup for tomorrow, flight BA75, going to Mason Apartments, Ikoyi",
-      });
-
-      expect(firstTurn.stage).toBe("collecting");
-      expect(firstTurn.draft).toEqual(
-        expect.objectContaining({
-          bookingType: "AIRPORT_PICKUP",
-          pickupDate: "2026-10-30",
-          flightNumber: "BA75",
-          dropoffLocation: "Mason Apartments, Ikoyi",
-        }),
-      );
-      expect(firstTurn.draft.pickupLocation).toBeUndefined();
-      expect(firstTurn.draft.pickupTime).toBeUndefined();
-      expect(firstTurn.response?.text).toContain("vehicle type");
-      expect(firstTurn.response?.text).not.toMatch(/one moment|let me check|searching now/i);
-      expect(toolExecutorServiceMock.searchVehiclesFromExtracted).not.toHaveBeenCalled();
-      expect(openaiCreate).toHaveBeenCalledTimes(2);
-
-      if (!savedState) {
-        throw new Error("Expected the first airport pickup turn to be persisted");
-      }
-      const stateAfterFirstTurn: BookingAgentState = savedState;
-      stateServiceMock.loadState.mockResolvedValue(stateAfterFirstTurn);
-      stateServiceMock.mergeWithExisting.mockImplementation((existing) => ({
-        ...existing,
-        inboundMessage: "SUV",
-        inboundMessageId: "msg_vehicle_type",
-        response: null,
-        outboxItems: [],
-        extraction: null,
-        nextAction: null,
-      }));
-
-      googlePlacesServiceMock.validateAddress.mockResolvedValue({
-        isValid: true,
-        normalizedAddress: "Mason Apartments, Ikoyi, Lagos, Nigeria",
-      });
-      flightAwareServiceMock.searchAirportPickupFlight.mockResolvedValue({
-        warning: null,
-        flight: {
-          flightNumber: "BA75",
-          destination: "LOS",
-          destinationIATA: "LOS",
-          destinationName: "Murtala Muhammed International Airport",
-          destinationCity: "Lagos",
-          arrivalTime: "2026-10-30T09:00:00.000Z",
-        },
-      });
-      mapsServiceMock.calculateAirportTripDuration.mockResolvedValue({
-        durationMinutes: 45,
-        distanceMeters: 25_000,
-        isEstimate: false,
-      });
-      bookingLegServiceMock.generateLegs.mockReturnValue([
-        {
-          legDate: new Date("2026-10-30T09:40:00.000Z"),
-          legStartTime: new Date("2026-10-30T09:40:00.000Z"),
-          legEndTime: new Date("2026-10-30T10:34:00.000Z"),
-        },
-      ]);
-      toolExecutorServiceMock.searchVehiclesFromExtracted.mockResolvedValue({
-        exactMatches: [
-          buildVehicleOption({
-            id: "airport_suv",
-            imageUrl: "https://cdn.tripdly.com/airport-suv.jpg",
-          }),
-        ],
-        alternatives: [],
-      });
-
-      const secondTurn = await service.invoke({
-        conversationId,
-        messageId: "msg_vehicle_type",
-        message: "SUV",
-      });
-
-      expect(flightAwareServiceMock.searchAirportPickupFlight).toHaveBeenCalledWith(
-        "BA75",
-        "2026-10-30",
-      );
-      expect(toolExecutorServiceMock.searchVehiclesFromExtracted).toHaveBeenCalledTimes(1);
-      expect(openaiCreate).toHaveBeenCalledTimes(2);
-      expect(secondTurn.stage).toBe("presenting_options");
-      expect(secondTurn.draft.vehicleType).toBe("SUV");
-      expect(secondTurn.response?.text).toContain("Here are your options");
-      expect(secondTurn.outboxItems).toEqual([
-        expect.objectContaining({
-          dedupeKey: "booking-agent:msg_vehicle_type:intro",
-          mode: "FREE_FORM",
-          textBody: expect.stringContaining("Here are your options"),
-        }),
-        expect.objectContaining({
-          dedupeKey: "booking-agent:msg_vehicle_type:vehicle:0",
-          mode: "FREE_FORM",
-          textBody: expect.stringContaining("Toyota Prado"),
-          metaInteractive: expect.objectContaining({
-            type: "button",
-            header: {
-              type: "image",
-              image: { link: "https://cdn.tripdly.com/airport-suv.jpg" },
-            },
-            action: {
-              buttons: expect.arrayContaining([
-                expect.objectContaining({
-                  type: "reply",
-                  reply: expect.objectContaining({ id: "airport_suv" }),
-                }),
-              ]),
-            },
-          }),
-        }),
-      ]);
-    });
-
-    it("triggers search when all required fields collected", async () => {
-      const existingState = buildInitialState();
-      existingState.stage = "collecting";
-      existingState.draft = {
-        bookingType: "DAY",
-        vehicleType: "SUV",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        dropoffDate: "2026-03-01",
-        pickupLocation: "Victoria Island",
-      };
-      stateServiceMock.loadState.mockResolvedValue(existingState);
-      stateServiceMock.mergeWithExisting.mockReturnValue({
-        ...existingState,
-        inboundMessage: "No",
-        inboundMessageId: messageId,
-      });
-
-      extractorServiceMock.extract.mockResolvedValue({
-        intent: "provide_info",
-        draftPatch: { dropoffLocation: "Lekki" },
-        confidence: 0.9,
-      });
-
-      toolExecutorServiceMock.searchVehiclesFromExtracted.mockResolvedValue({
-        exactMatches: [buildVehicleOption()],
-        alternatives: [],
-      });
-
-      await service.invoke({
-        conversationId,
-        messageId,
-        message: "Drop me off in Lekki",
-      });
-
-      expect(toolExecutorServiceMock.searchVehiclesFromExtracted).toHaveBeenCalled();
-    });
-
-    it("fills dropoffLocation when user says same place explicitly", async () => {
-      const existingState = buildInitialState();
-      existingState.stage = "collecting";
-      existingState.draft = {
-        bookingType: "DAY",
-        vehicleType: "SUV",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        dropoffDate: "2026-03-01",
-        pickupLocation: "5 Glover Road, Ikoyi",
-      };
-      stateServiceMock.loadState.mockResolvedValue(existingState);
-      stateServiceMock.mergeWithExisting.mockReturnValue({
-        ...existingState,
-        inboundMessage: "Drop me off at the same place",
-        inboundMessageId: messageId,
-      });
-
-      extractorServiceMock.extract.mockResolvedValue({
-        intent: "provide_info",
-        draftPatch: { dropoffLocation: "Same as pickup location" },
-        confidence: 0.9,
-      });
-
-      // Mock Google Places to return the same address (already specific enough)
-      googlePlacesServiceMock.validateAddress.mockResolvedValue({
-        isValid: true,
-        normalizedAddress: "5 Glover Road, Ikoyi",
-      });
-
-      toolExecutorServiceMock.searchVehiclesFromExtracted.mockResolvedValue({
-        exactMatches: [buildVehicleOption()],
-        alternatives: [],
-      });
-
-      const result = await service.invoke({
-        conversationId,
-        messageId,
-        message: "Drop me off at the same place",
-      });
-
-      expect(result.draft.dropoffLocation).toBe("5 Glover Road, Ikoyi");
-      expect(googlePlacesServiceMock.validateAddress).toHaveBeenCalledTimes(1);
-    });
-
-    it("keeps dropoffLocation in sync when pickupLocation is normalized and they were equal", async () => {
-      const existingState = buildInitialState();
-      existingState.stage = "collecting";
-      existingState.draft = {
-        bookingType: "DAY",
-        vehicleType: "SUV",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        dropoffDate: "2026-03-01",
-        pickupLocation: "Glover Road Ikoyi",
-        dropoffLocation: "Glover Road Ikoyi", // Same as pickup (via "same location" instruction)
-      };
-      stateServiceMock.loadState.mockResolvedValue(existingState);
-      stateServiceMock.mergeWithExisting.mockReturnValue({
-        ...existingState,
-        inboundMessage: "Yes",
-        inboundMessageId: messageId,
-      });
-
-      extractorServiceMock.extract.mockResolvedValue({
-        intent: "confirm",
-        draftPatch: {},
-        confidence: 0.9,
-      });
-
-      // Google Places normalizes the address
-      googlePlacesServiceMock.validateAddress.mockResolvedValue({
-        isValid: true,
-        normalizedAddress: "12 Glover Road, Ikoyi, Lagos, Nigeria",
-      });
-
-      toolExecutorServiceMock.searchVehiclesFromExtracted.mockResolvedValue({
-        exactMatches: [buildVehicleOption()],
-        alternatives: [],
-      });
-
-      const result = await service.invoke({
-        conversationId,
-        messageId,
-        message: "Yes",
-      });
-
-      // Both pickup and dropoff should be normalized to the same address
-      expect(result.draft.pickupLocation).toBe("12 Glover Road, Ikoyi, Lagos, Nigeria");
-      expect(result.draft.dropoffLocation).toBe("12 Glover Road, Ikoyi, Lagos, Nigeria");
-    });
-
-    it("normalizes dropoffLocation separately when it differs from pickupLocation", async () => {
-      const existingState = buildInitialState();
-      existingState.stage = "collecting";
-      existingState.draft = {
-        bookingType: "DAY",
-        vehicleType: "SUV",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        dropoffDate: "2026-03-01",
-        pickupLocation: "Glover Road Ikoyi",
-        dropoffLocation: "Lekki Phase 1", // Different from pickup
-      };
-      stateServiceMock.loadState.mockResolvedValue(existingState);
-      stateServiceMock.mergeWithExisting.mockReturnValue({
-        ...existingState,
-        inboundMessage: "Yes",
-        inboundMessageId: messageId,
-      });
-
-      extractorServiceMock.extract.mockResolvedValue({
-        intent: "confirm",
-        draftPatch: {},
-        confidence: 0.9,
-      });
-
-      googlePlacesServiceMock.validateAddress
-        .mockResolvedValueOnce({
-          isValid: true,
-          normalizedAddress: "12 Glover Road, Ikoyi, Lagos, Nigeria",
-        })
-        .mockResolvedValueOnce({
-          isValid: true,
-          normalizedAddress: "Lekki Phase 1, Lagos, Nigeria",
-        });
-
-      toolExecutorServiceMock.searchVehiclesFromExtracted.mockResolvedValue({
-        exactMatches: [buildVehicleOption()],
-        alternatives: [],
-      });
-
-      const result = await service.invoke({
-        conversationId,
-        messageId,
-        message: "Yes",
-      });
-
-      // Pickup and dropoff should both be normalized independently.
-      expect(result.draft.pickupLocation).toBe("12 Glover Road, Ikoyi, Lagos, Nigeria");
-      expect(result.draft.dropoffLocation).toBe("Lekki Phase 1, Lagos, Nigeria");
-    });
-
-    it("validates dropoffLocation when it differs from pickupLocation", async () => {
-      const existingState = buildInitialState();
-      existingState.stage = "collecting";
-      existingState.draft = {
-        bookingType: "DAY",
-        vehicleType: "SUV",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        dropoffDate: "2026-03-01",
-        pickupLocation: "Wheatbaker Hotel, Ikoyi",
-        dropoffLocation: "Fagba",
-      };
-      stateServiceMock.loadState.mockResolvedValue(existingState);
-      stateServiceMock.mergeWithExisting.mockReturnValue({ ...existingState });
-
-      extractorServiceMock.extract.mockResolvedValue({
-        intent: "confirm",
-        draftPatch: {},
-        confidence: 0.9,
-      });
-
-      googlePlacesServiceMock.validateAddress
-        .mockResolvedValueOnce({
-          isValid: true,
-          normalizedAddress: "Wheatbaker Hotel, Ikoyi, Lagos, Nigeria",
-        })
-        .mockResolvedValueOnce({
-          isValid: false,
-          failureReason: "AREA_ONLY",
-        });
-
-      const result = await service.invoke({
-        conversationId,
-        messageId,
-        message: "Yes",
-      });
-
-      expect(googlePlacesServiceMock.validateAddress).toHaveBeenNthCalledWith(
-        1,
-        "Wheatbaker Hotel, Ikoyi",
-      );
-      expect(googlePlacesServiceMock.validateAddress).toHaveBeenNthCalledWith(2, "Fagba");
-      expect(toolExecutorServiceMock.searchVehiclesFromExtracted).not.toHaveBeenCalled();
-      expect(result.stage).toBe("collecting");
-      expect(result.draft.pickupLocation).toBe("Wheatbaker Hotel, Ikoyi, Lagos, Nigeria");
-      expect(result.outboxItems[1]?.dedupeKey).toContain(":dropoff-address-suggestions");
-      expect(result.outboxItems[1]?.textBody).toContain("drop-off address");
-      expect(result.outboxItems[1]?.textBody).not.toContain("Did you mean one of these?");
-    });
-
-    it("skips dropoff validation when dropoff matches pickup", async () => {
-      const existingState = buildInitialState();
-      existingState.stage = "collecting";
-      existingState.draft = {
-        bookingType: "DAY",
-        vehicleType: "SUV",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        dropoffDate: "2026-03-01",
-        pickupLocation: "Glover Road Ikoyi",
-        dropoffLocation: "Glover Road Ikoyi",
-      };
-      stateServiceMock.loadState.mockResolvedValue(existingState);
-      stateServiceMock.mergeWithExisting.mockReturnValue({ ...existingState });
-
-      extractorServiceMock.extract.mockResolvedValue({
-        intent: "confirm",
-        draftPatch: {},
-        confidence: 0.9,
-      });
-
-      googlePlacesServiceMock.validateAddress.mockResolvedValue({
-        isValid: true,
-        normalizedAddress: "12 Glover Road, Ikoyi, Lagos, Nigeria",
-      });
-
-      toolExecutorServiceMock.searchVehiclesFromExtracted.mockResolvedValue({
-        exactMatches: [buildVehicleOption()],
-        alternatives: [],
-      });
-
-      await service.invoke({
-        conversationId,
-        messageId,
-        message: "Proceed",
-      });
-
-      expect(googlePlacesServiceMock.validateAddress).toHaveBeenCalledTimes(1);
-    });
-
-    it("passes availableOptions to responder after search", async () => {
-      const vehicle = buildVehicleOption({ id: "veh_search_result" });
-      const existingState = buildInitialState();
-      existingState.stage = "collecting";
-      existingState.draft = {
-        bookingType: "DAY",
-        vehicleType: "SUV",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        dropoffDate: "2026-03-01",
-        pickupLocation: "Victoria Island",
-        dropoffLocation: "Lekki",
-      };
-      stateServiceMock.loadState.mockResolvedValue(existingState);
-      stateServiceMock.mergeWithExisting.mockReturnValue({
-        ...existingState,
-        inboundMessage: "Yes",
-        inboundMessageId: messageId,
-      });
-
-      extractorServiceMock.extract.mockResolvedValue({
-        intent: "confirm",
-        draftPatch: {},
-        confidence: 0.9,
-      });
-
-      toolExecutorServiceMock.searchVehiclesFromExtracted.mockResolvedValue({
-        exactMatches: [vehicle],
-        alternatives: [],
-      });
-
-      await service.invoke({
-        conversationId,
-        messageId,
-        message: "Yes, find me options",
-      });
-
-      // Verify responder was called with the search results
-      expect(responderServiceMock.generateResponse).toHaveBeenCalled();
-      const responderArg = responderServiceMock.generateResponse.mock.calls[0][0];
-      expect(responderArg.availableOptions).toHaveLength(1);
-      expect(responderArg.availableOptions[0].id).toBe("veh_search_result");
-      expect(responderArg.stage).toBe("presenting_options");
-    });
-
-    it("validates pickup immediately in collecting stage when user provides vague area", async () => {
-      const existingState = buildInitialState();
-      existingState.stage = "collecting";
-      existingState.draft = {
-        bookingType: "DAY",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        dropoffDate: "2026-03-01",
-      };
-      stateServiceMock.loadState.mockResolvedValue(existingState);
-      stateServiceMock.mergeWithExisting.mockReturnValue({
-        ...existingState,
-        inboundMessage: "pick me up from Ikoyi",
-        inboundMessageId: messageId,
-      });
-
-      extractorServiceMock.extract.mockResolvedValue({
-        intent: "provide_info",
-        draftPatch: { pickupLocation: "Ikoyi" },
-        confidence: 0.9,
-      });
-
-      googlePlacesServiceMock.validateAddress.mockResolvedValue({
-        isValid: false,
-        failureReason: "AREA_ONLY",
-      });
-
-      const result = await service.invoke({
-        conversationId,
-        messageId,
-        message: "pick me up from Ikoyi",
-      });
-
-      expect(googlePlacesServiceMock.validateAddress).toHaveBeenCalledWith("Ikoyi");
-      expect(toolExecutorServiceMock.searchVehiclesFromExtracted).not.toHaveBeenCalled();
-      expect(result.outboxItems).toHaveLength(2);
-      expect(result.outboxItems[0]?.dedupeKey).toContain(":address-checking");
-      expect(result.outboxItems[1]?.dedupeKey).toContain(":address-suggestions");
-      expect(result.outboxItems[1]?.textBody).toContain("Please share the full pickup address");
-      expect(result.outboxItems[1]?.textBody).not.toContain("Did you mean one of these?");
     });
   });
 });

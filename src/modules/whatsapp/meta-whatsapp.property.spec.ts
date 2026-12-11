@@ -26,23 +26,91 @@ function assertValidMetaInteractiveContract(
   expect(payload.body.text.length).toBeGreaterThan(0);
   expect(payload.body.text.length).toBeLessThanOrEqual(1024);
 
-  if (payload.footer) {
+  if (payload.type !== "carousel" && payload.footer) {
     expect(payload.footer.text.length).toBeLessThanOrEqual(60);
   }
 
   if (payload.type === "button") {
     expect(payload.action.buttons.length).toBeGreaterThanOrEqual(1);
     expect(payload.action.buttons.length).toBeLessThanOrEqual(3);
+    const seenIds = new Set<string>();
+    const seenTitles = new Set<string>();
     for (const button of payload.action.buttons) {
       expect(button.type).toBe("reply");
       expect(button.reply.id.length).toBeGreaterThan(0);
       expect(button.reply.title.length).toBeGreaterThan(0);
       expect(button.reply.title.length).toBeLessThanOrEqual(20);
+      expect(seenIds.has(button.reply.id)).toBe(false);
+      expect(seenTitles.has(button.reply.title.toLowerCase())).toBe(false);
+      seenIds.add(button.reply.id);
+      seenTitles.add(button.reply.title.toLowerCase());
     }
     if (payload.header) {
       expect(payload.header.type).toBe("image");
       expect(new URL(payload.header.image.link).protocol).toBe("https:");
     }
+    return;
+  }
+
+  if (payload.type === "list") {
+    expect(payload.action.button.length).toBeGreaterThan(0);
+    expect(payload.action.button.length).toBeLessThanOrEqual(20);
+    expect(payload.action.sections.length).toBeGreaterThanOrEqual(1);
+    expect(payload.action.sections.length).toBeLessThanOrEqual(10);
+    let totalRows = 0;
+    const seenRowIds = new Set<string>();
+    for (const section of payload.action.sections) {
+      if (section.title !== undefined) {
+        expect(section.title.length).toBeGreaterThan(0);
+        expect(section.title.length).toBeLessThanOrEqual(24);
+      }
+      expect(section.rows.length).toBeGreaterThan(0);
+      for (const row of section.rows) {
+        totalRows += 1;
+        expect(row.id.length).toBeGreaterThan(0);
+        expect(seenRowIds.has(row.id)).toBe(false);
+        seenRowIds.add(row.id);
+        expect(row.title.length).toBeGreaterThan(0);
+        expect(row.title.length).toBeLessThanOrEqual(24);
+        if (row.description !== undefined) {
+          expect(row.description.length).toBeGreaterThan(0);
+          expect(row.description.length).toBeLessThanOrEqual(72);
+        }
+      }
+    }
+    expect(totalRows).toBeGreaterThanOrEqual(1);
+    expect(totalRows).toBeLessThanOrEqual(10);
+    return;
+  }
+
+  if (payload.type === "carousel") {
+    expect("footer" in payload).toBe(false);
+    expect(payload.action.cards.length).toBeGreaterThanOrEqual(2);
+    expect(payload.action.cards.length).toBeLessThanOrEqual(10);
+    const expectedButtonCount = payload.action.cards[0]?.action.buttons.length ?? 0;
+    expect(expectedButtonCount).toBeGreaterThanOrEqual(1);
+    expect(expectedButtonCount).toBeLessThanOrEqual(2);
+    const seenCarouselButtonIds = new Set<string>();
+    payload.action.cards.forEach((card, index) => {
+      expect(card.card_index).toBe(index);
+      expect(card.header.type).toBe("image");
+      expect(new URL(card.header.image.link).protocol).toBe("https:");
+      expect(card.body.text.length).toBeGreaterThan(0);
+      expect(card.body.text.length).toBeLessThanOrEqual(160);
+      expect(card.action.buttons).toHaveLength(expectedButtonCount);
+      const seenCardTitles = new Set<string>();
+      for (const button of card.action.buttons) {
+        expect(button.type).toBe("quick_reply");
+        expect(button.quick_reply.id.length).toBeGreaterThan(0);
+        expect(button.quick_reply.id.length).toBeLessThanOrEqual(256);
+        expect(seenCarouselButtonIds.has(button.quick_reply.id)).toBe(false);
+        seenCarouselButtonIds.add(button.quick_reply.id);
+        expect(button.quick_reply.title.length).toBeGreaterThan(0);
+        expect(button.quick_reply.title.length).toBeLessThanOrEqual(20);
+        expect(seenCardTitles.has(button.quick_reply.title.toLowerCase())).toBe(false);
+        seenCardTitles.add(button.quick_reply.title.toLowerCase());
+      }
+    });
     return;
   }
 
@@ -353,16 +421,31 @@ describe("Meta WhatsApp property, fuzz, and contract tests", () => {
     );
   });
 
-  it("buildOutboxItems always produces Meta-contract-valid interactive payloads across arbitrary vehicle cards and buttons", () => {
+  it("buildOutboxItems always produces Meta-contract-valid interactive payloads across arbitrary vehicle cards, carousels, and galleries", () => {
+    const imageUrlArb = fc.oneof(
+      fc.constant(null),
+      fc.constant("http://insecure.example.com/car.jpg"),
+      fc.constant("not-a-url"),
+      fc.constant("https://cdn.tripdly.com/cars/prado.jpg"),
+      fc.constant("https://cdn.tripdly.com/cars/prado-interior.jpg"),
+      fc.constant("https://cdn.tripdly.com/cars/prado-rear.jpg"),
+    );
     const vehicleArb = fc.record({
       id: fc.stringMatching(/^car_[a-z0-9]{4,12}$/),
       caption: fc.string({ minLength: 1, maxLength: 1500 }).filter((s) => s.trim().length > 0),
-      buttonTitle: fc.string({ minLength: 0, maxLength: 60 }),
-      imageUrl: fc.oneof(
-        fc.constant(null),
-        fc.constant("http://insecure.example.com/car.jpg"),
-        fc.constant("not-a-url"),
-        fc.constant("https://cdn.tripdly.com/cars/prado.jpg"),
+      buttonTitle: fc.oneof(
+        fc.string({ minLength: 0, maxLength: 60 }),
+        fc.constantFrom("More Photos", "Show Other Cars", "✓ Select"),
+      ),
+      imageUrl: imageUrlArb,
+      imageUrls: fc.array(
+        fc.constantFrom(
+          "https://cdn.tripdly.com/cars/prado.jpg",
+          "https://cdn.tripdly.com/cars/prado-interior.jpg",
+          "https://cdn.tripdly.com/cars/prado-rear.jpg",
+          "http://insecure.example.com/x.jpg",
+        ),
+        { maxLength: 6 },
       ),
     });
 
@@ -381,7 +464,7 @@ describe("Meta WhatsApp property, fuzz, and contract tests", () => {
               holdExpiresAt: null,
               selectedOption: null,
               availableOptions: uniqueVehicles.map((v) =>
-                buildVehicleOption({ id: v.id, imageUrl: v.imageUrl }),
+                buildVehicleOption({ id: v.id, imageUrl: v.imageUrl, imageUrls: v.imageUrls }),
               ),
             },
             {
@@ -389,8 +472,9 @@ describe("Meta WhatsApp property, fuzz, and contract tests", () => {
               vehicleCards: uniqueVehicles.map((v) => ({
                 vehicleId: v.id,
                 imageUrl: v.imageUrl,
+                imageUrls: v.imageUrls,
                 caption: v.caption,
-                buttonId: `select:${v.id}`,
+                buttonId: `select_vehicle:${v.id}`,
                 buttonTitle: v.buttonTitle,
               })),
             },
@@ -401,6 +485,103 @@ describe("Meta WhatsApp property, fuzz, and contract tests", () => {
             if (item.metaInteractive) {
               assertValidMetaInteractiveContract(item.metaInteractive);
             }
+          }
+        },
+      ),
+      { numRuns: 150 },
+    );
+  });
+
+  it("buildOutboxItems always produces Meta-contract-valid interactive lists and photo gallery carousels", () => {
+    const rowArb = fc.record({
+      id: fc.string({ minLength: 0, maxLength: 40 }),
+      title: fc.string({ minLength: 0, maxLength: 60 }),
+      description: fc.option(fc.string({ minLength: 0, maxLength: 140 }), { nil: undefined }),
+    });
+    const sectionArb = fc.record({
+      title: fc.option(fc.string({ minLength: 0, maxLength: 60 }), { nil: undefined }),
+      rows: fc.array(rowArb, { minLength: 0, maxLength: 14 }),
+    });
+
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: 1, maxLength: 1400 }).filter((s) => s.trim().length > 0),
+        fc.string({ minLength: 0, maxLength: 40 }),
+        fc.option(fc.string({ minLength: 0, maxLength: 100 }), { nil: undefined }),
+        fc.array(sectionArb, { minLength: 0, maxLength: 5 }),
+        (bodyText, buttonText, footerText, sections) => {
+          const items = buildOutboxItems(
+            {
+              conversationId: "conv-list",
+              inboundMessageId: "msg-list",
+              stage: "collecting",
+              paymentLink: null,
+              holdExpiresAt: null,
+              selectedOption: null,
+              availableOptions: [],
+            },
+            {
+              text: bodyText,
+              interactive: {
+                type: "list",
+                buttonText,
+                sections,
+                footerText,
+              },
+            },
+          );
+
+          expect(items).toHaveLength(1);
+          if (items[0]?.metaInteractive) {
+            assertValidMetaInteractiveContract(items[0].metaInteractive);
+          }
+        },
+      ),
+      { numRuns: 150 },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^car_[a-z0-9]{4,12}$/),
+        fc.string({ minLength: 1, maxLength: 120 }).filter((s) => s.trim().length > 0),
+        fc.string({ minLength: 1, maxLength: 1200 }).filter((s) => s.trim().length > 0),
+        fc.array(
+          fc.constantFrom(
+            "https://cdn.tripdly.com/cars/1.jpg",
+            "https://cdn.tripdly.com/cars/2.jpg",
+            "https://cdn.tripdly.com/cars/3.jpg",
+            "https://cdn.tripdly.com/cars/4.jpg",
+            "https://cdn.tripdly.com/cars/5.jpg",
+            "https://cdn.tripdly.com/cars/6.jpg",
+            "http://insecure.example.com/bad.jpg",
+          ),
+          { minLength: 0, maxLength: 8 },
+        ),
+        (vehicleId, vehicleName, introText, imageUrls) => {
+          const items = buildOutboxItems(
+            {
+              conversationId: "conv-gallery",
+              inboundMessageId: "msg-gallery",
+              stage: "presenting_options",
+              paymentLink: null,
+              holdExpiresAt: null,
+              selectedOption: null,
+              availableOptions: [],
+            },
+            {
+              text: introText,
+              photoGallery: {
+                vehicleId,
+                vehicleName,
+                priceLabel: "₦150,000",
+                imageUrls,
+              },
+            },
+          );
+
+          expect(items).toHaveLength(1);
+          if (items[0]?.metaInteractive) {
+            assertValidMetaInteractiveContract(items[0].metaInteractive);
           }
         },
       ),

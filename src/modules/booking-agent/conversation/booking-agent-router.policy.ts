@@ -1,4 +1,5 @@
 import { getMissingRequiredFields } from "../booking-agent.helper";
+import { applyDerivedDraftFields } from "./booking-rules";
 import {
   isAwaitingCancelClarification,
   shouldClarifyCancelIntent,
@@ -9,13 +10,32 @@ import {
   isLikelyNegativeControl,
   normalizeControlText,
 } from "./control-intent.policy";
-import { BOOKING_AGENT_ACTIONS, BOOKING_AGENT_BUTTON_ID } from "./conversation.const";
+import {
+  BOOKING_AGENT_ACTIONS,
+  BOOKING_AGENT_BUTTON_ID,
+  VEHICLE_PHOTOS_BUTTON_PREFIX,
+} from "./conversation.const";
 import {
   type BookingAgentRouteDecision,
   type BookingAgentState,
   createDefaultLocationValidationState,
   type VehicleSearchOption,
 } from "./conversation.interface";
+
+const SERVICE_TYPE_INTERACTIVE_IDS = new Set<string>([
+  BOOKING_AGENT_BUTTON_ID.DAY,
+  BOOKING_AGENT_BUTTON_ID.NIGHT,
+  BOOKING_AGENT_BUTTON_ID.FULL_DAY,
+  BOOKING_AGENT_BUTTON_ID.AIRPORT_PICKUP,
+]);
+
+const VEHICLE_TYPE_INTERACTIVE_IDS = new Set<string>([
+  BOOKING_AGENT_BUTTON_ID.VEHICLE_SUV,
+  BOOKING_AGENT_BUTTON_ID.VEHICLE_SEDAN,
+  BOOKING_AGENT_BUTTON_ID.VEHICLE_CROSSOVER,
+  BOOKING_AGENT_BUTTON_ID.VEHICLE_VAN,
+  BOOKING_AGENT_BUTTON_ID.VEHICLE_ANY,
+]);
 
 export function resolveRouteDecision(state: BookingAgentState): BookingAgentRouteDecision {
   const { extraction, draft, availableOptions } = state;
@@ -29,13 +49,26 @@ export function resolveRouteDecision(state: BookingAgentState): BookingAgentRout
     return { nextAction: BOOKING_AGENT_ACTIONS.RESPOND, stage: "collecting" };
   }
 
-  const isChangeDetailsButton = getInteractiveId(state) === BOOKING_AGENT_BUTTON_ID.CHANGE_DETAILS;
+  const interactiveId = getInteractiveId(state);
+  const isChangeDetailsButton = interactiveId === BOOKING_AGENT_BUTTON_ID.CHANGE_DETAILS;
+  const isChangeSearchButton = interactiveId === BOOKING_AGENT_BUTTON_ID.CHANGE_SEARCH;
   if (
     extraction.intent === "ask_question" &&
     extraction.question &&
-    (!isChangeDetailsButton || state.stage === "confirming")
+    (!isChangeDetailsButton || state.stage === "confirming") &&
+    (!isChangeSearchButton ||
+      (state.stage === "collecting" && Boolean(state.awaitingAlternativesConfirmation)))
   ) {
-    return { nextAction: BOOKING_AGENT_ACTIONS.RESPOND, stage: state.stage };
+    return {
+      nextAction: BOOKING_AGENT_ACTIONS.RESPOND,
+      stage: state.stage,
+      ...(isChangeSearchButton
+        ? {
+            awaitingAlternativesConfirmation: false,
+            statusMessage: extraction.question,
+          }
+        : {}),
+    };
   }
 
   const interactiveGuard = getInteractiveStageGuard(state);
@@ -176,13 +209,23 @@ function getInteractiveStageGuard(state: BookingAgentState): BookingAgentRouteDe
     case "confirming":
       return getDeterministicStageGuard(state);
     case "collecting":
-      return !state.draft.bookingType &&
-        (interactiveId === BOOKING_AGENT_BUTTON_ID.DAY ||
-          interactiveId === BOOKING_AGENT_BUTTON_ID.NIGHT ||
-          interactiveId === BOOKING_AGENT_BUTTON_ID.FULL_DAY)
-        ? null
-        : { nextAction: BOOKING_AGENT_ACTIONS.RESPOND };
+      if (
+        SERVICE_TYPE_INTERACTIVE_IDS.has(interactiveId) ||
+        VEHICLE_TYPE_INTERACTIVE_IDS.has(interactiveId)
+      ) {
+        return null;
+      }
+      if (
+        state.awaitingAlternativesConfirmation &&
+        interactiveId === BOOKING_AGENT_BUTTON_ID.SHOW_ALTERNATIVES
+      ) {
+        return null;
+      }
+      return { nextAction: BOOKING_AGENT_ACTIONS.RESPOND };
     case "presenting_options":
+      if (interactiveId.startsWith(VEHICLE_PHOTOS_BUTTON_PREFIX)) {
+        return { nextAction: BOOKING_AGENT_ACTIONS.RESPOND, stage: "presenting_options" };
+      }
       return state.extraction?.intent === "select_option" ||
         interactiveId === BOOKING_AGENT_BUTTON_ID.SHOW_OTHERS
         ? null
@@ -405,7 +448,7 @@ function resolveIntentDecision(state: BookingAgentState): BookingAgentRouteDecis
     case "reset":
       return buildResetDecision();
     case "new_booking":
-      return buildNewBookingDecision(extraction.draftPatch);
+      return buildNewBookingDecision(extraction.draftPatch, state.inboundMessage);
     case "greeting":
       return buildGreetingDecision(stage);
     case "select_option":
@@ -457,6 +500,7 @@ function buildResetDecision(): BookingAgentRouteDecision {
     holdExpiresAt: null,
     bookingId: null,
     paymentLink: null,
+    awaitingAlternativesConfirmation: false,
     locationValidation: createDefaultLocationValidationState(),
     preferences: { __clear: true },
   };
@@ -464,12 +508,14 @@ function buildResetDecision(): BookingAgentRouteDecision {
 
 function buildNewBookingDecision(
   draftPatch: Exclude<BookingAgentState["extraction"], null>["draftPatch"],
+  inboundMessage: string,
 ): BookingAgentRouteDecision {
-  const isComplete = getMissingRequiredFields(draftPatch).length === 0;
+  const nextDraft = applyDerivedDraftFields(draftPatch, inboundMessage, draftPatch);
+  const isComplete = getMissingRequiredFields(nextDraft).length === 0;
   return {
     nextAction: isComplete ? BOOKING_AGENT_ACTIONS.SEARCH : BOOKING_AGENT_ACTIONS.RESPOND,
     stage: isComplete ? "searching" : "collecting",
-    draft: { __clear: true, ...draftPatch },
+    draft: { __clear: true, ...nextDraft },
     availableOptions: [],
     lastShownOptions: [],
     selectedOption: null,
@@ -483,6 +529,7 @@ function buildNewBookingDecision(
     holdExpiresAt: null,
     bookingId: null,
     paymentLink: null,
+    awaitingAlternativesConfirmation: false,
     locationValidation: createDefaultLocationValidationState(),
     preferences: { __clear: true },
   };
@@ -548,6 +595,7 @@ function buildRejectDecision(state: BookingAgentState): BookingAgentRouteDecisio
       pricingPreview: null,
       availableOptions: [],
       lastShownOptions: [],
+      awaitingAlternativesConfirmation: false,
       preferences: {
         ...state.preferences,
         ...(rejectedVehicleIds ? { rejectedVehicleIds } : {}),
@@ -567,6 +615,7 @@ function buildRejectDecision(state: BookingAgentState): BookingAgentRouteDecisio
     pricingPreview: null,
     availableOptions: [],
     lastShownOptions: [],
+    awaitingAlternativesConfirmation: false,
     ...(rejectedVehicleIds
       ? {
           preferences: {

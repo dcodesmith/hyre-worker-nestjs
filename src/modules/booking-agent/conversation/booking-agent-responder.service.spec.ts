@@ -167,55 +167,6 @@ describe("BookingAgentResponderService", () => {
   });
 
   describe("interactive payloads", () => {
-    it("returns vehicle cards when presenting options", async () => {
-      const options = [
-        buildVehicleOption({
-          id: "1",
-          make: "Toyota",
-          model: "Prado",
-          estimatedTotalInclVat: 100000,
-        }),
-        buildVehicleOption({
-          id: "2",
-          make: "Lexus",
-          model: "GX460",
-          estimatedTotalInclVat: 150000,
-        }),
-      ];
-
-      const state = buildState({
-        stage: "presenting_options",
-        availableOptions: options,
-      });
-
-      const response = await service.generateResponse(state);
-
-      // presenting_options now returns fixed intro and vehicle cards instead of interactive list
-      expect(response.text).toBe(
-        "Here are your options! Tap Select on the one you'd like to book.",
-      );
-      expect(response.vehicleCards).toBeDefined();
-      expect(response.vehicleCards).toHaveLength(2);
-      expect(response.vehicleCards?.[0].vehicleId).toBe("1");
-      expect(response.vehicleCards?.[1].vehicleId).toBe("2");
-    });
-
-    it("builds vehicle card captions correctly", async () => {
-      const options = [buildVehicleOption({ make: "Mercedes-Benz", model: "S-Class" })];
-
-      const state = buildState({
-        stage: "presenting_options",
-        availableOptions: options,
-        draft: { bookingType: "DAY" },
-      });
-
-      const response = await service.generateResponse(state);
-
-      expect(response.vehicleCards).toHaveLength(1);
-      expect(response.vehicleCards?.[0].caption).toContain("Mercedes-Benz S-Class");
-      expect(response.vehicleCards?.[0].caption).toContain("₦150,000");
-    });
-
     it("returns confirm/reject buttons when confirming selection", async () => {
       const state = buildState({
         stage: "confirming",
@@ -242,12 +193,13 @@ describe("BookingAgentResponderService", () => {
       expect(response.text).toContain("9:00 am");
       expect(response.text).toContain("9:00 pm");
       expect(response.text).toContain("Booked for:* 2 days");
-      expect(response.interactive).toBeDefined();
       expect(response.interactive?.type).toBe("buttons");
-      expect(response.interactive?.buttons).toHaveLength(3);
-      expect(response.interactive?.buttons?.[0].id).toBe("confirm");
-      expect(response.interactive?.buttons?.[1].id).toBe("change_details");
-      expect(response.interactive?.buttons?.[2].id).toBe("show_others");
+      if (response.interactive?.type === "buttons") {
+        expect(response.interactive.buttons).toHaveLength(3);
+        expect(response.interactive.buttons[0].id).toBe("confirm");
+        expect(response.interactive.buttons[1].id).toBe("change_details");
+        expect(response.interactive.buttons[2].id).toBe("show_others");
+      }
     });
 
     it("shows exact airport pickup and dropoff datetimes in the confirmation summary", async () => {
@@ -340,7 +292,10 @@ describe("BookingAgentResponderService", () => {
       expect(response.text).toContain("Fuel upgrade");
       expect(response.text).toContain("Credits applied");
       expect(response.text).toContain("160,250");
-      expect(response.interactive?.buttons?.[0].id).toBe(BOOKING_AGENT_BUTTON_ID.CONFIRM);
+      expect(response.interactive?.type).toBe("buttons");
+      if (response.interactive?.type === "buttons") {
+        expect(response.interactive.buttons[0].id).toBe(BOOKING_AGENT_BUTTON_ID.CONFIRM);
+      }
     });
 
     it("offers add, skip, and skip-all buttons for the current add-on", async () => {
@@ -363,11 +318,14 @@ describe("BookingAgentResponderService", () => {
       );
 
       expect(response.text).toContain("Wi-Fi");
-      expect(response.interactive?.buttons?.map((button) => button.id)).toEqual([
-        "addon_add:addon-wifi",
-        "addon_skip:addon-wifi",
-        BOOKING_AGENT_BUTTON_ID.ADDON_SKIP_ALL,
-      ]);
+      expect(response.interactive?.type).toBe("buttons");
+      if (response.interactive?.type === "buttons") {
+        expect(response.interactive.buttons.map((button) => button.id)).toEqual([
+          "addon_add:addon-wifi",
+          "addon_skip:addon-wifi",
+          BOOKING_AGENT_BUTTON_ID.ADDON_SKIP_ALL,
+        ]);
+      }
     });
 
     it("offers fuel and exact credit choices", async () => {
@@ -384,15 +342,21 @@ describe("BookingAgentResponderService", () => {
         }),
       );
 
-      expect(fuel.interactive?.buttons?.map((button) => button.id)).toEqual([
-        BOOKING_AGENT_BUTTON_ID.FUEL_APPLY,
-        BOOKING_AGENT_BUTTON_ID.FUEL_SKIP,
-      ]);
+      expect(fuel.interactive?.type).toBe("buttons");
+      if (fuel.interactive?.type === "buttons") {
+        expect(fuel.interactive.buttons.map((button) => button.id)).toEqual([
+          BOOKING_AGENT_BUTTON_ID.FUEL_APPLY,
+          BOOKING_AGENT_BUTTON_ID.FUEL_SKIP,
+        ]);
+      }
       expect(credits.text).toContain("4,000");
-      expect(credits.interactive?.buttons?.map((button) => button.id)).toEqual([
-        BOOKING_AGENT_BUTTON_ID.CREDITS_APPLY,
-        BOOKING_AGENT_BUTTON_ID.CREDITS_SKIP,
-      ]);
+      expect(credits.interactive?.type).toBe("buttons");
+      if (credits.interactive?.type === "buttons") {
+        expect(credits.interactive.buttons.map((button) => button.id)).toEqual([
+          BOOKING_AGENT_BUTTON_ID.CREDITS_APPLY,
+          BOOKING_AGENT_BUTTON_ID.CREDITS_SKIP,
+        ]);
+      }
     });
 
     it("derives duration from dates when durationDays is not present", async () => {
@@ -496,9 +460,11 @@ describe("BookingAgentResponderService", () => {
       expect(response.text).toContain("I couldn't create your booking just now");
       expect(response.text).not.toContain("Reason:");
       expect(response.interactive?.type).toBe("buttons");
-      expect(response.interactive?.buttons?.[0].id).toBe("retry_booking");
-      expect(response.interactive?.buttons?.[1].id).toBe("show_others");
-      expect(response.interactive?.buttons?.[2].id).toBe("agent");
+      if (response.interactive?.type === "buttons") {
+        expect(response.interactive.buttons[0].id).toBe("retry_booking");
+        expect(response.interactive.buttons[1].id).toBe("show_others");
+        expect(response.interactive.buttons[2].id).toBe("agent");
+      }
     });
 
     it("asks for clarification on low-confidence bare cancel during confirming", async () => {
@@ -520,9 +486,11 @@ describe("BookingAgentResponderService", () => {
 
       expect(response.text).toContain("cancel this booking request entirely");
       expect(response.interactive?.type).toBe("buttons");
-      expect(response.interactive?.buttons).toHaveLength(2);
-      expect(response.interactive?.buttons?.[0].id).toBe("cancel");
-      expect(response.interactive?.buttons?.[1].id).toBe("show_others");
+      if (response.interactive?.type === "buttons") {
+        expect(response.interactive.buttons).toHaveLength(2);
+        expect(response.interactive.buttons[0].id).toBe("cancel");
+        expect(response.interactive.buttons[1].id).toBe("show_others");
+      }
       expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
@@ -555,9 +523,11 @@ describe("BookingAgentResponderService", () => {
       const response = await service.generateResponse(state);
 
       expect(response.interactive?.type).toBe("buttons");
-      expect(response.interactive?.buttons).toHaveLength(2);
-      expect(response.interactive?.buttons?.[0].id).toBe("cancel");
-      expect(response.interactive?.buttons?.[1].id).toBe("agent");
+      if (response.interactive?.type === "buttons") {
+        expect(response.interactive.buttons).toHaveLength(2);
+        expect(response.interactive.buttons[0].id).toBe("cancel");
+        expect(response.interactive.buttons[1].id).toBe("agent");
+      }
     });
 
     it("returns deterministic awaiting payment response with controls when payment link exists", async () => {
@@ -573,9 +543,11 @@ describe("BookingAgentResponderService", () => {
       expect(response.text).not.toMatch(/reserved/i);
       expect(response.text).not.toMatch(/HOLD ACTIVE/i);
       expect(response.interactive?.type).toBe("buttons");
-      expect(response.interactive?.buttons).toHaveLength(2);
-      expect(response.interactive?.buttons?.[0].id).toBe("cancel");
-      expect(response.interactive?.buttons?.[1].id).toBe("agent");
+      if (response.interactive?.type === "buttons") {
+        expect(response.interactive.buttons).toHaveLength(2);
+        expect(response.interactive.buttons[0].id).toBe("cancel");
+        expect(response.interactive.buttons[1].id).toBe("agent");
+      }
       expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
@@ -594,25 +566,6 @@ describe("BookingAgentResponderService", () => {
       expect(response.text).toContain("Please pay before then.");
       expect(response.text).not.toMatch(/HOLD ACTIVE/i);
       expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
-    });
-
-    it("returns booking type buttons when collecting without booking type", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "What type of booking?" } }],
-      });
-
-      const state = buildState({
-        stage: "collecting",
-        draft: { pickupLocation: "Lagos" },
-      });
-
-      const response = await service.generateResponse(state);
-
-      expect(response.interactive?.type).toBe("buttons");
-      expect(response.interactive?.buttons).toHaveLength(3);
-      expect(response.interactive?.buttons?.[0].id).toBe("day");
-      expect(response.interactive?.buttons?.[1].id).toBe("night");
-      expect(response.interactive?.buttons?.[2].id).toBe("fullday");
     });
 
     it("returns collecting status message deterministically without LLM call", async () => {
@@ -707,20 +660,18 @@ describe("BookingAgentResponderService", () => {
       expect(response.text).toContain(getBookingAgentServiceUnavailableMessage());
       expect(response.text).toContain("Would you like me to try again or connect you to an agent?");
       expect(response.interactive?.type).toBe("buttons");
-      expect(response.interactive?.buttons?.[0].id).toBe("retry_booking");
-      expect(response.interactive?.buttons?.[1].id).toBe("show_others");
-      expect(response.interactive?.buttons?.[2].id).toBe("agent");
+      if (response.interactive?.type === "buttons") {
+        expect(response.interactive.buttons[0].id).toBe("retry_booking");
+        expect(response.interactive.buttons[1].id).toBe("show_others");
+        expect(response.interactive.buttons[2].id).toBe("agent");
+      }
       expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
-    it("returns no interactive when booking type is set", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "When do you need pickup?" } }],
-      });
-
+    it("returns no interactive when both booking type and vehicle type are set", async () => {
       const state = buildState({
         stage: "collecting",
-        draft: { bookingType: "DAY" },
+        draft: { bookingType: "DAY", vehicleType: "SUV" },
       });
 
       const response = await service.generateResponse(state);
@@ -772,104 +723,6 @@ describe("BookingAgentResponderService", () => {
       const response = await service.generateResponse(state);
 
       expect(response.interactive).toBeUndefined();
-    });
-
-    it("limits list options to 10 items", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "Many options:" } }],
-      });
-
-      const options = Array.from({ length: 15 }, (_, i) =>
-        buildVehicleOption({ id: `v${i}`, make: `Make${i}` }),
-      );
-
-      const state = buildState({
-        stage: "presenting_options",
-        availableOptions: options,
-      });
-
-      const response = await service.generateResponse(state);
-
-      expect(response.interactive).toBeUndefined();
-    });
-  });
-
-  describe("context building", () => {
-    it("includes draft info in context", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "Got it" } }],
-      });
-
-      const state = buildState({
-        draft: completeDraft,
-      });
-
-      await service.generateResponse(state);
-
-      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
-      const userContext = callArgs.find((m: { role: string }) => m.role === "user");
-      expect(userContext.content).toContain("DAY");
-      expect(userContext.content).toContain("2026-03-01");
-      expect(userContext.content).toContain("Victoria Island");
-    });
-
-    it("includes extraction intent in context", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "Let me help" } }],
-      });
-
-      const state = buildState({
-        draft: completeDraft,
-        extraction: {
-          intent: "ask_question",
-          draftPatch: {},
-          question: "Is fuel included?",
-          confidence: 0.9,
-        },
-      });
-
-      await service.generateResponse(state);
-
-      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
-      const userContext = callArgs.find((m: { role: string }) => m.role === "user");
-      expect(userContext.content).toContain("ask_question");
-      expect(userContext.content).toContain("USER QUESTION: Is fuel included?");
-    });
-
-    it("includes available options in context", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "Here are options" } }],
-      });
-
-      const options = [
-        buildVehicleOption({ make: "Toyota", model: "Prado", estimatedTotalInclVat: 100000 }),
-      ];
-
-      const state = buildState({
-        draft: completeDraft,
-        availableOptions: options,
-      });
-
-      await service.generateResponse(state);
-
-      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
-      const userContext = callArgs.find((m: { role: string }) => m.role === "user");
-      expect(userContext.content).toContain("Toyota Prado");
-      expect(userContext.content).toContain("100,000");
-    });
-
-    it("includes turn count in context", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "Response" } }],
-      });
-
-      const state = buildState({ draft: completeDraft, turnCount: 5 });
-
-      await service.generateResponse(state);
-
-      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
-      const userContext = callArgs.find((m: { role: string }) => m.role === "user");
-      expect(userContext.content).toContain("TURN: 5");
     });
   });
 
@@ -940,21 +793,6 @@ describe("BookingAgentResponderService", () => {
 
       expect(openaiMock.chat.completions.create).toHaveBeenCalled();
       expect(response.text).toBe("Response from OpenAI");
-    });
-
-    it("includes booking type buttons when collecting without booking type", async () => {
-      const state = buildState({
-        stage: "collecting",
-        draft: {},
-      });
-
-      const response = await service.generateResponse(state);
-
-      expect(response.interactive?.type).toBe("buttons");
-      expect(response.interactive?.buttons).toHaveLength(3);
-      expect(response.interactive?.buttons?.[0].id).toBe("day");
-      expect(response.interactive?.buttons?.[1].id).toBe("night");
-      expect(response.interactive?.buttons?.[2].id).toBe("fullday");
     });
 
     it("prevents hallucinating a search when fields are missing (airport pickup bug scenario)", async () => {

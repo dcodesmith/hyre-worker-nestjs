@@ -190,11 +190,13 @@ export interface VehicleSearchOption {
   searchId?: string;
   make: string;
   model: string;
+  year?: number;
   name: string;
   color: string | null;
   vehicleType: string;
   serviceTier: string;
   imageUrl: string | null;
+  imageUrls?: string[];
   rates: {
     day: number;
     night: number | null;

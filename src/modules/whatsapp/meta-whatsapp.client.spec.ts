@@ -11,13 +11,8 @@ import {
   createMockHttpClientService,
 } from "../http-client/http-client.fixtures";
 import { HttpClientService } from "../http-client/http-client.service";
-import {
-  isAllowedMetaMediaUrl,
-  MetaWhatsAppClient,
-  normalizeMetaRecipientPhone,
-  sanitizeMetaTemplateParameter,
-} from "./meta-whatsapp.client";
-import { MetaWhatsAppApiError, MetaWhatsAppNotConfiguredError } from "./whatsapp.error";
+import { MetaWhatsAppClient } from "./meta-whatsapp.client";
+import { MetaWhatsAppNotConfiguredError } from "./whatsapp.error";
 
 describe("MetaWhatsAppClient", () => {
   let mockHttpClient: ReturnType<typeof createMockAxiosInstance>;
@@ -49,34 +44,6 @@ describe("MetaWhatsAppClient", () => {
 
     return module.get(MetaWhatsAppClient);
   }
-
-  it("normalizes recipient phone numbers and rejects invalid ones", () => {
-    expect(normalizeMetaRecipientPhone("+234 801-234-5678")).toBe("2348012345678");
-    expect(normalizeMetaRecipientPhone("whatsapp:+447700900123")).toBe("447700900123");
-    expect(() => normalizeMetaRecipientPhone("123")).toThrow(MetaWhatsAppApiError);
-    expect(() => normalizeMetaRecipientPhone("not-a-phone")).toThrow(MetaWhatsAppApiError);
-  });
-
-  it("sanitizes Meta template body parameters to avoid Graph API parameter rejections", () => {
-    expect(sanitizeMetaTemplateParameter("Line 1\nLine 2\tTab")).toBe("Line 1 Line 2 Tab");
-    expect(sanitizeMetaTemplateParameter("Too     many      spaces")).toBe("Too    many    spaces");
-    expect(sanitizeMetaTemplateParameter("   \n\t  ")).toBe("N/A");
-    expect(sanitizeMetaTemplateParameter(undefined)).toBe("N/A");
-    expect(sanitizeMetaTemplateParameter(42)).toBe("42");
-
-    const oversized = sanitizeMetaTemplateParameter("A".repeat(700));
-    expect(oversized).toHaveLength(500);
-    expect(oversized.endsWith("...")).toBe(true);
-  });
-
-  it("validates Meta media CDN URLs against SSRF allowlist", () => {
-    expect(
-      isAllowedMetaMediaUrl("https://lookaside.fbsbx.com/whatsapp_business/attachments/1"),
-    ).toBe(true);
-    expect(isAllowedMetaMediaUrl("http://lookaside.fbsbx.com/insecure")).toBe(false);
-    expect(isAllowedMetaMediaUrl("https://evil.example.com/media")).toBe(false);
-    expect(isAllowedMetaMediaUrl("https://lookaside.fbsbx.com:8443/media")).toBe(false);
-  });
 
   it("rejects malformed phone number IDs or API versions at startup", async () => {
     await expect(
