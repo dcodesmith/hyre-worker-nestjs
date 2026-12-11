@@ -1,13 +1,10 @@
 import { Injectable } from "@nestjs/common";
-import { NotificationAudience, NotificationChannel } from "./notification.interface";
+import {
+  NotificationAudience,
+  NotificationChannel,
+  type ResolveRecipientChannelsInput,
+} from "./notification.interface";
 import { deriveNotificationChannels } from "./notification-channel.helper";
-
-export type ResolveRecipientChannelsInput = {
-  audience: NotificationAudience;
-  email?: string;
-  phoneNumber?: string;
-  userId?: string;
-};
 
 @Injectable()
 export class RecipientChannelResolverService {

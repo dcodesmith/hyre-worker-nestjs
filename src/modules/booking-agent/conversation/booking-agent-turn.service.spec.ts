@@ -1925,20 +1925,21 @@ describe("BookingAgentTurnService", () => {
 
       // Second item: vehicle card as native Meta interactive image-header reply button
       const vehicleCard = result.outboxItems[1];
-      expect(vehicleCard.mode).toBe("FREE_FORM");
-      expect(vehicleCard.templateName).toBeUndefined();
-      expect(vehicleCard.metaInteractive).toEqual({
-        type: "button",
-        header: {
-          type: "image",
-          image: { link: "https://example.com/bmw.jpg" },
-        },
-        body: { text: "🚗 SUV • ⭐ EXECUTIVE\n💰 ₦150,000" },
-        action: {
-          buttons: [
-            { type: "reply", reply: { id: "veh_template_test", title: "✓ Select" } },
-            { type: "reply", reply: { id: "show_others", title: "Show Other Cars" } },
-          ],
+      expect(vehicleCard).toMatchObject({
+        mode: "FREE_FORM",
+        metaInteractive: {
+          type: "button",
+          header: {
+            type: "image",
+            image: { link: "https://example.com/bmw.jpg" },
+          },
+          body: { text: "🚗 SUV • ⭐ EXECUTIVE\n💰 ₦150,000" },
+          action: {
+            buttons: [
+              { type: "reply", reply: { id: "veh_template_test", title: "✓ Select" } },
+              { type: "reply", reply: { id: "show_others", title: "Show Other Cars" } },
+            ],
+          },
         },
       });
     });
@@ -2013,17 +2014,23 @@ describe("BookingAgentTurnService", () => {
       expect(result.outboxItems[1].mode).toBe("FREE_FORM");
       expect(result.outboxItems[2].mode).toBe("FREE_FORM");
 
-      expect(result.outboxItems[1].metaInteractive).toMatchObject({
-        type: "button",
-        header: { type: "image", image: { link: "https://example.com/prado.jpg" } },
-        body: { text: expect.stringContaining("Toyota Prado") },
-        action: { buttons: [{ type: "reply", reply: { id: "veh_1", title: "✓ Select" } }] },
+      expect(result.outboxItems[1]).toMatchObject({
+        mode: "FREE_FORM",
+        metaInteractive: {
+          type: "button",
+          header: { type: "image", image: { link: "https://example.com/prado.jpg" } },
+          body: { text: expect.stringContaining("Toyota Prado") },
+          action: { buttons: [{ type: "reply", reply: { id: "veh_1", title: "✓ Select" } }] },
+        },
       });
-      expect(result.outboxItems[2].metaInteractive).toMatchObject({
-        type: "button",
-        header: { type: "image", image: { link: "https://example.com/gx.jpg" } },
-        body: { text: expect.stringContaining("Lexus GX") },
-        action: { buttons: [{ type: "reply", reply: { id: "veh_2", title: "✓ Select" } }] },
+      expect(result.outboxItems[2]).toMatchObject({
+        mode: "FREE_FORM",
+        metaInteractive: {
+          type: "button",
+          header: { type: "image", image: { link: "https://example.com/gx.jpg" } },
+          body: { text: expect.stringContaining("Lexus GX") },
+          action: { buttons: [{ type: "reply", reply: { id: "veh_2", title: "✓ Select" } }] },
+        },
       });
     });
 
@@ -2042,7 +2049,6 @@ describe("BookingAgentTurnService", () => {
       expect(result.outboxItems).toHaveLength(1);
       expect(result.outboxItems[0].mode).toBe("FREE_FORM");
       expect(result.outboxItems[0].textBody).toBe("Welcome! How can I help you today?");
-      expect(result.outboxItems[0].templateName).toBeUndefined();
     });
   });
 

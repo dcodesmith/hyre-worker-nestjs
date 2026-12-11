@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import type { JobsOptions } from "bullmq";
 
 export const WHATSAPP_SERVICE_WINDOW_HOURS = 24;
@@ -39,6 +40,28 @@ export const WHATSAPP_OUTBOX_QUEUE_JOB_OPTIONS: Pick<
   attempts: WHATSAPP_OUTBOX_MAX_ATTEMPTS,
   backoff: { type: "exponential", delay: WHATSAPP_OUTBOX_BASE_RETRY_MS },
 };
+
+export const INBOUND_MESSAGE_CONTEXT_SELECT = Prisma.validator<Prisma.WhatsAppMessageSelect>()({
+  id: true,
+  conversationId: true,
+  direction: true,
+  kind: true,
+  body: true,
+  mediaUrl: true,
+  mediaContentType: true,
+  status: true,
+  rawPayload: true,
+  conversation: {
+    select: {
+      id: true,
+      phoneE164: true,
+      profileName: true,
+      status: true,
+      windowExpiresAt: true,
+      lastInboundAt: true,
+    },
+  },
+});
 
 export function computeOutboxRetryDelayMs(attemptsMade: number): number {
   const cappedAttempts = Math.max(1, Math.min(attemptsMade, WHATSAPP_OUTBOX_MAX_ATTEMPTS));

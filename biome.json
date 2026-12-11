@@ -30,7 +30,15 @@
         "useImportType": "off",
         "noParameterProperties": "off",
         "useLiteralEnumMembers": "warn",
-        "useNamingConvention": "off"
+        "useNamingConvention": "off",
+        "noRestrictedGlobals": {
+          "level": "error",
+          "options": {
+            "deniedGlobals": {
+              "fetch": "Use HttpClientService (src/modules/http-client/http-client.service.ts) instead of raw fetch()."
+            }
+          }
+        }
       },
       "suspicious": {
         "noExplicitAny": "warn"
@@ -50,14 +58,18 @@
     "formatter": {
       "quoteStyle": "double"
     },
-    "globals": [
-      "beforeEach",
-      "afterEach",
-      "describe",
-      "test",
-      "expect",
-      "it",
-      "jest"
-    ]
-  }
+    "globals": ["beforeEach", "afterEach", "describe", "test", "expect", "it", "jest"]
+  },
+  "overrides": [
+    {
+      "includes": ["**/*.spec.ts", "test/**/*.ts", "scripts/**/*.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": "off"
+          }
+        }
+      }
+    }
+  ]
 }

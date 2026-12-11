@@ -10,7 +10,7 @@ import {
 } from "./conversation.const";
 import type {
   AgentResponse,
-  BookingAgentOutboxItem,
+  FreeFormOutboxInput,
   InteractivePayload,
   OutboxStateContext,
   PayNowCheckoutConfig,
@@ -103,7 +103,7 @@ function toMetaInteractivePayload(
 function buildVehicleCardOutboxItems(
   state: OutboxStateContext,
   response: AgentResponse,
-): BookingAgentOutboxItem[] | null {
+): FreeFormOutboxInput[] | null {
   if (!response.vehicleCards || response.vehicleCards.length === 0) {
     return null;
   }
@@ -120,7 +120,7 @@ function buildVehicleCardOutboxItems(
     return null;
   }
 
-  const introItem: BookingAgentOutboxItem = {
+  const introItem: FreeFormOutboxInput = {
     conversationId: state.conversationId,
     dedupeKey: `booking-agent:${state.inboundMessageId}:intro`,
     mode: BOOKING_AGENT_OUTBOUND_MODE.FREE_FORM,
@@ -128,7 +128,7 @@ function buildVehicleCardOutboxItems(
   };
 
   const singleResult = resolvedCards.length === 1;
-  const cardItems: BookingAgentOutboxItem[] = resolvedCards.map(({ card, vehicle }, index) => {
+  const cardItems: FreeFormOutboxInput[] = resolvedCards.map(({ card, vehicle }, index) => {
     const buttons = [
       {
         type: "reply" as const,
@@ -180,7 +180,7 @@ export function buildOutboxItems(
   state: OutboxStateContext,
   response: AgentResponse,
   payNow: PayNowCheckoutConfig = { checkoutHost: "" },
-): BookingAgentOutboxItem[] {
+): FreeFormOutboxInput[] {
   const vehicleItems = buildVehicleCardOutboxItems(state, response);
   if (vehicleItems) {
     return vehicleItems;

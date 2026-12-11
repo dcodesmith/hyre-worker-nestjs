@@ -1,6 +1,7 @@
-import type { WhatsAppDeliveryMode, WhatsAppMessageKind } from "@prisma/client";
+import type { Prisma, WhatsAppMessageKind } from "@prisma/client";
 import { ExtractedAiSearchParams } from "../ai-search/ai-search.interface";
 import type { MetaInteractiveMessagePayload } from "../whatsapp/whatsapp.interface";
+import type { INBOUND_MESSAGE_CONTEXT_SELECT } from "./booking-agent.const";
 
 export interface MetaWebhookContact {
   wa_id?: string;
@@ -119,15 +120,24 @@ export type WhatsAppAgentJobData =
   | ProcessWhatsAppInactivityNudgeJobData
   | ProcessWhatsAppInactivityClearJobData;
 
-export interface CreateOutboxInput {
+export interface FreeFormOutboxInput {
   conversationId: string;
   dedupeKey: string;
-  mode: WhatsAppDeliveryMode;
-  textBody?: string;
+  mode: "FREE_FORM";
+  textBody: string;
   metaInteractive?: MetaInteractiveMessagePayload;
-  templateName?: string;
-  templateVariables?: Record<string, string | number>;
 }
+
+export interface TemplateOutboxInput {
+  conversationId: string;
+  dedupeKey: string;
+  mode: "TEMPLATE";
+  templateName: string;
+  templateVariables?: Record<string, string | number>;
+  textBody?: string;
+}
+
+export type CreateOutboxInput = FreeFormOutboxInput | TemplateOutboxInput;
 
 export interface OutboxDispatchPayload {
   id: string;
@@ -170,6 +180,10 @@ export interface InboundMessageContext {
   kind: WhatsAppMessageKind;
   interactive?: InteractiveReply;
 }
+
+export type InboundMessageContextRecord = Prisma.WhatsAppMessageGetPayload<{
+  select: typeof INBOUND_MESSAGE_CONTEXT_SELECT;
+}>;
 
 export interface VehicleSearchOption {
   id: string;

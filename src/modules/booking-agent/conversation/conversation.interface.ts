@@ -9,7 +9,11 @@ import type {
 } from "../booking-agent.interface";
 import { BOOKING_AGENT_ANY_VEHICLE_PREFERENCE } from "./conversation.const";
 
-export type { InteractiveReply, VehicleSearchOption } from "../booking-agent.interface";
+export type {
+  FreeFormOutboxInput,
+  InteractiveReply,
+  VehicleSearchOption,
+} from "../booking-agent.interface";
 
 export interface BookingDraft {
   bookingType?: BookingType;
@@ -242,6 +246,13 @@ export interface BuildResponderUserContextOptions {
   maxOptionContextItems: number;
 }
 
+export interface NormalizedActionError {
+  errorName: string;
+  errorMessage: string;
+  errorCode?: string;
+  stackSnippet?: string;
+}
+
 export interface PersistedState {
   messages: ConversationMessage[];
   draft: BookingDraft;
@@ -296,21 +307,4 @@ function toOptionalVehicleType(
   value: BookingDraft["vehicleType"],
 ): ExtractedAiSearchParams["vehicleType"] {
   return value === BOOKING_AGENT_ANY_VEHICLE_PREFERENCE ? undefined : value;
-}
-
-export function convertFromExtractedParams(params: ExtractedAiSearchParams): Partial<BookingDraft> {
-  return {
-    color: params.color,
-    make: params.make,
-    model: params.model,
-    vehicleType: params.vehicleType,
-    serviceTier: params.serviceTier,
-    pickupDate: params.from,
-    dropoffDate: params.to,
-    bookingType: params.bookingType,
-    pickupTime: params.pickupTime,
-    pickupLocation: params.pickupLocation,
-    dropoffLocation: params.dropoffLocation,
-    flightNumber: params.flightNumber,
-  };
 }

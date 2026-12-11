@@ -41,7 +41,15 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Run Biome lint & format check
+        run: pnpm run check
+
       - name: Run type-check (pretype-check runs prisma generate)
         env:
           DATABASE_URL: ${{ env.CI_DATABASE_URL }}
         run: pnpm run type-check
+
+      - name: Run dead-code check (Knip)
+        env:
+          DATABASE_URL: ${{ env.CI_DATABASE_URL }}
+        run: pnpm run deadcode

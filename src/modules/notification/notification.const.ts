@@ -1,6 +1,3 @@
-import { NotificationChannel } from "./notification.interface";
-
-export const DEFAULT_CHANNELS = [NotificationChannel.EMAIL, NotificationChannel.WHATSAPP];
 export const HIGH_PRIORITY_JOB_OPTIONS = { priority: 1 };
 export const SEND_NOTIFICATION_JOB_NAME = "send-notification";
 export {

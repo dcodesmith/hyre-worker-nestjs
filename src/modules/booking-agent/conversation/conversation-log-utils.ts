@@ -1,13 +1,7 @@
 import { getErrorMessage } from "../../../common/logging/error-logging.helper";
+import type { NormalizedActionError } from "./conversation.interface";
 
 const STACK_SNIPPET_MAX_CHARS = 600;
-
-export interface NormalizedActionError {
-  errorName: string;
-  errorMessage: string;
-  errorCode?: string;
-  stackSnippet?: string;
-}
 
 export function normalizeActionError(error: unknown): NormalizedActionError {
   if (!(error instanceof Error)) {

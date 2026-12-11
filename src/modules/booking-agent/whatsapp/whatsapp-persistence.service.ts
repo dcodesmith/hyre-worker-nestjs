@@ -9,42 +9,18 @@ import {
 import { PinoLogger } from "nestjs-pino";
 import { DatabaseService } from "../../database/database.service";
 import {
+  INBOUND_MESSAGE_CONTEXT_SELECT,
   WHATSAPP_OUTBOX_PROCESSING_TTL_MS,
   WHATSAPP_PROCESSING_LOCK_TTL_MS,
 } from "../booking-agent.const";
 import type {
   CreateOutboxInput,
+  InboundMessageContextRecord,
   MarkOutboxSentInput,
   MetaWebhookInboundMessage,
   MetaWebhookStatus,
   ProcessWhatsAppAccountLinkNotificationJobData,
 } from "../booking-agent.interface";
-
-export const INBOUND_MESSAGE_CONTEXT_SELECT = Prisma.validator<Prisma.WhatsAppMessageSelect>()({
-  id: true,
-  conversationId: true,
-  direction: true,
-  kind: true,
-  body: true,
-  mediaUrl: true,
-  mediaContentType: true,
-  status: true,
-  rawPayload: true,
-  conversation: {
-    select: {
-      id: true,
-      phoneE164: true,
-      profileName: true,
-      status: true,
-      windowExpiresAt: true,
-      lastInboundAt: true,
-    },
-  },
-});
-
-export type InboundMessageContextRecord = Prisma.WhatsAppMessageGetPayload<{
-  select: typeof INBOUND_MESSAGE_CONTEXT_SELECT;
-}>;
 
 function mapMetaDeliveryStatus(status: string): WhatsAppMessageStatus | null {
   switch (status.toLowerCase()) {
@@ -381,14 +357,16 @@ export class WhatsAppPersistenceService {
         mode: input.mode,
         textBody: input.textBody ?? null,
         mediaUrl: null,
-        templateName: input.templateName ?? null,
+        templateName: input.mode === "TEMPLATE" ? input.templateName : null,
         maxAttempts,
-        templateVariables: input.templateVariables
-          ? (input.templateVariables as unknown as Prisma.InputJsonValue)
-          : undefined,
-        payload: input.metaInteractive
-          ? ({ interactive: input.metaInteractive } as unknown as Prisma.InputJsonValue)
-          : undefined,
+        templateVariables:
+          input.mode === "TEMPLATE" && input.templateVariables
+            ? (input.templateVariables as unknown as Prisma.InputJsonValue)
+            : undefined,
+        payload:
+          input.mode === "FREE_FORM" && input.metaInteractive
+            ? ({ interactive: input.metaInteractive } as unknown as Prisma.InputJsonValue)
+            : undefined,
         updatedAt: now,
       },
       select: { id: true },

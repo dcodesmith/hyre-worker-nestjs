@@ -56,16 +56,23 @@ export type FlightNotificationType =
   | NotificationType.FLIGHT_ASSIGNMENT_SNAPSHOT
   | NotificationType.AIRPORT_SCHEDULE_CONFLICT;
 
-export interface EmailNotificationData {
-  to: string;
-  subject: string;
-  html: string;
+export interface ResolveRecipientChannelsInput {
+  audience: NotificationAudience;
+  email?: string;
+  phoneNumber?: string;
+  userId?: string;
 }
 
-export interface WhatsAppNotificationData {
-  to: string;
-  templateKey: string;
-  variables: Record<string, string | number>;
+/**
+ * Context required to resolve push delivery for booking reminders.
+ *
+ * `NormalisedBookingLegDetails` is template-only, so callers must explicitly
+ * pass the operational user IDs.
+ * Making this required prevents accidental push omission on the reminder path.
+ */
+export interface ReminderRecipientContext {
+  customerUserId?: string;
+  chauffeurUserId?: string;
 }
 
 export interface NotificationJobData {

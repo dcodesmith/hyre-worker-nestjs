@@ -34,16 +34,15 @@ import {
   PayoutStatusChangedNotificationParams,
   ReferralRewardReleasedNotificationParams,
   RefundStatusChangedNotificationParams,
+  type ReminderRecipientContext,
+  type ResolveRecipientChannelsInput,
   ReviewReceivedNotificationParams,
 } from "./notification.interface";
 import {
   createBookingNotificationData,
   createReferralsNotificationData,
 } from "./notification-target";
-import {
-  RecipientChannelResolverService,
-  type ResolveRecipientChannelsInput,
-} from "./recipient-channel-resolver.service";
+import { RecipientChannelResolverService } from "./recipient-channel-resolver.service";
 import {
   BOOKING_CANCELLED_TEMPLATE_KIND,
   BOOKING_CONFIRMED_TEMPLATE_KIND,
@@ -59,18 +58,6 @@ import {
   RecipientType,
 } from "./template-data.interface";
 import { WhatsAppService } from "./whatsapp.service";
-
-/**
- * Context required to resolve push delivery for booking reminders.
- *
- * `NormalisedBookingLegDetails` is template-only, so callers must explicitly
- * pass the operational user IDs.
- * Making this required prevents accidental push omission on the reminder path.
- */
-export type ReminderRecipientContext = {
-  customerUserId?: string;
-  chauffeurUserId?: string;
-};
 
 @Injectable()
 export class NotificationService {
