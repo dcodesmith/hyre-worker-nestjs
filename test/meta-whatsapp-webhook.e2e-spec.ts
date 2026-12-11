@@ -23,11 +23,13 @@ import {
 } from "../src/config/constants";
 import type { EnvConfig } from "../src/config/env.config";
 import { AuthEmailService } from "../src/modules/auth/auth-email.service";
+import { WhatsAppProcessor } from "../src/modules/booking-agent/whatsapp/whatsapp.processor";
 import { WhatsAppIngressService } from "../src/modules/booking-agent/whatsapp/whatsapp-ingress.service";
 import { WhatsAppPersistenceService } from "../src/modules/booking-agent/whatsapp/whatsapp-persistence.service";
 import { WhatsAppSenderService } from "../src/modules/booking-agent/whatsapp/whatsapp-sender.service";
 import { DatabaseService } from "../src/modules/database/database.service";
 import { createAxiosErrorWithResponse } from "../src/modules/http-client/http-client.fixtures";
+import { NotificationProcessor } from "../src/modules/notification/notification.processor";
 import { MetaWhatsAppClient } from "../src/modules/whatsapp/meta-whatsapp.client";
 import type { MetaInteractiveMessagePayload } from "../src/modules/whatsapp/whatsapp.interface";
 
@@ -56,6 +58,12 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
       .compile();
 
     app = moduleFixture.createNestApplication({ logger: false, rawBody: true });
+
+    // Isolate Meta HTTP spy assertions from stale BullMQ jobs left in the
+    // shared worker Redis DB by earlier E2E files.
+    vi.spyOn(app.get(NotificationProcessor), "process").mockResolvedValue([]);
+    vi.spyOn(app.get(WhatsAppProcessor), "process").mockResolvedValue({ success: true });
+
     await app.init();
 
     const whatsappQueue = app.get(getQueueToken(WHATSAPP_AGENT_QUEUE));

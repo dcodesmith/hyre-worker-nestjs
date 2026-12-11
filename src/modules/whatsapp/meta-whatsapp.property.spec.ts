@@ -640,15 +640,20 @@ describe("Meta WhatsApp property, fuzz, and contract tests", () => {
 
   it("normalizeMetaWhatsAppPhone, buildMetaInboundDedupeKey, and parseInteractiveReply uphold format invariants", () => {
     fc.assert(
-      fc.property(fc.option(fc.string({ maxLength: 32 }), { nil: undefined }), (rawPhone) => {
-        const normalized = normalizeMetaWhatsAppPhone(rawPhone);
-        const digits = rawPhone?.replaceAll(/\D/g, "") ?? "";
-        if (digits.length >= 7 && digits.length <= 15) {
-          expect(normalized).toBe(`+${digits}`);
-        } else {
-          expect(normalized).toBeNull();
-        }
-      }),
+      fc.property(
+        fc.option(fc.oneof(fc.string({ maxLength: 32 }), fc.stringMatching(/^\+?\d{5,17}$/)), {
+          nil: undefined,
+        }),
+        (rawPhone) => {
+          const normalized = normalizeMetaWhatsAppPhone(rawPhone);
+          const digits = rawPhone?.replaceAll(/\D/g, "") ?? "";
+          if (digits.length >= 8 && digits.length <= 15) {
+            expect(normalized).toBe(`+${digits}`);
+          } else {
+            expect(normalized).toBeNull();
+          }
+        },
+      ),
       { numRuns: 250 },
     );
 
