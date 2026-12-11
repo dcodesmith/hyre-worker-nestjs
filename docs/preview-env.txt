@@ -18,6 +18,7 @@ Required GitHub repository variables
 ------------------------------------
 
 - `NEON_PROJECT_ID`
+- `META_WHATSAPP_PHONE_NUMBER_ID`
 
 Required GitHub repository secrets
 ----------------------------------

@@ -170,18 +170,24 @@ export class SearchAction {
 
       const hasStrictVehicleFilters = this.hasStrictVehicleFilters(validatedDraft);
       const allowAlternativeMatches = this.shouldAllowAlternativeMatches(state.preferences);
+      const rejectedIds = new Set(state.preferences.rejectedVehicleIds ?? []);
+      const remainingExactMatches =
+        rejectedIds.size > 0
+          ? searchResult.exactMatches.filter((option) => !rejectedIds.has(option.id))
+          : searchResult.exactMatches;
+      const remainingAlternatives =
+        rejectedIds.size > 0
+          ? searchResult.alternatives.filter((option) => !rejectedIds.has(option.id))
+          : searchResult.alternatives;
+
       const shouldSuppressAlternatives =
-        searchResult.exactMatches.length === 0 &&
-        searchResult.alternatives.length > 0 &&
+        remainingExactMatches.length === 0 &&
+        remainingAlternatives.length > 0 &&
         hasStrictVehicleFilters &&
         !allowAlternativeMatches;
 
-      const rejectedIds = new Set(state.preferences.rejectedVehicleIds ?? []);
       const combinedMatches = [...searchResult.exactMatches, ...searchResult.alternatives];
-      const unrejectedMatches =
-        rejectedIds.size > 0
-          ? combinedMatches.filter((option) => !rejectedIds.has(option.id))
-          : combinedMatches;
+      const unrejectedMatches = [...remainingExactMatches, ...remainingAlternatives];
       const candidateOptions = unrejectedMatches.length > 0 ? unrejectedMatches : combinedMatches;
 
       const options: VehicleSearchOption[] = shouldSuppressAlternatives
@@ -192,8 +198,8 @@ export class SearchAction {
 
       this.logger.info(
         {
-          exactMatchCount: searchResult.exactMatches.length,
-          alternativeCount: searchResult.alternatives.length,
+          exactMatchCount: remainingExactMatches.length,
+          alternativeCount: remainingAlternatives.length,
           totalOptions: options.length,
           newStage,
           optionDetails: options.map((o) => ({
@@ -208,8 +214,8 @@ export class SearchAction {
 
       const noResultsMessage = this.buildSearchStatusMessage({
         optionsCount: options.length,
-        exactMatchCount: searchResult.exactMatches.length,
-        alternativeCount: searchResult.alternatives.length,
+        exactMatchCount: remainingExactMatches.length,
+        alternativeCount: remainingAlternatives.length,
         shouldSuppressAlternatives,
         draft: validatedDraft,
       });

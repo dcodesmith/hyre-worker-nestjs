@@ -82,6 +82,10 @@ export function resolveSelection(
     .replace(/\s+one$/, "")
     .trim();
 
+  if (!stripped) {
+    return null;
+  }
+
   const ordinalMatch = /^(\d+)(?:st|nd|rd|th)?$/.exec(stripped);
   if (ordinalMatch) {
     const index = Number.parseInt(ordinalMatch[1], 10) - 1;

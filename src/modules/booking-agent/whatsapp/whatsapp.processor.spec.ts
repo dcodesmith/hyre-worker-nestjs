@@ -835,9 +835,10 @@ describe("WhatsAppProcessor", () => {
     );
   });
 
-  it("clears Redis state and cancels inactivity jobs when booking payment is confirmed", async () => {
+  it("clears Redis state and cancels inactivity jobs under conversation lock when booking payment is confirmed", async () => {
     const removeNudge = vi.fn().mockResolvedValue(undefined);
     const removeClear = vi.fn().mockResolvedValue(undefined);
+    persistenceService.acquireProcessingLock.mockResolvedValue(true);
     bookingAgentStateService.findConversationIdByBookingId.mockResolvedValue("conv-paid-1");
     whatsappAgentQueue.getJob
       .mockResolvedValueOnce({ remove: removeNudge })
@@ -848,11 +849,19 @@ describe("WhatsAppProcessor", () => {
     expect(bookingAgentStateService.findConversationIdByBookingId).toHaveBeenCalledWith(
       "booking-paid-1",
     );
+    expect(persistenceService.acquireProcessingLock).toHaveBeenCalledWith(
+      "conv-paid-1",
+      expect.any(String),
+    );
     expect(removeNudge).toHaveBeenCalledTimes(1);
     expect(removeClear).toHaveBeenCalledTimes(1);
     expect(bookingAgentStateService.clearStateForBooking).toHaveBeenCalledWith(
       "conv-paid-1",
       "booking-paid-1",
+    );
+    expect(persistenceService.releaseProcessingLock).toHaveBeenCalledWith(
+      "conv-paid-1",
+      expect.any(String),
     );
   });
 

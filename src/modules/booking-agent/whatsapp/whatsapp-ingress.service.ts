@@ -82,6 +82,7 @@ export class WhatsAppIngressService {
         },
         "Failed to persist Meta WhatsApp delivery status update",
       );
+      throw error;
     }
   }
 

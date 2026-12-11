@@ -98,18 +98,32 @@ export class WhatsAppProcessor extends WorkerHost {
         return;
       }
 
-      const cleared = await this.bookingAgentStateService.clearStateForBooking(
-        conversationId,
-        payload.bookingId,
-      );
-      if (!cleared) {
+      const lockToken = randomUUID();
+      const lockAcquired = await this.acquireProcessingLockWithBackoff(conversationId, lockToken);
+      if (!lockAcquired) {
+        this.logger.warn(
+          { conversationId, bookingId: payload.bookingId },
+          "Skipped WhatsApp booking-agent cleanup after payment confirmation; conversation lock busy",
+        );
         return;
       }
-      await this.cancelPendingInactivityJobs(conversationId);
-      this.logger.info(
-        { conversationId, bookingId: payload.bookingId },
-        "Cleared WhatsApp booking-agent state and inactivity timers after payment confirmation",
-      );
+
+      try {
+        const cleared = await this.bookingAgentStateService.clearStateForBooking(
+          conversationId,
+          payload.bookingId,
+        );
+        if (!cleared) {
+          return;
+        }
+        await this.cancelPendingInactivityJobs(conversationId);
+        this.logger.info(
+          { conversationId, bookingId: payload.bookingId },
+          "Cleared WhatsApp booking-agent state and inactivity timers after payment confirmation",
+        );
+      } finally {
+        await this.persistenceService.releaseProcessingLock(conversationId, lockToken);
+      }
     } catch (error) {
       this.logger.warn(
         { bookingId: payload.bookingId, err: toLogError(error) },
