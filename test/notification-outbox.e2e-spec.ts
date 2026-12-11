@@ -26,6 +26,7 @@ import type {
   NotificationResult,
 } from "../src/modules/notification/notification.interface";
 import { NotificationProcessor } from "../src/modules/notification/notification.processor";
+import { NotificationOutboxScheduler } from "../src/modules/notification/notification-outbox.scheduler";
 import { NotificationOutboxService } from "../src/modules/notification/notification-outbox.service";
 import { PushService } from "../src/modules/notification/push.service";
 import { WhatsAppService } from "../src/modules/notification/whatsapp.service";
@@ -203,6 +204,8 @@ describe("Notification outbox round-trip (e2e)", () => {
     })
       .overrideProvider(AuthEmailService)
       .useValue({ sendOTPEmail: vi.fn().mockResolvedValue(undefined) })
+      .overrideProvider(NotificationOutboxScheduler)
+      .useValue({ processNotificationOutbox: vi.fn() })
       .compile();
 
     app = moduleFixture.createNestApplication({ logger: false });

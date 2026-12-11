@@ -113,8 +113,8 @@ export class PaymentController {
   @Header("Referrer-Policy", "no-referrer")
   handlePaymentCallback(@Query("status") status?: unknown): string {
     const whatsappDigits = (
-      this.configService.get("WHATSAPP_BUSINESS_NUMBER", { infer: true }) ??
-      this.configService.get("TWILIO_WHATSAPP_NUMBER", { infer: true })
+      this.configService.get("TWILIO_WHATSAPP_NUMBER", { infer: true }) ??
+      this.configService.get("WHATSAPP_BUSINESS_NUMBER", { infer: true })
     )?.replaceAll(/\D/g, "");
     const whatsappUrl = whatsappDigits ? `https://wa.me/${whatsappDigits}` : null;
     const websiteUrl = this.configService.get("WEBSITE_URL", { infer: true });
