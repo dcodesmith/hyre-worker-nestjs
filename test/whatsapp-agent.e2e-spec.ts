@@ -7,8 +7,16 @@ import { AuthEmailService } from "../src/modules/auth/auth-email.service";
 import { BookingAgentOrchestratorService } from "../src/modules/booking-agent/booking-agent-orchestrator.service";
 import { BookingAgentExtractorService } from "../src/modules/booking-agent/conversation/booking-agent-extractor.service";
 import { BookingAgentStateService } from "../src/modules/booking-agent/conversation/booking-agent-state.service";
-import { isBookingAgentServiceUnavailableMessage } from "../src/modules/booking-agent/conversation/conversation.const";
+import {
+  buildBookingAgentStateKey,
+  isBookingAgentServiceUnavailableMessage,
+} from "../src/modules/booking-agent/conversation/conversation.const";
+import { BookingAgentStateLoadFailedException } from "../src/modules/booking-agent/conversation/conversation.error";
 import type { BookingAgentState } from "../src/modules/booking-agent/conversation/conversation.interface";
+import {
+  BOOKING_AGENT_REDIS_CLIENT,
+  type BookingAgentRedisClient,
+} from "../src/modules/booking-agent/conversation/conversation.tokens";
 import { DatabaseService } from "../src/modules/database/database.service";
 import { GooglePlacesService } from "../src/modules/maps/google-places.service";
 import { OPENAI_SDK_CLIENT } from "../src/modules/openai-sdk/openai-sdk.tokens";
@@ -1105,5 +1113,78 @@ describe("Booking Agent", () => {
     expect(persisted?.draft.dropoffDate).toBe(FUTURE_NEXT_DAY_DROPOFF_DATE);
     expect(persisted?.draft.dropoffLocation).toBe(persisted?.draft.pickupLocation);
     expect(openaiService.chat.completions.create).not.toHaveBeenCalled();
+  });
+
+  it("handles media fallback and real-Redis booking reverse index, partial hydration, and corrupt-state errors", async () => {
+    const conversationId = `conv_media_state_${Date.now()}`;
+    const stateService = app.get(BookingAgentStateService);
+    const redis = app.get<BookingAgentRedisClient>(BOOKING_AGENT_REDIS_CLIENT);
+
+    // Media fallback bypasses extractor/LLM for untranscribed audio/image/document.
+    const mediaResult = await orchestratorService.decide({
+      messageId: "msg_media_1",
+      conversationId,
+      body: "",
+      kind: WhatsAppMessageKind.AUDIO,
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    expect(mediaResult.enqueueOutbox[0]?.dedupeKey).toBe("media-fallback:msg_media_1");
+    expect(extractorService.extract).not.toHaveBeenCalled();
+
+    // Real Redis saveState + reverse booking index + clearStateForBooking (matching vs newer draft).
+    const baseState = stateService.createInitialState(conversationId, "msg_1", "book", null);
+    await stateService.saveState(conversationId, {
+      ...baseState,
+      stage: "awaiting_payment",
+      bookingId: "booking_old",
+      holdId: "booking_old",
+      paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/old",
+    });
+    expect(await stateService.findConversationIdByBookingId("booking_old")).toBe(conversationId);
+
+    // Overwrite with a newer draft (bookingId = null): clearing booking_old keeps the newer draft.
+    const newerMerged = stateService.mergeWithExisting(
+      { stage: "collecting", draft: { pickupLocation: "Ikoyi" }, turnCount: 1 },
+      conversationId,
+      "msg_2",
+      "new trip",
+      null,
+    );
+    await stateService.saveState(conversationId, newerMerged);
+    expect(await stateService.clearStateForBooking(conversationId, "booking_old")).toBe(false);
+    expect(await stateService.findConversationIdByBookingId("booking_old")).toBeNull();
+    expect((await stateService.loadState(conversationId))?.draft.pickupLocation).toBe("Ikoyi");
+
+    // Matching bookingId deletes both conversation state and reverse index.
+    await stateService.saveState(conversationId, {
+      ...baseState,
+      stage: "awaiting_payment",
+      bookingId: "booking_match",
+      holdId: "booking_match",
+    });
+    expect(await stateService.clearStateForBooking(conversationId, "booking_match")).toBe(true);
+    expect(await stateService.loadState(conversationId)).toBeNull();
+    expect(await stateService.findConversationIdByBookingId("booking_match")).toBeNull();
+
+    // Partial locationValidation hydration + corrupt JSON error on real Redis.
+    const stateKey = buildBookingAgentStateKey(conversationId);
+    await redis.setex(
+      stateKey,
+      60,
+      JSON.stringify({
+        stage: "collecting",
+        draft: { pickupLocation: "Ikoyi" },
+        locationValidation: { pickup: { status: "valid", rawInput: "Ikoyi" } },
+      }),
+    );
+    const hydrated = await stateService.loadState(conversationId);
+    expect(hydrated?.locationValidation?.pickup.status).toBe("valid");
+    expect(hydrated?.locationValidation?.dropoff.status).toBe("unvalidated");
+
+    await redis.setex(stateKey, 60, "{corrupt json");
+    await expect(stateService.loadState(conversationId)).rejects.toBeInstanceOf(
+      BookingAgentStateLoadFailedException,
+    );
+    await stateService.clearState(conversationId);
   });
 });

@@ -4,7 +4,12 @@ import { maskPhone } from "../../shared/helper";
 import type { MetaWebhookPayload } from "../booking-agent/booking-agent.interface";
 import { buildOutboxItems } from "../booking-agent/conversation/booking-agent-outbox.builder";
 import { buildVehicleOption } from "../booking-agent/conversation/conversation.factory";
-import { extractMetaWebhookEvents } from "../booking-agent/whatsapp/whatsapp-agent.utils";
+import {
+  buildMetaInboundDedupeKey,
+  extractMetaWebhookEvents,
+  normalizeMetaWhatsAppPhone,
+  parseInteractiveReply,
+} from "../booking-agent/whatsapp/whatsapp-agent.utils";
 import { toOrderedBodyParameters } from "../notification/whatsapp.service";
 import {
   isAllowedMetaMediaUrl,
@@ -630,6 +635,68 @@ describe("Meta WhatsApp property, fuzz, and contract tests", () => {
         },
       ),
       { numRuns: 150 },
+    );
+  });
+
+  it("normalizeMetaWhatsAppPhone, buildMetaInboundDedupeKey, and parseInteractiveReply uphold format invariants", () => {
+    fc.assert(
+      fc.property(fc.option(fc.string({ maxLength: 32 }), { nil: undefined }), (rawPhone) => {
+        const normalized = normalizeMetaWhatsAppPhone(rawPhone);
+        const digits = rawPhone?.replaceAll(/\D/g, "") ?? "";
+        if (digits.length >= 7 && digits.length <= 15) {
+          expect(normalized).toBe(`+${digits}`);
+        } else {
+          expect(normalized).toBeNull();
+        }
+      }),
+      { numRuns: 250 },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.option(fc.stringMatching(/^[A-Za-z0-9._-]{1,40}$/), { nil: undefined }),
+        fc.string({ maxLength: 80 }),
+        (id, body) => {
+          const payload = id ? { id, text: { body } } : { from: "2348012345678", text: { body } };
+          const key = buildMetaInboundDedupeKey(payload);
+          expect(key).toBe(buildMetaInboundDedupeKey(payload));
+          if (id) {
+            expect(key).toBe(`meta:inbound:id:${id}`);
+          } else {
+            expect(key).toMatch(/^meta:inbound:hash:[a-f0-9]{64}$/);
+          }
+        },
+      ),
+      { numRuns: 200 },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^[A-Za-z0-9:_-]{1,32}$/),
+        fc.string({ minLength: 1, maxLength: 40 }).filter((s) => s.trim().length > 0),
+        (id, title) => {
+          expect(
+            parseInteractiveReply({
+              interactive: { type: "button_reply", button_reply: { id, title } },
+            }),
+          ).toEqual({ type: "button", buttonId: id, title });
+
+          expect(
+            parseInteractiveReply({
+              interactive: { type: "list_reply", list_reply: { id, title } },
+            }),
+          ).toEqual({ type: "list_reply", listRowId: id, title });
+
+          expect(parseInteractiveReply({ button: { payload: id, text: title } })).toEqual({
+            type: "button",
+            buttonId: id,
+            title,
+          });
+
+          expect(parseInteractiveReply({ text: { body: title } })).toBeNull();
+        },
+      ),
+      { numRuns: 200 },
     );
   });
 });

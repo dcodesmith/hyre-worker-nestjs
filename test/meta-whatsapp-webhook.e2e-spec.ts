@@ -6,6 +6,10 @@ import { Test, type TestingModule } from "@nestjs/testing";
 import {
   WhatsAppConversationStatus,
   WhatsAppDeliveryMode,
+  WhatsAppLinkStatus,
+  WhatsAppMessageDirection,
+  WhatsAppMessageKind,
+  WhatsAppMessageStatus,
   WhatsAppOutboxStatus,
 } from "@prisma/client";
 import type { AxiosInstance } from "axios";
@@ -778,5 +782,148 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
     expect(saved).toHaveLength(2);
     expect(saved.find((m) => m.providerMessageSid === listWamid)?.body).toBe("SUV");
     expect(saved.find((m) => m.providerMessageSid === btnWamid)?.body).toBe("More Photos");
+  });
+
+  it("synchronizes verified phone identity (link, relink, unlink, revoke), link notifications, and inbound context guards in Postgres", async () => {
+    const suffix = String(Date.now()).slice(-6);
+    const phone = `+23480777${suffix}`;
+    const user1Email = `wa-sync-1-${suffix}@tripdly.test`;
+    const user2Email = `wa-sync-2-${suffix}@tripdly.test`;
+
+    const user1 = await databaseService.user.create({
+      data: {
+        email: user1Email,
+        name: "Ada Verified",
+        emailVerified: true,
+        phoneNumber: phone,
+        phoneVerifiedAt: new Date(),
+      },
+    });
+    const conversation = await databaseService.whatsAppConversation.create({
+      data: {
+        phoneE164: phone,
+        waId: phone.slice(1),
+        status: WhatsAppConversationStatus.ACTIVE,
+        linkStatus: WhatsAppLinkStatus.UNLINKED,
+      },
+    });
+
+    // Clear-state failure aborts before mutating Postgres.
+    await expect(
+      persistenceService.synchronizeConversationIdentity(conversation.id, async () => {
+        throw new Error("redis down");
+      }),
+    ).rejects.toThrow("redis down");
+    expect(await persistenceService.getConversationLinkState(conversation.id)).toEqual({
+      linkedUserId: null,
+      linkStatus: WhatsAppLinkStatus.UNLINKED,
+    });
+
+    // Links to verified user1, clears state, and exposes pending link notification email.
+    const clearState = vi.fn().mockResolvedValue(undefined);
+    const linked = await persistenceService.synchronizeConversationIdentity(
+      conversation.id,
+      clearState,
+    );
+    expect(clearState).toHaveBeenCalledOnce();
+    expect(linked).toEqual({ userId: user1.id, linkedAt: expect.any(String) });
+
+    const jobData = {
+      conversationId: conversation.id,
+      userId: user1.id,
+      linkedAt: linked?.linkedAt ?? "",
+    };
+    expect(await persistenceService.getPendingLinkNotificationEmail(jobData)).toBe(user1Email);
+
+    // Re-sync while notification still pending does NOT clear state again.
+    clearState.mockClear();
+    expect(
+      await persistenceService.synchronizeConversationIdentity(conversation.id, clearState),
+    ).toEqual(linked);
+    expect(clearState).not.toHaveBeenCalled();
+
+    // Completing link notification clears pending state and subsequent sync returns null.
+    await persistenceService.markLinkNotificationCompleted(jobData);
+    expect(await persistenceService.getPendingLinkNotificationEmail(jobData)).toBeNull();
+    expect(
+      await persistenceService.synchronizeConversationIdentity(conversation.id, clearState),
+    ).toBeNull();
+
+    // Relinks to a new verified owner when phone transfers, then unlinks when unverified.
+    await databaseService.user.update({
+      where: { id: user1.id },
+      data: { phoneVerifiedAt: null },
+    });
+    const user2 = await databaseService.user.create({
+      data: {
+        email: user2Email,
+        name: "Bola Verified",
+        emailVerified: true,
+        phoneNumber: phone,
+        phoneVerifiedAt: new Date(),
+      },
+    });
+    const relinked = await persistenceService.synchronizeConversationIdentity(
+      conversation.id,
+      clearState,
+    );
+    expect(clearState).toHaveBeenCalledOnce();
+    expect(relinked?.userId).toBe(user2.id);
+
+    await databaseService.user.update({
+      where: { id: user2.id },
+      data: { phoneVerifiedAt: null },
+    });
+    expect(
+      await persistenceService.synchronizeConversationIdentity(conversation.id, clearState),
+    ).toBeNull();
+    expect(await persistenceService.getConversationLinkState(conversation.id)).toEqual({
+      linkedUserId: null,
+      linkStatus: WhatsAppLinkStatus.UNLINKED,
+    });
+
+    // REVOKED conversation is never automatically re-linked.
+    await databaseService.user.update({
+      where: { id: user1.id },
+      data: { phoneVerifiedAt: new Date() },
+    });
+    await databaseService.whatsAppConversation.update({
+      where: { id: conversation.id },
+      data: { linkStatus: WhatsAppLinkStatus.REVOKED },
+    });
+    clearState.mockClear();
+    expect(
+      await persistenceService.synchronizeConversationIdentity(conversation.id, clearState),
+    ).toBeNull();
+    expect(clearState).not.toHaveBeenCalled();
+
+    // Missing conversation link state and outbound/processed inbound-context guards.
+    expect(
+      await persistenceService.getConversationLinkState("018f47a2-7b3c-7d4e-8f90-000000000000"),
+    ).toEqual({ linkedUserId: null, linkStatus: null });
+    const processedMsg = await databaseService.whatsAppMessage.create({
+      data: {
+        conversationId: conversation.id,
+        dedupeKey: `e2e:processed:${suffix}`,
+        direction: WhatsAppMessageDirection.INBOUND,
+        kind: WhatsAppMessageKind.TEXT,
+        status: WhatsAppMessageStatus.PROCESSED,
+        body: "done",
+        rawPayload: {},
+      },
+    });
+    const outboundMsg = await databaseService.whatsAppMessage.create({
+      data: {
+        conversationId: conversation.id,
+        dedupeKey: `e2e:outbound:${suffix}`,
+        direction: WhatsAppMessageDirection.OUTBOUND,
+        kind: WhatsAppMessageKind.TEXT,
+        status: WhatsAppMessageStatus.SENT,
+        body: "sent",
+        rawPayload: {},
+      },
+    });
+    expect(await persistenceService.getInboundMessageContext(processedMsg.id)).toBeNull();
+    expect(await persistenceService.getInboundMessageContext(outboundMsg.id)).toBeNull();
   });
 });
