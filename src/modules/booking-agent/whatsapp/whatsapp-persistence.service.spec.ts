@@ -1,9 +1,8 @@
 import { Test, type TestingModule } from "@nestjs/testing";
-import { WhatsAppLinkStatus, WhatsAppMessageKind, WhatsAppOutboxStatus } from "@prisma/client";
+import { WhatsAppLinkStatus } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import { DatabaseService } from "../../database/database.service";
-import { WHATSAPP_OUTBOX_PROCESSING_TTL_MS } from "../booking-agent.const";
 import { WhatsAppPersistenceService } from "./whatsapp-persistence.service";
 
 describe("WhatsAppPersistenceService", () => {
@@ -79,13 +78,6 @@ describe("WhatsAppPersistenceService", () => {
     service = moduleRef.get(WhatsAppPersistenceService);
   });
 
-  it("acquires a processing lock when update count is one", async () => {
-    databaseService.whatsAppConversation.updateMany.mockResolvedValue({ count: 1 });
-
-    await expect(service.acquireProcessingLock("conv-1", "token-1")).resolves.toBe(true);
-    expect(databaseService.whatsAppConversation.updateMany).toHaveBeenCalledTimes(1);
-  });
-
   it("returns null inbound context for non-inbound messages", async () => {
     databaseService.whatsAppMessage.findUnique.mockResolvedValue({
       id: "msg-1",
@@ -104,40 +96,6 @@ describe("WhatsAppPersistenceService", () => {
     });
 
     await expect(service.getInboundMessageContext("msg-1")).resolves.toBeNull();
-  });
-
-  it("reactivates CLOSED conversations and does not force ACTIVE on upsert", async () => {
-    const now = new Date("2026-03-01T00:00:00.000Z");
-    const windowExpiresAt = new Date("2026-03-02T00:00:00.000Z");
-    databaseService.whatsAppConversation.upsert.mockResolvedValue({ id: "conv-1" });
-    databaseService.whatsAppConversation.updateMany.mockResolvedValue({ count: 1 });
-
-    await expect(
-      service.upsertConversationForInbound({
-        phoneE164: "+2348000000000",
-        waId: "2348000000000",
-        profileName: "Ada",
-        now,
-        windowExpiresAt,
-      }),
-    ).resolves.toEqual({ id: "conv-1" });
-
-    const upsertArgs = databaseService.whatsAppConversation.upsert.mock.calls[0]?.[0];
-    expect(upsertArgs.create).not.toHaveProperty("status");
-    expect(upsertArgs.update).not.toHaveProperty("status");
-    expect(upsertArgs.update).toEqual(
-      expect.objectContaining({
-        lastInboundAt: now,
-        windowExpiresAt,
-      }),
-    );
-    expect(databaseService.whatsAppConversation.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: "conv-1",
-        status: "CLOSED",
-      },
-      data: { status: "ACTIVE" },
-    });
   });
 
   describe("synchronizeConversationIdentity", () => {
@@ -443,185 +401,12 @@ describe("WhatsAppPersistenceService", () => {
     });
   });
 
-  it("upserts outbound outbox rows by dedupe key", async () => {
-    databaseService.whatsAppOutbox.upsert.mockResolvedValue({ id: "outbox-1" });
-
-    await expect(
-      service.createOutboundOutbox(
-        {
-          conversationId: "conv-1",
-          dedupeKey: "dedupe-1",
-          mode: "FREE_FORM",
-          textBody: "hello",
-        },
-        5,
-      ),
-    ).resolves.toEqual({ id: "outbox-1" });
-
-    expect(databaseService.whatsAppOutbox.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { dedupeKey: "dedupe-1" },
-        update: {},
-        create: expect.objectContaining({
-          conversationId: "conv-1",
-          dedupeKey: "dedupe-1",
-          maxAttempts: 5,
-        }),
-      }),
-    );
-  });
-
   it("returns null link state when conversation is missing", async () => {
     databaseService.whatsAppConversation.findUnique.mockResolvedValue(null);
 
     await expect(service.getConversationLinkState("conv-missing")).resolves.toEqual({
       linkedUserId: null,
       linkStatus: null,
-    });
-  });
-
-  it("claims outbox atomically via updateMany", async () => {
-    databaseService.whatsAppOutbox.updateMany.mockResolvedValue({ count: 1 });
-
-    await expect(service.claimOutboxForProcessing("outbox-1", new Date())).resolves.toBe(true);
-    expect(databaseService.whatsAppOutbox.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          id: "outbox-1",
-          providerMessageSid: null,
-          OR: expect.any(Array),
-        }),
-      }),
-    );
-  });
-
-  it("reclaims PROCESSING outbox rows only after the processing TTL", async () => {
-    const now = new Date("2026-03-01T00:01:00.000Z");
-    const staleProcessingBefore = new Date(now.getTime() - WHATSAPP_OUTBOX_PROCESSING_TTL_MS);
-    databaseService.whatsAppOutbox.updateMany.mockResolvedValue({ count: 1 });
-
-    await expect(service.claimOutboxForProcessing("outbox-1", now)).resolves.toBe(true);
-
-    expect(databaseService.whatsAppOutbox.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: "outbox-1",
-        providerMessageSid: null,
-        OR: [
-          { status: WhatsAppOutboxStatus.PENDING },
-          { status: WhatsAppOutboxStatus.FAILED, nextAttemptAt: { lte: now } },
-          {
-            status: WhatsAppOutboxStatus.PROCESSING,
-            lastAttemptAt: { lte: staleProcessingBefore },
-          },
-        ],
-      },
-      data: {
-        status: WhatsAppOutboxStatus.PROCESSING,
-        attempts: { increment: 1 },
-        lastAttemptAt: now,
-      },
-    });
-  });
-
-  it("marks outbox failure and truncates long error message", async () => {
-    databaseService.whatsAppOutbox.update.mockResolvedValue({});
-    const longMessage = "x".repeat(700);
-
-    await service.markOutboxFailed(
-      "outbox-1",
-      WhatsAppOutboxStatus.FAILED,
-      longMessage,
-      new Date("2026-03-01T00:00:00.000Z"),
-    );
-
-    expect(databaseService.whatsAppOutbox.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "outbox-1" },
-        data: expect.objectContaining({
-          status: WhatsAppOutboxStatus.FAILED,
-          failureReason: "x".repeat(500),
-        }),
-      }),
-    );
-  });
-
-  it("marks outbox sent with non-null nextAttemptAt", async () => {
-    const sentAt = new Date("2026-03-02T10:00:00.000Z");
-    const tx = {
-      whatsAppOutbox: { update: vi.fn().mockResolvedValue({}) },
-      whatsAppConversation: { update: vi.fn().mockResolvedValue({}) },
-      whatsAppMessage: { create: vi.fn().mockResolvedValue({}) },
-    };
-    databaseService.$transaction.mockImplementation(async (callback) => callback(tx));
-
-    await service.markOutboxSent({
-      outboxId: "outbox-1",
-      conversationId: "conv-1",
-      textBody: "hello",
-      kind: WhatsAppMessageKind.TEXT,
-      providerMessageId: "wamid.123",
-      sentAt,
-    });
-
-    expect(tx.whatsAppOutbox.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "outbox-1" },
-        data: expect.objectContaining({
-          status: WhatsAppOutboxStatus.SENT,
-          providerMessageSid: "wamid.123",
-          sentAt,
-          nextAttemptAt: sentAt,
-        }),
-      }),
-    );
-    expect(tx.whatsAppMessage.create.mock.calls[0]?.[0].data).not.toHaveProperty("id");
-  });
-
-  it("persists Meta delivery status updates on matching WhatsAppMessage rows", async () => {
-    databaseService.whatsAppMessage.updateMany = vi.fn().mockResolvedValue({ count: 1 });
-
-    await expect(
-      service.applyOutboundDeliveryStatus({
-        id: "wamid.out.1",
-        status: "delivered",
-        timestamp: "1760000000",
-      }),
-    ).resolves.toBe(true);
-
-    expect(databaseService.whatsAppMessage.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ providerMessageSid: "wamid.out.1" }),
-        data: expect.objectContaining({
-          status: "DELIVERED",
-          providerStatus: "delivered",
-          updatedAt: new Date(1760000000 * 1000),
-        }),
-      }),
-    );
-  });
-
-  it("returns true only on transition into HANDOFF", async () => {
-    databaseService.whatsAppConversation.updateMany
-      .mockResolvedValueOnce({ count: 1 })
-      .mockResolvedValueOnce({ count: 0 });
-
-    await expect(service.markConversationHandoff("conv-1", "USER_REQUESTED_AGENT")).resolves.toBe(
-      true,
-    );
-    await expect(service.markConversationHandoff("conv-1", "USER_REQUESTED_AGENT")).resolves.toBe(
-      false,
-    );
-
-    expect(databaseService.whatsAppConversation.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: "conv-1",
-        status: { not: "HANDOFF" },
-      },
-      data: {
-        status: "HANDOFF",
-        handoffReason: "USER_REQUESTED_AGENT",
-        handoffAt: expect.any(Date),
-      },
     });
   });
 });

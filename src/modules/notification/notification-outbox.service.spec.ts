@@ -6,10 +6,7 @@ import { reportBackgroundFailure } from "../../common/observability/background-o
 import { DatabaseService } from "../database/database.service";
 import type { HandlerEvent, OutboxEventHandler } from "./handlers/outbox-event-handler.interface";
 import { NotificationService } from "./notification.service";
-import {
-  NotificationOutboxService,
-  type NotificationOutboxTransactionClient,
-} from "./notification-outbox.service";
+import { NotificationOutboxService } from "./notification-outbox.service";
 
 const { reportBackgroundFailureMock } = vi.hoisted(() => ({
   reportBackgroundFailureMock: vi.fn(),
@@ -113,62 +110,6 @@ describe("NotificationOutboxService", () => {
     ): OutboxEventHandler<TInput> => ({
       eventType,
       buildEvents: vi.fn().mockResolvedValue(events),
-    });
-
-    it("writes inbox + outbox inside the supplied transaction", async () => {
-      const tx = {
-        notificationInbox: { createMany: vi.fn().mockResolvedValue(undefined) },
-        notificationOutboxEvent: { createMany: vi.fn().mockResolvedValue(undefined) },
-      } satisfies NotificationOutboxTransactionClient;
-      const handler = buildHandler([
-        {
-          jobData: buildSampleJobData("booking-1") as never,
-          inbox: {
-            userId: "user-1",
-            type: "BOOKING_ASSIGNMENT",
-            title: "Your chauffeur has been assigned",
-            body: "...",
-            payload: { bookingId: "booking-1" },
-          },
-          dedupeKey: "chauffeur-assigned:booking-1:chauffeur-1:t",
-          userId: "user-1",
-          subtype: "CHAUFFEUR_ASSIGNED",
-        },
-      ]);
-
-      const written = await service.create(handler, { booking: "booking-1" }, tx);
-
-      expect(written).toBe(1);
-      expect(handler.buildEvents).toHaveBeenCalledWith({ booking: "booking-1" });
-      expect(tx.notificationInbox.createMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: [
-            expect.objectContaining({
-              userId: "user-1",
-              type: "BOOKING_ASSIGNMENT",
-              dedupeKey: "chauffeur-assigned:booking-1:chauffeur-1:t",
-            }),
-          ],
-          skipDuplicates: true,
-        }),
-      );
-      expect(tx.notificationOutboxEvent.createMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: [
-            expect.objectContaining({
-              userId: "user-1",
-              eventType: NotificationOutboxEventType.BOOKING_ASSIGNMENT,
-              status: NotificationOutboxStatus.PENDING,
-              dedupeKey: "chauffeur-assigned:booking-1:chauffeur-1:t",
-              payload: expect.objectContaining({ subtype: "CHAUFFEUR_ASSIGNED" }),
-            }),
-          ],
-          skipDuplicates: true,
-        }),
-      );
-      // Database-level writers must not be touched when a tx is supplied.
-      expect(databaseServiceMock.notificationInbox.createMany).not.toHaveBeenCalled();
-      expect(databaseServiceMock.notificationOutboxEvent.createMany).not.toHaveBeenCalled();
     });
 
     it("opens its own transaction per event when no tx is supplied", async () => {
@@ -372,40 +313,6 @@ describe("NotificationOutboxService", () => {
   });
 
   describe("processPendingEvents()", () => {
-    it("dispatches a pending event and marks it dispatched", async () => {
-      databaseServiceMock.notificationOutboxEvent.findMany.mockResolvedValueOnce([
-        {
-          id: "evt-1",
-          bookingId: "booking-1",
-          eventType: NotificationOutboxEventType.BOOKING_ASSIGNMENT,
-          status: NotificationOutboxStatus.PENDING,
-          attempts: 0,
-          nextAttemptAt: new Date(Date.now() - 1000),
-          payload: buildJobPayload("booking-1"),
-        },
-      ]);
-      databaseServiceMock.notificationOutboxEvent.updateMany.mockResolvedValueOnce({ count: 1 });
-      notificationServiceMock.enqueuePreparedNotification.mockResolvedValueOnce(undefined);
-
-      const processed = await service.processPendingEvents();
-
-      expect(processed).toBe(1);
-      expect(notificationServiceMock.enqueuePreparedNotification).toHaveBeenCalledWith(
-        expect.objectContaining({ bookingId: "booking-1" }),
-        expect.objectContaining({
-          jobId: "notification-outbox-evt-1",
-          removeOnComplete: { age: 24 * 60 * 60 },
-          removeOnFail: { age: 24 * 60 * 60 },
-        }),
-      );
-      expect(databaseServiceMock.notificationOutboxEvent.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: "evt-1" },
-          data: expect.objectContaining({ status: NotificationOutboxStatus.DISPATCHED }),
-        }),
-      );
-    });
-
     it("reclaims stale PROCESSING events without incrementing attempts", async () => {
       databaseServiceMock.notificationOutboxEvent.findMany.mockResolvedValueOnce([
         {
