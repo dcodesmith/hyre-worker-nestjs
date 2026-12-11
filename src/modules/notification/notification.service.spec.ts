@@ -43,6 +43,7 @@ import {
   REFUND_STATUS_TEMPLATE_KIND,
   REVIEW_RECEIVED_TEMPLATE_KIND,
 } from "./template-data.interface";
+import { WhatsAppService } from "./whatsapp.service";
 
 describe("NotificationService", () => {
   let service: NotificationService;
@@ -67,12 +68,16 @@ describe("NotificationService", () => {
           useClass: RecipientChannelResolverService,
         },
         {
+          provide: WhatsAppService,
+          useValue: {
+            isConfigured: vi.fn().mockReturnValue(true),
+          },
+        },
+        {
           provide: ConfigService,
           useValue: {
             get: vi.fn((key: string) =>
-              key === "OPERATIONS_EMAIL"
-                ? "operations@tripdly.com"
-                : "HX1234567890abcdef1234567890abcdef",
+              key === "OPERATIONS_EMAIL" ? "operations@tripdly.com" : undefined,
             ),
           },
         },
@@ -1369,12 +1374,16 @@ describe("NotificationService", () => {
       expect(job?.pushPayload).toBeUndefined();
     });
 
-    it("omits WhatsApp when the operational flight template is not configured", async () => {
+    it("omits WhatsApp when Meta WhatsApp Cloud API is not configured", async () => {
       const module = await Test.createTestingModule({
         providers: [
           NotificationService,
           { provide: getQueueToken(NOTIFICATIONS_QUEUE), useValue: mockQueue },
           RecipientChannelResolverService,
+          {
+            provide: WhatsAppService,
+            useValue: { isConfigured: vi.fn().mockReturnValue(false) },
+          },
           { provide: ConfigService, useValue: { get: vi.fn() } },
         ],
       })

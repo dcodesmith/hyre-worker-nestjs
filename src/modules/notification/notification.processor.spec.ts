@@ -1,5 +1,5 @@
 import { Test, TestingModule } from "@nestjs/testing";
-import { Job } from "bullmq";
+import { Job, UnrecoverableError } from "bullmq";
 import { PinoLogger } from "nestjs-pino";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
@@ -18,6 +18,7 @@ vi.mock("../infra/queue-infra/bullmq-telemetry", () => ({
   captureTerminalJobFailure: captureTerminalJobFailureMock,
 }));
 
+import { MetaWhatsAppApiError } from "../whatsapp/whatsapp.error";
 import {
   CHAUFFEUR_RECIPIENT_TYPE,
   CLIENT_RECIPIENT_TYPE,
@@ -543,6 +544,47 @@ describe("NotificationProcessor", () => {
     await expect(processor.process(job)).rejects.toThrow(
       "Notification channel delivery failed for notification notification-6: whatsapp",
     );
+  });
+
+  it("stops BullMQ retries on non-retryable Meta WhatsApp API errors", async () => {
+    const job = createJob("job-6b", {
+      id: "notification-6b",
+      type: NotificationType.BOOKING_REMINDER_START,
+      channels: [NotificationChannel.WHATSAPP],
+      bookingId: "booking-222",
+      recipients: {
+        [CLIENT_RECIPIENT_TYPE]: {
+          phoneNumber: "+2348012345678",
+        },
+      },
+      templateData: {
+        templateKind: BOOKING_REMINDER_TEMPLATE_KIND,
+        bookingLegId: "leg-1",
+        bookingId: "booking-222",
+        bookingReference: "BR-222",
+        customerName: "John Doe",
+        chauffeurName: "Chauffeur Name",
+        customerPhone: "+2348012345678",
+        legDate: "2024-01-01",
+        legStartTime: "10:00",
+        legEndTime: "18:00",
+        carName: "Car Name",
+        pickupLocation: "Pickup Location",
+        returnLocation: "Return Location",
+        subject: "Booking Reminder",
+        recipientType: CLIENT_RECIPIENT_TYPE,
+      },
+    });
+
+    vi.mocked(whatsAppService.sendMessage).mockRejectedValueOnce(
+      new MetaWhatsAppApiError("Template missing", {
+        status: 404,
+        code: 132001,
+        retryable: false,
+      }),
+    );
+
+    await expect(processor.process(job)).rejects.toBeInstanceOf(UnrecoverableError);
   });
 
   it("should normalize serialized reviewDate before rendering review email", async () => {

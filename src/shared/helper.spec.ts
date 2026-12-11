@@ -6,6 +6,7 @@ import {
   getCustomerDetails,
   getUserDisplayName,
   maskEmail,
+  maskPhone,
   normaliseBookingDetails,
   normaliseBookingLegDetails,
 } from "./helper";
@@ -42,6 +43,18 @@ describe("Helper Functions", () => {
 
     it("should handle empty local part", () => {
       expect(maskEmail("@example.com")).toBe("***@example.com");
+    });
+  });
+
+  describe("maskPhone", () => {
+    it("should mask all but the last 4 digits", () => {
+      expect(maskPhone("+2348012345678")).toBe("*********5678");
+      expect(maskPhone("whatsapp:+44 7700 900123")).toBe("********0123");
+    });
+
+    it("should return **** when 4 or fewer digits are present", () => {
+      expect(maskPhone("1234")).toBe("****");
+      expect(maskPhone("")).toBe("****");
     });
   });
 

@@ -34,6 +34,18 @@ export function maskEmail(email: string): string {
   return `${maskedLocal}@${domain}`;
 }
 
+/**
+ * Masks a phone number for safe logging (PII protection), preserving only the last 4 digits.
+ * Example: "+2348012345678" -> "*********5678"
+ */
+export function maskPhone(value: string): string {
+  const digits = value.replaceAll(/\D/g, "");
+  if (digits.length <= 4) {
+    return "****";
+  }
+  return `${"*".repeat(digits.length - 4)}${digits.slice(-4)}`;
+}
+
 // Helper to generate a user-friendly display name without leaking email addresses (PII)
 export function getUserDisplayName(
   booking: Partial<Omit<BookingWithRelations, "legs">>,

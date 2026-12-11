@@ -23,6 +23,7 @@ import { createBookingCompletionToken } from "../booking/booking-completion-toke
 import { DatabaseService } from "../database/database.service";
 import { EmailService } from "../email/email.service";
 import { captureTerminalJobFailure } from "../infra/queue-infra/bullmq-telemetry";
+import { MetaWhatsAppApiError, MetaWhatsAppNotConfiguredError } from "../whatsapp/whatsapp.error";
 import {
   CHAUFFEUR_RECIPIENT_TYPE,
   CLIENT_RECIPIENT_TYPE,
@@ -645,10 +646,16 @@ export class NotificationProcessor extends WorkerHost {
     } catch (error) {
       this.logger.error({ type, err: toLogError(error) }, "Failed to send WhatsApp notification");
 
+      const retryable =
+        error instanceof MetaWhatsAppApiError || error instanceof MetaWhatsAppNotConfiguredError
+          ? error.retryable
+          : undefined;
+
       return {
         channel: NotificationChannel.WHATSAPP,
         success: false,
         error: getErrorMessage(error),
+        ...(retryable === undefined ? {} : { retryable }),
       };
     }
   }

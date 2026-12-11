@@ -2,7 +2,8 @@ import { getQueueToken } from "@nestjs/bullmq";
 import type { INestApplication } from "@nestjs/common";
 import { Test, type TestingModule } from "@nestjs/testing";
 import { NotificationOutboxEventType, NotificationOutboxStatus, type Prisma } from "@prisma/client";
-import type { Job, Queue } from "bullmq";
+import type { AxiosInstance } from "axios";
+import { type Job, type Queue, UnrecoverableError } from "bullmq";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AppModule } from "../src/app.module";
 import { NOTIFICATIONS_QUEUE } from "../src/config/constants";
@@ -12,6 +13,7 @@ import { BookingUpdateService } from "../src/modules/booking/booking-update.serv
 import { ExtensionConfirmationService } from "../src/modules/booking/extension-confirmation.service";
 import { DatabaseService } from "../src/modules/database/database.service";
 import { EmailService } from "../src/modules/email/email.service";
+import { createAxiosErrorWithResponse } from "../src/modules/http-client/http-client.fixtures";
 import { BookingConfirmedHandler } from "../src/modules/notification/handlers/booking-confirmed.handler";
 import { BookingExtensionConfirmedHandler } from "../src/modules/notification/handlers/booking-extension-confirmed.handler";
 import { BookingStatusChangedHandler } from "../src/modules/notification/handlers/booking-status-changed.handler";
@@ -24,12 +26,14 @@ import type {
   NotificationResult,
 } from "../src/modules/notification/notification.interface";
 import { NotificationProcessor } from "../src/modules/notification/notification.processor";
+import { NotificationOutboxScheduler } from "../src/modules/notification/notification-outbox.scheduler";
 import { NotificationOutboxService } from "../src/modules/notification/notification-outbox.service";
 import { PushService } from "../src/modules/notification/push.service";
 import { WhatsAppService } from "../src/modules/notification/whatsapp.service";
 import { PaymentReconciliationService } from "../src/modules/payment/payment-reconciliation.service";
 import { ReferralProcessingService } from "../src/modules/referral/referral-processing.service";
 import { ReviewsWriteService } from "../src/modules/reviews/reviews-write.service";
+import { MetaWhatsAppClient } from "../src/modules/whatsapp/meta-whatsapp.client";
 import { TestDataFactory, uniqueEmail } from "./helpers";
 
 /**
@@ -50,6 +54,7 @@ describe("Notification outbox round-trip (e2e)", () => {
   let chauffeurAssignedHandler: ChauffeurAssignedHandler;
   let notificationProcessor: NotificationProcessor;
   let whatsAppService: WhatsAppService;
+  let metaWhatsAppClient: MetaWhatsAppClient;
   let emailService: EmailService;
   let pushService: PushService;
   let referralRewardReleasedHandler: ReferralRewardReleasedHandler;
@@ -199,6 +204,8 @@ describe("Notification outbox round-trip (e2e)", () => {
     })
       .overrideProvider(AuthEmailService)
       .useValue({ sendOTPEmail: vi.fn().mockResolvedValue(undefined) })
+      .overrideProvider(NotificationOutboxScheduler)
+      .useValue({ processNotificationOutbox: vi.fn() })
       .compile();
 
     app = moduleFixture.createNestApplication({ logger: false });
@@ -212,6 +219,7 @@ describe("Notification outbox round-trip (e2e)", () => {
     chauffeurAssignedHandler = app.get(ChauffeurAssignedHandler);
     notificationProcessor = app.get(NotificationProcessor);
     whatsAppService = app.get(WhatsAppService);
+    metaWhatsAppClient = app.get(MetaWhatsAppClient);
     emailService = app.get(EmailService);
     pushService = app.get(PushService);
     referralRewardReleasedHandler = app.get(ReferralRewardReleasedHandler);
@@ -896,7 +904,7 @@ describe("Notification outbox round-trip (e2e)", () => {
 
     const sendWhatsAppSpy = vi
       .spyOn(whatsAppService, "sendMessage")
-      .mockResolvedValue({ sid: "SM_TEST" } as never);
+      .mockResolvedValue({ messageId: "wamid.test" });
     const sendEmailSpy = vi
       .spyOn(emailService, "sendEmail")
       .mockResolvedValue({ data: { id: "email-test" }, error: null });
@@ -934,6 +942,134 @@ describe("Notification outbox round-trip (e2e)", () => {
       expect(String(customerCall?.variables?.["9"])).toContain("350,000");
     } finally {
       sendWhatsAppSpy.mockRestore();
+      sendEmailSpy.mockRestore();
+      sendPushSpy.mockRestore();
+    }
+  });
+
+  it("delivers transactional WhatsApp notifications through real WhatsAppService and MetaWhatsAppClient and treats permanent Meta 400 errors as UnrecoverableError", async () => {
+    const customer = await factory.createUser({
+      email: uniqueEmail("meta-wa-customer"),
+      name: "Ada\nLovelace",
+      phoneNumber: "+234 801-234-5678",
+    });
+    const fleetOwner = await factory.createFleetOwner({
+      email: uniqueEmail("meta-wa-owner"),
+      phoneNumber: "+234 809-876-5432",
+    });
+    const car = await factory.createCar(fleetOwner.id, {
+      make: "Mercedes-Benz",
+      model: "S-Class",
+      year: 2024,
+    });
+    const longPickupAddress = `Victoria Island, ${"Lagos ".repeat(120)}Nigeria`;
+    const createdBooking = await factory.createBooking(customer.id, car.id, {
+      status: "CONFIRMED",
+      paymentStatus: "PAID",
+      pickupLocation: longPickupAddress,
+      returnLocation: "Ikoyi, Lagos",
+      totalAmount: 350000,
+    });
+    const fullBooking = await databaseService.booking.findUniqueOrThrow({
+      where: { id: createdBooking.id },
+      include: {
+        user: true,
+        chauffeur: true,
+        car: { include: { owner: true } },
+        legs: true,
+        flight: true,
+      },
+    });
+
+    await outboxService.create(bookingConfirmedHandler, { booking: fullBooking });
+
+    const outboxRows = await databaseService.notificationOutboxEvent.findMany({
+      where: { bookingId: createdBooking.id },
+    });
+    const customerEvent = outboxRows.find(
+      (row) => (row.payload as { subtype?: string }).subtype === "BOOKING_CONFIRMED_CUSTOMER",
+    );
+    expect(customerEvent).toBeDefined();
+
+    const metaHttpClient = (metaWhatsAppClient as unknown as { httpClient: AxiosInstance })
+      .httpClient;
+    const metaPostSpy = vi.spyOn(metaHttpClient, "post").mockResolvedValueOnce({
+      status: 200,
+      data: { messages: [{ id: "wamid.e2e.booking.1" }] },
+    });
+    const sendEmailSpy = vi
+      .spyOn(emailService, "sendEmail")
+      .mockResolvedValue({ data: { id: "email-meta-e2e" }, error: null });
+    const sendPushSpy = vi
+      .spyOn(pushService, "sendPushNotifications")
+      .mockResolvedValue({ success: true, tickets: [] } as never);
+
+    try {
+      const jobData = (customerEvent?.payload as { notificationJobData: NotificationJobData })
+        .notificationJobData;
+      const results = await notificationProcessor.process({
+        id: `test-meta-job-${customerEvent?.id}`,
+        data: jobData,
+        progress: {},
+        updateProgress: vi.fn().mockResolvedValue(undefined),
+        attemptsMade: 0,
+        opts: { attempts: 3 },
+      } as unknown as Job<NotificationJobData, NotificationResult[], string>);
+
+      expect(results).toEqual(
+        expect.arrayContaining([expect.objectContaining({ channel: "whatsapp", success: true })]),
+      );
+
+      expect(metaPostSpy).toHaveBeenCalledTimes(1);
+      const [url, payload] = metaPostSpy.mock.calls[0] as [
+        string,
+        {
+          messaging_product: string;
+          recipient_type: string;
+          to: string;
+          type: string;
+          template: {
+            name: string;
+            language: { code: string };
+            components: Array<{ type: string; parameters: Array<{ type: string; text: string }> }>;
+          };
+        },
+      ];
+      expect(url).toBe("/100000000000000/messages");
+      expect(payload.messaging_product).toBe("whatsapp");
+      expect(payload.recipient_type).toBe("individual");
+      expect(payload.to).toBe("2348012345678");
+      expect(payload.type).toBe("template");
+      expect(payload.template.name).toBe("booking_confirmation");
+      expect(payload.template.language.code).toBe("en");
+      const params = payload.template.components[0].parameters;
+      expect(params).toHaveLength(7);
+      expect(params[0].text).toBe("Ada Lovelace");
+      expect(params[4].text.length).toBeLessThanOrEqual(500);
+      expect(params[4].text.endsWith("...")).toBe(true);
+
+      // Permanent Meta 400 error (#132000) must surface as BullMQ UnrecoverableError (no retries).
+      metaPostSpy.mockRejectedValueOnce(
+        createAxiosErrorWithResponse(400, {
+          error: {
+            message: "Number of parameters does not match the expected number of params",
+            code: 132000,
+            fbtrace_id: "trace-e2e-400",
+          },
+        }),
+      );
+      await expect(
+        notificationProcessor.process({
+          id: `test-meta-job-err-${customerEvent?.id}`,
+          data: { ...jobData, channels: ["whatsapp"] as NotificationJobData["channels"] },
+          progress: {},
+          updateProgress: vi.fn().mockResolvedValue(undefined),
+          attemptsMade: 0,
+          opts: { attempts: 3 },
+        } as unknown as Job<NotificationJobData, NotificationResult[], string>),
+      ).rejects.toThrow(UnrecoverableError);
+    } finally {
+      metaPostSpy.mockRestore();
       sendEmailSpy.mockRestore();
       sendPushSpy.mockRestore();
     }

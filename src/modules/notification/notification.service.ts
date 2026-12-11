@@ -40,7 +40,10 @@ import {
   createBookingNotificationData,
   createReferralsNotificationData,
 } from "./notification-target";
-import { RecipientChannelResolverService } from "./recipient-channel-resolver.service";
+import {
+  RecipientChannelResolverService,
+  type ResolveRecipientChannelsInput,
+} from "./recipient-channel-resolver.service";
 import {
   BOOKING_CANCELLED_TEMPLATE_KIND,
   BOOKING_CONFIRMED_TEMPLATE_KIND,
@@ -55,6 +58,7 @@ import {
   REVIEW_RECEIVED_TEMPLATE_KIND,
   RecipientType,
 } from "./template-data.interface";
+import { WhatsAppService } from "./whatsapp.service";
 
 /**
  * Context required to resolve push delivery for booking reminders.
@@ -70,30 +74,26 @@ export type ReminderRecipientContext = {
 
 @Injectable()
 export class NotificationService {
-  private readonly flightWhatsAppEnabled: boolean;
-  private readonly payoutWhatsAppEnabled: boolean;
-  private readonly refundWhatsAppEnabled: boolean;
   private readonly operationsEmail: string;
 
   constructor(
     @InjectQueue(NOTIFICATIONS_QUEUE)
     private readonly notificationQueue: Queue<NotificationJobData>,
     private readonly recipientChannelResolver: RecipientChannelResolverService,
+    private readonly whatsAppService: WhatsAppService,
     configService: ConfigService<EnvConfig>,
     private readonly logger: PinoLogger,
   ) {
-    this.flightWhatsAppEnabled = Boolean(
-      configService.get("TWILIO_FLIGHT_OPERATIONAL_UPDATE_CONTENT_SID", { infer: true }),
-    );
-    this.payoutWhatsAppEnabled = Boolean(
-      configService.get("TWILIO_PAYOUT_SUCCEEDED_CONTENT_SID", { infer: true }),
-    );
-    this.refundWhatsAppEnabled = Boolean(
-      configService.get("TWILIO_REFUND_SUCCEEDED_CONTENT_SID", { infer: true }),
-    );
     this.operationsEmail =
       configService.get("OPERATIONS_EMAIL", { infer: true }) ?? "support@tripdly.com";
     this.logger.setContext(NotificationService.name);
+  }
+
+  private resolveChannels(input: ResolveRecipientChannelsInput): NotificationChannel[] {
+    const channels = this.recipientChannelResolver.resolve(input);
+    return this.whatsAppService.isConfigured()
+      ? channels
+      : channels.filter((channel) => channel !== NotificationChannel.WHATSAPP);
   }
 
   async buildBookingStatusChangeJobData({
@@ -108,7 +108,7 @@ export class NotificationService {
     showReviewRequest?: boolean;
   }): Promise<NotificationJobData | null> {
     const bookingDetails = normaliseBookingDetails(booking);
-    const customerChannels = this.recipientChannelResolver.resolve({
+    const customerChannels = this.resolveChannels({
       audience: NotificationAudience.CUSTOMER,
       email: bookingDetails.customerEmail,
       phoneNumber: bookingDetails.customerPhone,
@@ -157,14 +157,12 @@ export class NotificationService {
   ): Promise<NotificationJobData | null> {
     const bookingDetails = normaliseBookingDetails(booking);
     const userId = booking.userId ?? booking.user?.id ?? undefined;
-    const channels = this.recipientChannelResolver
-      .resolve({
-        audience: NotificationAudience.CUSTOMER,
-        email: bookingDetails.customerEmail,
-        phoneNumber: bookingDetails.customerPhone,
-        userId,
-      })
-      .filter((channel) => includePush || channel !== NotificationChannel.PUSH);
+    const channels = this.resolveChannels({
+      audience: NotificationAudience.CUSTOMER,
+      email: bookingDetails.customerEmail,
+      phoneNumber: bookingDetails.customerPhone,
+      userId,
+    }).filter((channel) => includePush || channel !== NotificationChannel.PUSH);
 
     if (channels.length === 0) {
       return null;
@@ -211,7 +209,7 @@ export class NotificationService {
     booking: BookingWithRelations,
   ): Promise<NotificationJobData | null> {
     const bookingDetails = normaliseBookingDetails(booking);
-    const customerChannels = this.recipientChannelResolver.resolve({
+    const customerChannels = this.resolveChannels({
       audience: NotificationAudience.CUSTOMER,
       email: bookingDetails.customerEmail,
       phoneNumber: bookingDetails.customerPhone,
@@ -263,7 +261,7 @@ export class NotificationService {
     assigned: boolean,
   ): NotificationJobData | null {
     const bookingDetails = normaliseBookingDetails(booking);
-    const channels = this.recipientChannelResolver.resolve({
+    const channels = this.resolveChannels({
       audience: NotificationAudience.CHAUFFEUR,
       email: recipient.email,
       phoneNumber: recipient.phoneNumber ?? undefined,
@@ -315,13 +313,13 @@ export class NotificationService {
         ? formatCurrency(booking.referralDiscountAmount.toNumber())
         : null;
 
-    const customerChannels = this.recipientChannelResolver.resolve({
+    const customerChannels = this.resolveChannels({
       audience: NotificationAudience.CUSTOMER,
       email: bookingDetails.customerEmail,
       phoneNumber: bookingDetails.customerPhone,
       userId: customerUserId,
     });
-    const ownerChannels = this.recipientChannelResolver.resolve({
+    const ownerChannels = this.resolveChannels({
       audience: NotificationAudience.FLEET_OWNER,
       email: ownerEmail,
       phoneNumber: ownerPhone,
@@ -427,15 +425,11 @@ export class NotificationService {
     const succeeded = status === "PAID_OUT";
     const recipientName = succeeded ? (fleetOwner.name ?? "Fleet Owner") : "Operations team";
     const channels = succeeded
-      ? this.recipientChannelResolver
-          .resolve({
-            audience: NotificationAudience.FLEET_OWNER,
-            email: fleetOwner.email,
-            phoneNumber: fleetOwner.phoneNumber ?? undefined,
-          })
-          .filter(
-            (channel) => channel !== NotificationChannel.WHATSAPP || this.payoutWhatsAppEnabled,
-          )
+      ? this.resolveChannels({
+          audience: NotificationAudience.FLEET_OWNER,
+          email: fleetOwner.email,
+          phoneNumber: fleetOwner.phoneNumber ?? undefined,
+        })
       : [NotificationChannel.EMAIL];
 
     if (channels.length === 0) {
@@ -489,16 +483,12 @@ export class NotificationService {
     const succeeded = status === "REFUNDED" || status === "PARTIALLY_REFUNDED";
     const requiresReview = status === "REFUND_REVIEW_REQUIRED";
     const channels = succeeded
-      ? this.recipientChannelResolver
-          .resolve({
-            audience: NotificationAudience.CUSTOMER,
-            email: customer.email ?? undefined,
-            phoneNumber: customer.phoneNumber ?? undefined,
-            userId: customer.userId,
-          })
-          .filter(
-            (channel) => channel !== NotificationChannel.WHATSAPP || this.refundWhatsAppEnabled,
-          )
+      ? this.resolveChannels({
+          audience: NotificationAudience.CUSTOMER,
+          email: customer.email ?? undefined,
+          phoneNumber: customer.phoneNumber ?? undefined,
+          userId: customer.userId,
+        })
       : [NotificationChannel.EMAIL];
 
     if (channels.length === 0) {
@@ -561,7 +551,7 @@ export class NotificationService {
     const bookingDetails = normaliseBookingDetails(booking);
     const extensionDetails = normaliseExtensionDetails(extension);
     const userId = booking.userId ?? booking.user?.id ?? undefined;
-    const channels = this.recipientChannelResolver.resolve({
+    const channels = this.resolveChannels({
       audience: NotificationAudience.CUSTOMER,
       email: bookingDetails.customerEmail,
       phoneNumber: bookingDetails.customerPhone,
@@ -635,13 +625,13 @@ export class NotificationService {
     const ownerEmail = booking.car?.owner?.email ?? undefined;
     const ownerPhone = booking.car?.owner?.phoneNumber ?? undefined;
 
-    const customerChannels = this.recipientChannelResolver.resolve({
+    const customerChannels = this.resolveChannels({
       audience: NotificationAudience.CUSTOMER,
       email: bookingDetails.customerEmail,
       phoneNumber: bookingDetails.customerPhone,
       userId: booking.userId ?? booking.user?.id ?? undefined,
     });
-    const ownerChannels = this.recipientChannelResolver.resolve({
+    const ownerChannels = this.resolveChannels({
       audience: NotificationAudience.FLEET_OWNER,
       email: ownerEmail,
       phoneNumber: ownerPhone,
@@ -834,14 +824,12 @@ export class NotificationService {
     } else if (recipientType === FLEET_OWNER_RECIPIENT_TYPE) {
       audience = NotificationAudience.FLEET_OWNER;
     }
-    const channels = this.recipientChannelResolver
-      .resolve({
-        audience,
-        email: recipient.email,
-        phoneNumber: recipient.phoneNumber,
-        userId: recipient.userId,
-      })
-      .filter((channel) => channel !== NotificationChannel.WHATSAPP || this.flightWhatsAppEnabled);
+    const channels = this.resolveChannels({
+      audience,
+      email: recipient.email,
+      phoneNumber: recipient.phoneNumber,
+      userId: recipient.userId,
+    });
     if (channels.length === 0) {
       return null;
     }
@@ -932,7 +920,7 @@ export class NotificationService {
       recipientType === CLIENT_RECIPIENT_TYPE
         ? NotificationAudience.CUSTOMER
         : NotificationAudience.CHAUFFEUR;
-    const recipientChannels = this.recipientChannelResolver.resolve({
+    const recipientChannels = this.resolveChannels({
       audience,
       email,
       phoneNumber,

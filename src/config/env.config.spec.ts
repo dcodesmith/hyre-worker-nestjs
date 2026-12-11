@@ -11,19 +11,7 @@ const productionEnv = {
   TWILIO_ACCOUNT_SID: "AC123",
   TWILIO_AUTH_TOKEN: "token",
   TWILIO_VERIFY_SERVICE_SID: "VA123",
-  TWILIO_SECRET: "secret",
   TWILIO_WHATSAPP_NUMBER: "+1234567890",
-  TWILIO_BOOKING_STATUS_UPDATE_CONTENT_SID: "HX1234567890abcdef1234567890abcdef",
-  TWILIO_CLIENT_BOOKING_LEG_START_REMINDER_CONTENT_SID: "HX1234567890abcdef1234567890abcdef",
-  TWILIO_CHAUFFEUR_BOOKING_LEG_START_REMINDER_CONTENT_SID: "HX1234567890abcdef1234567890abcdef",
-  TWILIO_CLIENT_BOOKING_LEG_END_REMINDER_CONTENT_SID: "HX1234567890abcdef1234567890abcdef",
-  TWILIO_CHAUFFEUR_BOOKING_LEG_END_REMINDER_CONTENT_SID: "HX1234567890abcdef1234567890abcdef",
-  TWILIO_BOOKING_CONFIRMATION_CONTENT_SID: "HX1234567890abcdef1234567890abcdef",
-  TWILIO_BOOKING_CANCELLATION_CLIENT_CONTENT_SID: "HX1234567890abcdef1234567890abcdef",
-  TWILIO_BOOKING_CANCELLATION_FLEET_OWNER_CONTENT_SID: "HX1234567890abcdef1234567890abcdef",
-  TWILIO_FLEET_OWNER_BOOKING_NOTIFICATION_CONTENT_SID: "HX1234567890abcdef1234567890abcdef",
-  TWILIO_BOOKING_EXTENSION_CONFIRMATION_CONTENT_SID: "HX1234567890abcdef1234567890abcdef",
-  TWILIO_AGENT_PAY_NOW_CONTENT_SID: "HX1234567890abcdef1234567890abcdef",
   FLUTTERWAVE_SECRET_KEY: "secret",
   FLUTTERWAVE_PUBLIC_KEY: "public",
   FLUTTERWAVE_BASE_URL: "https://api.flutterwave.com",
@@ -68,23 +56,20 @@ describe("envSchema operations email", () => {
     }
   });
 
-  it("accepts a valid production operations email", () => {
+  it("accepts a valid production operations email without Meta secrets on non-production APP_ENV", () => {
     expect(
       envSchema.safeParse({
         ...productionEnv,
         OPERATIONS_EMAIL: "operations@example.com",
-        TWILIO_FLIGHT_OPERATIONAL_UPDATE_CONTENT_SID: "",
-        TWILIO_PAYOUT_SUCCEEDED_CONTENT_SID: "",
-        TWILIO_REFUND_SUCCEEDED_CONTENT_SID: "",
       }).success,
     ).toBe(true);
   });
 
-  it("requires core WhatsApp template SIDs in production", () => {
+  it("requires Meta WhatsApp Cloud API credentials when APP_ENV is production", () => {
     const result = envSchema.safeParse({
       ...productionEnv,
+      APP_ENV: "production",
       OPERATIONS_EMAIL: "operations@example.com",
-      TWILIO_BOOKING_STATUS_UPDATE_CONTENT_SID: undefined,
     });
 
     expect(result.success).toBe(false);
@@ -92,12 +77,46 @@ describe("envSchema operations email", () => {
       expect(result.error.issues).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            path: ["TWILIO_BOOKING_STATUS_UPDATE_CONTENT_SID"],
-            message: "TWILIO_BOOKING_STATUS_UPDATE_CONTENT_SID is required in production",
+            path: ["META_WHATSAPP_ACCESS_TOKEN"],
+            message:
+              "META_WHATSAPP_ACCESS_TOKEN is required for Meta WhatsApp Cloud API in production",
+          }),
+          expect.objectContaining({
+            path: ["META_WHATSAPP_PHONE_NUMBER_ID"],
+            message:
+              "META_WHATSAPP_PHONE_NUMBER_ID is required for Meta WhatsApp Cloud API in production",
           }),
         ]),
       );
     }
+  });
+
+  it("requires Meta WhatsApp access token and phone number ID together", () => {
+    const tokenOnly = envSchema.safeParse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "operations@example.com",
+      META_WHATSAPP_ACCESS_TOKEN: "meta-token",
+    });
+    expect(tokenOnly.success).toBe(false);
+
+    const invalidPhoneId = envSchema.safeParse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "operations@example.com",
+      META_WHATSAPP_ACCESS_TOKEN: "meta-token",
+      META_WHATSAPP_PHONE_NUMBER_ID: "+2348012345678",
+    });
+    expect(invalidPhoneId.success).toBe(false);
+
+    const validPair = envSchema.parse({
+      ...productionEnv,
+      APP_ENV: "production",
+      OPERATIONS_EMAIL: "operations@example.com",
+      META_WHATSAPP_ACCESS_TOKEN: "meta-token",
+      META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
+    });
+    expect(validPair.META_WHATSAPP_API_VERSION).toBe("v22.0");
+    expect(validPair.META_WHATSAPP_TEMPLATE_LANGUAGE).toBe("en");
+    expect(validPair.WHATSAPP_BOOKING_AGENT_ENABLED).toBe(false);
   });
 });
 
@@ -364,6 +383,8 @@ describe("envSchema APP_ENV", () => {
       ...productionEnv,
       OPERATIONS_EMAIL: "operations@example.com",
       APP_ENV: "production",
+      META_WHATSAPP_ACCESS_TOKEN: "meta-token",
+      META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
     });
 
     expect(result.APP_ENV).toBe("production");
@@ -827,5 +848,78 @@ describe("envSchema APP_REVIEW_EMAIL and APP_REVIEW_OTP", () => {
       APP_REVIEW_OTP: "042917",
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe("envSchema Meta WhatsApp settings", () => {
+  it("defaults omitted or blank WHATSAPP_BOOKING_AGENT_ENABLED to false", () => {
+    expect(
+      envSchema.parse({
+        ...productionEnv,
+        OPERATIONS_EMAIL: "ops@example.com",
+      }).WHATSAPP_BOOKING_AGENT_ENABLED,
+    ).toBe(false);
+
+    expect(
+      envSchema.parse({
+        ...productionEnv,
+        OPERATIONS_EMAIL: "ops@example.com",
+        WHATSAPP_BOOKING_AGENT_ENABLED: "",
+      }).WHATSAPP_BOOKING_AGENT_ENABLED,
+    ).toBe(false);
+
+    expect(
+      envSchema.parse({
+        ...productionEnv,
+        OPERATIONS_EMAIL: "ops@example.com",
+        WHATSAPP_BOOKING_AGENT_ENABLED: "true",
+      }).WHATSAPP_BOOKING_AGENT_ENABLED,
+    ).toBe(true);
+  });
+
+  it("rejects whitespace-only META_WHATSAPP_ACCESS_TOKEN when phone number ID is set", () => {
+    const result = envSchema.safeParse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      META_WHATSAPP_ACCESS_TOKEN: "   ",
+      META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
+    });
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ["META_WHATSAPP_ACCESS_TOKEN"],
+          }),
+        ]),
+      );
+    }
+  });
+
+  it("trims whitespace and falls back to defaults for blank Meta settings", () => {
+    const trimmed = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      META_WHATSAPP_ACCESS_TOKEN: "  meta-token  ",
+      META_WHATSAPP_PHONE_NUMBER_ID: "  109876543210  ",
+      META_WHATSAPP_API_VERSION: "  v22.0  ",
+      META_WHATSAPP_TEMPLATE_LANGUAGE: "  en_GB  ",
+    });
+    expect(trimmed.META_WHATSAPP_ACCESS_TOKEN).toBe("meta-token");
+    expect(trimmed.META_WHATSAPP_PHONE_NUMBER_ID).toBe("109876543210");
+    expect(trimmed.META_WHATSAPP_API_VERSION).toBe("v22.0");
+    expect(trimmed.META_WHATSAPP_TEMPLATE_LANGUAGE).toBe("en_GB");
+
+    const blankDefaults = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "ops@example.com",
+      META_WHATSAPP_PHONE_NUMBER_ID: "   ",
+      META_WHATSAPP_API_VERSION: "   ",
+      META_WHATSAPP_TEMPLATE_LANGUAGE: "   ",
+    });
+    expect(blankDefaults.META_WHATSAPP_PHONE_NUMBER_ID).toBeUndefined();
+    expect(blankDefaults.META_WHATSAPP_API_VERSION).toBe("v22.0");
+    expect(blankDefaults.META_WHATSAPP_TEMPLATE_LANGUAGE).toBe("en");
   });
 });
