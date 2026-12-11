@@ -13,6 +13,7 @@ import { OPENAI_SDK_CLIENT, type OpenAiSdkClient } from "../../openai-sdk/openai
 import { getMissingRequiredFields } from "../booking-agent.helper";
 import { parseSearchDate } from "../vehicle-search-precondition.policy";
 import { buildAirportTripDetailLines } from "./airport-trip-details";
+import { getEligibleBookingTypes } from "./booking-rules";
 import { shouldClarifyCancelIntent } from "./cancel-clarification.policy";
 import {
   BOOKING_AGENT_BUTTON_ID,
@@ -20,6 +21,7 @@ import {
   BOOKING_AGENT_MODEL_TIMEOUT_MS,
   BOOKING_AGENT_RESPONSE_MAX_TOKENS,
   BOOKING_AGENT_RESPONSE_MODEL,
+  BOOKING_SERVICE_OPTIONS,
   isBookingAgentServiceUnavailableMessage,
   MAX_VEHICLE_GALLERY_PHOTOS,
   META_CAROUSEL_MIN_CARDS,
@@ -337,7 +339,7 @@ export class BookingAgentResponderService {
       return null;
     }
 
-    const fieldLabels = this.formatMissingFieldsForUser(missingFields, draft.bookingType);
+    const fieldLabels = this.formatMissingFieldsForUser(missingFields, draft);
     if (!fieldLabels) {
       return null;
     }
@@ -350,17 +352,24 @@ export class BookingAgentResponderService {
     };
   }
 
-  private formatMissingFieldsForUser(
-    missingFields: string[],
-    bookingType: BookingDraft["bookingType"],
-  ): string | null {
+  private formatMissingFieldsForUser(missingFields: string[], draft: BookingDraft): string | null {
     if (missingFields.length === 0) {
       return null;
     }
 
+    const bookingType = draft.bookingType;
+    const eligibleTypes = new Set(getEligibleBookingTypes(draft));
+    const eligibleLabels = BOOKING_SERVICE_OPTIONS.filter((opt) =>
+      eligibleTypes.has(opt.bookingType),
+    ).map((opt) => opt.label);
+    const eligibleBookingTypeChoices =
+      eligibleLabels.length === 2
+        ? `${eligibleLabels[0]} or ${eligibleLabels[1]}`
+        : `${eligibleLabels.slice(0, -1).join(", ")}, or ${eligibleLabels[eligibleLabels.length - 1]}`;
+
     const labelMap: Record<string, string> = {
       pickupDate: bookingType === "AIRPORT_PICKUP" ? "flight date" : "pickup date",
-      bookingType: "booking type (Day, Night, Full Day, or Airport Pickup)",
+      bookingType: `booking type (${eligibleBookingTypeChoices})`,
       vehicleType: "vehicle type (Sedan, SUV, Van, or Crossover)",
       pickupLocation: "pickup location",
       pickupTime: "pickup time",
@@ -943,34 +952,21 @@ export class BookingAgentResponderService {
     }
 
     if (stage === "collecting" && !draft.bookingType) {
+      const eligibleTypes = new Set(getEligibleBookingTypes(draft));
+      const options = BOOKING_SERVICE_OPTIONS.filter((opt) => eligibleTypes.has(opt.bookingType));
+      if (options.length <= 3) {
+        return {
+          type: "buttons",
+          buttons: options.map(({ id, title }) => ({ id, title })),
+        };
+      }
       return {
         type: "list",
         buttonText: "Choose Service",
         sections: [
           {
             title: "Booking Services",
-            rows: [
-              {
-                id: BOOKING_AGENT_BUTTON_ID.DAY,
-                title: "Day (12hrs)",
-                description: "12 hours chauffeur service from pickup time",
-              },
-              {
-                id: BOOKING_AGENT_BUTTON_ID.NIGHT,
-                title: "Night (6hrs)",
-                description: "Evening chauffeur service, 11:00 PM – 5:00 AM",
-              },
-              {
-                id: BOOKING_AGENT_BUTTON_ID.FULL_DAY,
-                title: "Full Day (24hrs)",
-                description: "Round-the-clock 24 hours chauffeur service",
-              },
-              {
-                id: BOOKING_AGENT_BUTTON_ID.AIRPORT_PICKUP,
-                title: "Airport Pickup",
-                description: "Flight-tracked airport transfer in Lagos",
-              },
-            ],
+            rows: options.map(({ id, title, description }) => ({ id, title, description })),
           },
         ],
       };

@@ -1,4 +1,5 @@
 import { getMissingRequiredFields } from "../booking-agent.helper";
+import { applyDerivedDraftFields } from "./booking-rules";
 import {
   isAwaitingCancelClarification,
   shouldClarifyCancelIntent,
@@ -447,7 +448,7 @@ function resolveIntentDecision(state: BookingAgentState): BookingAgentRouteDecis
     case "reset":
       return buildResetDecision();
     case "new_booking":
-      return buildNewBookingDecision(extraction.draftPatch);
+      return buildNewBookingDecision(extraction.draftPatch, state.inboundMessage);
     case "greeting":
       return buildGreetingDecision(stage);
     case "select_option":
@@ -507,12 +508,14 @@ function buildResetDecision(): BookingAgentRouteDecision {
 
 function buildNewBookingDecision(
   draftPatch: Exclude<BookingAgentState["extraction"], null>["draftPatch"],
+  inboundMessage: string,
 ): BookingAgentRouteDecision {
-  const isComplete = getMissingRequiredFields(draftPatch).length === 0;
+  const nextDraft = applyDerivedDraftFields(draftPatch, inboundMessage, draftPatch);
+  const isComplete = getMissingRequiredFields(nextDraft).length === 0;
   return {
     nextAction: isComplete ? BOOKING_AGENT_ACTIONS.SEARCH : BOOKING_AGENT_ACTIONS.RESPOND,
     stage: isComplete ? "searching" : "collecting",
-    draft: { __clear: true, ...draftPatch },
+    draft: { __clear: true, ...nextDraft },
     availableOptions: [],
     lastShownOptions: [],
     selectedOption: null,

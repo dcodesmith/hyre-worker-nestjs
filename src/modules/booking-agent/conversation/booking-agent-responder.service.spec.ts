@@ -618,7 +618,7 @@ describe("BookingAgentResponderService", () => {
       expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
-    it("returns booking service list when collecting without booking type", async () => {
+    it("hides airport pickup and renders service buttons when pickup address is already provided", async () => {
       const state = buildState({
         stage: "collecting",
         draft: { pickupLocation: "Lagos" },
@@ -626,14 +626,12 @@ describe("BookingAgentResponderService", () => {
 
       const response = await service.generateResponse(state);
 
-      expect(response.interactive?.type).toBe("list");
-      if (response.interactive?.type === "list") {
-        expect(response.interactive.buttonText).toBe("Choose Service");
-        expect(response.interactive.sections[0]?.rows.map((row) => row.id)).toEqual([
+      expect(response.interactive?.type).toBe("buttons");
+      if (response.interactive?.type === "buttons") {
+        expect(response.interactive.buttons.map((button) => button.id)).toEqual([
           "day",
           "night",
           "fullday",
-          "airport_pickup",
         ]);
       }
     });

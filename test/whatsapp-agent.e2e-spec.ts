@@ -263,17 +263,15 @@ describe("Booking Agent", () => {
 
     const text = result.enqueueOutbox[0]?.textBody ?? "";
     expect(result.enqueueOutbox[0]?.dedupeKey).toBe("booking-agent:msg_s2");
-    expect(text).toContain("booking type");
+    expect(text).toContain("booking type (Day or Full Day)");
+    expect(text).not.toContain("Airport Pickup");
     const outbox0 = result.enqueueOutbox[0];
     if (outbox0?.mode === "FREE_FORM") {
-      expect(outbox0.metaInteractive?.type).toBe("list");
-      if (outbox0.metaInteractive?.type === "list") {
-        expect(outbox0.metaInteractive.action.button).toBe("Choose Service");
-        expect(outbox0.metaInteractive.action.sections[0]?.rows.map((r) => r.id)).toEqual([
+      expect(outbox0.metaInteractive?.type).toBe("button");
+      if (outbox0.metaInteractive?.type === "button") {
+        expect(outbox0.metaInteractive.action.buttons.map((b) => b.reply.id)).toEqual([
           "day",
-          "night",
           "fullday",
-          "airport_pickup",
         ]);
       }
     }
@@ -817,14 +815,11 @@ describe("Booking Agent", () => {
     const outbox1 = turn1.enqueueOutbox[0];
     expect(outbox1?.mode).toBe("FREE_FORM");
     if (outbox1?.mode === "FREE_FORM") {
-      expect(outbox1.metaInteractive?.type).toBe("list");
-      if (outbox1.metaInteractive?.type === "list") {
-        expect(outbox1.metaInteractive.action.button).toBe("Choose Service");
-        expect(outbox1.metaInteractive.action.sections[0]?.rows.map((r) => r.id)).toEqual([
+      expect(outbox1.metaInteractive?.type).toBe("button");
+      if (outbox1.metaInteractive?.type === "button") {
+        expect(outbox1.metaInteractive.action.buttons.map((b) => b.reply.id)).toEqual([
           "day",
-          "night",
           "fullday",
-          "airport_pickup",
         ]);
       }
     }
@@ -832,13 +827,13 @@ describe("Booking Agent", () => {
     // All remaining turns use the REAL BookingAgentExtractorService with ZERO LLM calls.
     openaiService.chat.completions.create.mockClear();
 
-    // Turn 2: tap "Day (12hrs)" from Service list -> receives "Choose Vehicle" list.
+    // Turn 2: tap "Day (12hrs)" button -> receives "Choose Vehicle" list.
     const turn2 = await orchestratorService.decide({
       messageId: "msg_s9_2",
       conversationId,
       body: "Day (12hrs)",
       kind: WhatsAppMessageKind.TEXT,
-      interactive: { type: "list_reply", listRowId: "day", title: "Day (12hrs)" },
+      interactive: { type: "button", buttonId: "day", title: "Day (12hrs)" },
       windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
     });
     const outbox2 = turn2.enqueueOutbox[0];
@@ -1021,6 +1016,94 @@ describe("Booking Agent", () => {
     }
     const persisted = await app.get(BookingAgentStateService).loadState(conversationId);
     expect(persisted?.awaitingAlternativesConfirmation).toBe(false);
+    expect(openaiService.chat.completions.create).not.toHaveBeenCalled();
+  });
+
+  it("Scenario 11: one-shot 2-day 9am street SUV request offers only Day/Full Day buttons and searches immediately on tap", async () => {
+    await seedCar(
+      {
+        make: "Toyota",
+        model: "Prado",
+        year: 2024,
+        color: "Black",
+        vehicleType: "SUV",
+        dayRate: 150000,
+        registrationNumber: "WA-S11-001",
+      },
+      ["https://cdn.tripdly.test/s11-prado.jpg"],
+    );
+    await seedCar(
+      {
+        make: "Lexus",
+        model: "LX 570",
+        year: 2024,
+        color: "White",
+        vehicleType: "SUV",
+        dayRate: 220000,
+        registrationNumber: "WA-S11-002",
+      },
+      ["https://cdn.tripdly.test/s11-lx570.jpg"],
+    );
+
+    const conversationId = "conv_s11_oneshot_suv_service_filter";
+    extractorService.extract.mockResolvedValueOnce({
+      intent: "new_booking",
+      draftPatch: {
+        vehicleType: "SUV",
+        pickupDate: FUTURE_PICKUP_DATE,
+        pickupTime: "09:00",
+        durationDays: 2,
+        pickupLocation: "6 Gerrard Road, Ikoyi",
+      },
+      confidence: 0.95,
+    });
+
+    // Turn 1: one-shot message with street pickup, 9am, 2 days, "same place" drop-off, no bookingType.
+    const turn1 = await orchestratorService.decide({
+      messageId: "msg_s11_1",
+      conversationId,
+      body: "I'd like to book an SUV for tomorrow from 9am for 2 days. Pick me up at 6 Gerrard Road, Ikoyi, and drop me off at the same place",
+      kind: WhatsAppMessageKind.TEXT,
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    expect(turn1.resultingStage).toBe("collecting");
+    const outbox1 = turn1.enqueueOutbox[0];
+    expect(outbox1?.textBody).toContain("Day or Full Day");
+    expect(outbox1?.textBody).not.toContain("Airport Pickup");
+    expect(outbox1?.textBody).not.toContain("Night");
+    if (outbox1?.mode === "FREE_FORM" && outbox1.metaInteractive?.type === "button") {
+      expect(outbox1.metaInteractive.action.buttons.map((b) => b.reply.id)).toEqual([
+        "day",
+        "fullday",
+      ]);
+    } else {
+      throw new Error("Expected Day / Full Day quick-reply buttons on turn 1");
+    }
+
+    openaiService.chat.completions.create.mockClear();
+
+    // Turn 2: tap "Day (12hrs)" -> zero LLM calls -> derives 2-day DAY dropoffDate + same-place dropoff -> SUV carousel.
+    const turn2 = await orchestratorService.decide({
+      messageId: "msg_s11_2",
+      conversationId,
+      body: "Day (12hrs)",
+      kind: WhatsAppMessageKind.TEXT,
+      interactive: { type: "button", buttonId: "day", title: "Day (12hrs)" },
+      windowExpiresAt: FUTURE_WINDOW_EXPIRES_AT,
+    });
+    expect(turn2.resultingStage).toBe("presenting_options");
+    const outbox2 = turn2.enqueueOutbox[0];
+    expect(outbox2?.dedupeKey).toBe("booking-agent:msg_s11_2:carousel");
+    if (outbox2?.mode === "FREE_FORM" && outbox2.metaInteractive?.type === "carousel") {
+      expect(outbox2.metaInteractive.action.cards).toHaveLength(2);
+    } else {
+      throw new Error("Expected SUV carousel immediately after tapping Day (12hrs)");
+    }
+
+    const persisted = await app.get(BookingAgentStateService).loadState(conversationId);
+    expect(persisted?.draft.bookingType).toBe("DAY");
+    expect(persisted?.draft.dropoffDate).toBe(FUTURE_NEXT_DAY_DROPOFF_DATE);
+    expect(persisted?.draft.dropoffLocation).toBe(persisted?.draft.pickupLocation);
     expect(openaiService.chat.completions.create).not.toHaveBeenCalled();
   });
 });

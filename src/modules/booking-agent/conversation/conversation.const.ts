@@ -95,6 +95,42 @@ export const BOOKING_AGENT_BUTTON_ID = {
 export const VEHICLE_SELECT_BUTTON_PREFIX = "select_vehicle:";
 export const VEHICLE_PHOTOS_BUTTON_PREFIX = "photos:";
 
+export const DAYTIME_PICKUP_START_HOUR = 6;
+export const DAYTIME_PICKUP_END_HOUR = 20;
+export const AIRPORT_PICKUP_LOCATION_PATTERN = /\b(airport|mmia|mma|murtala)\b/i;
+export const PICKUP_TIME_HOUR_PATTERN = /^(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?$/i;
+
+export const BOOKING_SERVICE_OPTIONS = [
+  {
+    bookingType: "DAY",
+    id: BOOKING_AGENT_BUTTON_ID.DAY,
+    title: "Day (12hrs)",
+    label: "Day",
+    description: "12 hours chauffeur service from pickup time",
+  },
+  {
+    bookingType: "NIGHT",
+    id: BOOKING_AGENT_BUTTON_ID.NIGHT,
+    title: "Night (6hrs)",
+    label: "Night",
+    description: "Evening chauffeur service, 11:00 PM – 5:00 AM",
+  },
+  {
+    bookingType: "FULL_DAY",
+    id: BOOKING_AGENT_BUTTON_ID.FULL_DAY,
+    title: "Full Day (24hrs)",
+    label: "Full Day",
+    description: "Round-the-clock 24 hours chauffeur service",
+  },
+  {
+    bookingType: "AIRPORT_PICKUP",
+    id: BOOKING_AGENT_BUTTON_ID.AIRPORT_PICKUP,
+    title: "Airport Pickup",
+    label: "Airport Pickup",
+    description: "Flight-tracked airport transfer in Lagos",
+  },
+] as const;
+
 export const BOOKING_AGENT_REDIS_KEY_PREFIX = "booking-agent";
 
 export const META_BUTTON_TITLE_MAX_CHARS = 20;

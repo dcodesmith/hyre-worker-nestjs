@@ -2,6 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { getMissingRequiredFields } from "../booking-agent.helper";
 import { resolveRouteDecision, resolveSelection } from "./booking-agent-router.policy";
+import { getEligibleBookingTypes } from "./booking-rules";
 import {
   isLikelyAffirmativeControl,
   isLikelyNegativeControl,
@@ -66,9 +67,13 @@ const DRAFT_ARB: fc.Arbitrary<BookingDraft> = fc.record(
     pickupDate: fc.option(fc.constantFrom("2026-12-20", "   ", ""), { nil: undefined }),
     pickupTime: fc.option(fc.constantFrom("9:00 AM", "23:00", ""), { nil: undefined }),
     dropoffDate: fc.option(fc.constantFrom("2026-12-20", "2026-12-22", ""), { nil: undefined }),
-    pickupLocation: fc.option(fc.constantFrom("Eko Hotel, Victoria Island", "  "), {
-      nil: undefined,
-    }),
+    durationDays: fc.option(fc.integer({ min: 1, max: 7 }), { nil: undefined }),
+    pickupLocation: fc.option(
+      fc.constantFrom("Eko Hotel, Victoria Island", "Murtala Muhammed Airport", "  "),
+      {
+        nil: undefined,
+      },
+    ),
     dropoffLocation: fc.option(fc.constantFrom("Lekki Phase 1, Lagos", ""), { nil: undefined }),
     vehicleType: fc.option(fc.constantFrom("SUV", "SEDAN", "ANY"), { nil: undefined }),
     flightNumber: fc.option(fc.constantFrom("BA74", "  "), { nil: undefined }),
@@ -338,6 +343,88 @@ describe("Booking-agent pure policy property tests", () => {
               interactiveId === BOOKING_AGENT_BUTTON_ID.AIRPORT_PICKUP)
           ) {
             expect(decision.nextAction).toBe(BOOKING_AGENT_ACTIONS.RESPOND);
+          }
+        },
+      ),
+      { numRuns: 300 },
+    );
+  });
+
+  it("getEligibleBookingTypes is never empty, hides Airport Pickup on street/multi-day drafts, and hides Night on daytime times", () => {
+    const timeArb = fc.option(
+      fc.constantFrom(
+        "06:00",
+        "09:00",
+        "9:00 AM",
+        "9am",
+        "12:00 PM",
+        "14:30",
+        "19:59",
+        "20:00",
+        "23:00",
+        "11:00 PM",
+        "12:00 AM",
+        "05:00",
+        "invalid",
+        "",
+      ),
+      { nil: undefined },
+    );
+    const daytimeSet = new Set(["06:00", "09:00", "9:00 AM", "9am", "12:00 PM", "14:30", "19:59"]);
+
+    fc.assert(
+      fc.property(
+        fc.record(
+          {
+            pickupLocation: fc.option(
+              fc.constantFrom(
+                "6 Gerrard Road, Ikoyi",
+                "Eko Hotel, Victoria Island",
+                "Murtala Muhammed Airport",
+                "MMIA Terminal 2",
+                "   ",
+              ),
+              { nil: undefined },
+            ),
+            pickupDate: fc.option(fc.constantFrom("2026-12-20", ""), { nil: undefined }),
+            dropoffDate: fc.option(fc.constantFrom("2026-12-20", "2026-12-22", ""), {
+              nil: undefined,
+            }),
+            durationDays: fc.option(fc.integer({ min: 1, max: 5 }), { nil: undefined }),
+            pickupTime: timeArb,
+            flightNumber: fc.option(fc.constantFrom("BA75", "  "), { nil: undefined }),
+          },
+          { requiredKeys: [] },
+        ),
+        (draft) => {
+          const eligible = getEligibleBookingTypes(draft);
+
+          // Never empty, no duplicates, always includes DAY and FULL_DAY
+          expect(eligible.length).toBeGreaterThanOrEqual(2);
+          expect(eligible.length).toBeLessThanOrEqual(4);
+          expect(new Set(eligible).size).toBe(eligible.length);
+          expect(eligible).toContain("DAY");
+          expect(eligible).toContain("FULL_DAY");
+
+          // Daytime pickup times exclude NIGHT
+          if (draft.pickupTime && daytimeSet.has(draft.pickupTime)) {
+            expect(eligible).not.toContain("NIGHT");
+          } else {
+            expect(eligible).toContain("NIGHT");
+          }
+
+          // Street address or multi-day without a flight number excludes AIRPORT_PICKUP
+          const hasFlight = Boolean(draft.flightNumber?.trim());
+          const loc = draft.pickupLocation?.trim() ?? "";
+          const hasStreetPickup = loc.length > 0 && !/\b(airport|mmia|mma|murtala)\b/i.test(loc);
+          const isMultiDay =
+            (draft.durationDays ?? 0) > 1 ||
+            (draft.pickupDate === "2026-12-20" && draft.dropoffDate === "2026-12-22");
+
+          if (!hasFlight && (hasStreetPickup || isMultiDay)) {
+            expect(eligible).not.toContain("AIRPORT_PICKUP");
+          } else {
+            expect(eligible).toContain("AIRPORT_PICKUP");
           }
         },
       ),
