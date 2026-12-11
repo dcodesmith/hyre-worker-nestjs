@@ -145,6 +145,32 @@ describe("envSchema operations email", () => {
     expect(enabledWithFullMetaConfig.META_WHATSAPP_APP_SECRET).toBe("app-secret-value");
     expect(enabledWithFullMetaConfig.META_WHATSAPP_VERIFY_TOKEN).toBe("verify-token-value");
   });
+
+  it("validates optional WHATSAPP_SUPPORT_NUMBER as an international phone number", () => {
+    const validFormatted = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "operations@example.com",
+      WHATSAPP_SUPPORT_NUMBER: "+234 913 500 3350",
+    });
+    expect(validFormatted.WHATSAPP_SUPPORT_NUMBER).toBe("+234 913 500 3350");
+
+    const emptyTreatedAsUnset = envSchema.parse({
+      ...productionEnv,
+      OPERATIONS_EMAIL: "operations@example.com",
+      WHATSAPP_SUPPORT_NUMBER: "   ",
+    });
+    expect(emptyTreatedAsUnset.WHATSAPP_SUPPORT_NUMBER).toBeUndefined();
+
+    for (const invalid of ["abc", "09135003350", "+12345", "+1234567890123456"]) {
+      expect(
+        envSchema.safeParse({
+          ...productionEnv,
+          OPERATIONS_EMAIL: "operations@example.com",
+          WHATSAPP_SUPPORT_NUMBER: invalid,
+        }).success,
+      ).toBe(false);
+    }
+  });
 });
 
 describe("envSchema booking modification cutoff", () => {

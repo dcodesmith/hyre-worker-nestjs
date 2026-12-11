@@ -6,6 +6,8 @@ import {
   META_API_VERSION_REGEX,
   META_PHONE_NUMBER_ID_REGEX,
   META_TEMPLATE_LANGUAGE_REGEX,
+  WHATSAPP_SUPPORT_NUMBER_CHARS_REGEX,
+  WHATSAPP_SUPPORT_NUMBER_DIGITS_REGEX,
 } from "../modules/whatsapp/whatsapp.const";
 
 const logger = new Logger("EnvConfig");
@@ -28,6 +30,18 @@ const optionalMetaPhoneNumberId = z.preprocess(
   z
     .string()
     .regex(META_PHONE_NUMBER_ID_REGEX, "META_WHATSAPP_PHONE_NUMBER_ID must contain only digits")
+    .optional(),
+);
+const optionalWhatsAppSupportNumber = z.preprocess(
+  trimToUndefined,
+  z
+    .string()
+    .refine(
+      (value) =>
+        WHATSAPP_SUPPORT_NUMBER_CHARS_REGEX.test(value) &&
+        WHATSAPP_SUPPORT_NUMBER_DIGITS_REGEX.test(value.replaceAll(/\D/g, "")),
+      "WHATSAPP_SUPPORT_NUMBER must be an international phone number with country code (e.g. +2349135003350)",
+    )
     .optional(),
 );
 const metaApiVersionSchema = z.preprocess(
@@ -249,6 +263,7 @@ export const envSchema = z
     META_WHATSAPP_API_VERSION: metaApiVersionSchema,
     META_WHATSAPP_TEMPLATE_LANGUAGE: metaTemplateLanguageSchema,
     WHATSAPP_BUSINESS_NUMBER: optionalNonEmptyString,
+    WHATSAPP_SUPPORT_NUMBER: optionalWhatsAppSupportNumber,
     WHATSAPP_BOOKING_AGENT_ENABLED: optionalBooleanFlag(
       "WHATSAPP_BOOKING_AGENT_ENABLED must be a boolean or 'true'/'false'",
     ),

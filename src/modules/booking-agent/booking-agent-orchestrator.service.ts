@@ -1,24 +1,30 @@
 import { Injectable } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { WhatsAppDeliveryMode, WhatsAppMessageKind } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
+import type { EnvConfig } from "../../config/env.config";
 import type { InboundMessageContext, OrchestratorResult } from "./booking-agent.interface";
 import { BookingAgentWindowPolicyService } from "./booking-agent-window-policy.service";
 import { BookingAgentStateService } from "./conversation/booking-agent-state.service";
 import { BookingAgentTurnService } from "./conversation/booking-agent-turn.service";
-import { WHATSAPP_HANDOFF_MESSAGE } from "./conversation/conversation.const";
+import { getWhatsAppHandoffMessage } from "./conversation/conversation.const";
 
 const BOOKING_AGENT_ERROR_FALLBACK_TEXT =
   "I'm having trouble processing your request. Please try again or type AGENT to speak with someone.";
 
 @Injectable()
 export class BookingAgentOrchestratorService {
+  private readonly supportNumber?: string;
+
   constructor(
     private readonly windowPolicyService: BookingAgentWindowPolicyService,
     private readonly turnService: BookingAgentTurnService,
     private readonly bookingAgentStateService: BookingAgentStateService,
+    configService: ConfigService<EnvConfig>,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(BookingAgentOrchestratorService.name);
+    this.supportNumber = configService.get("WHATSAPP_SUPPORT_NUMBER", { infer: true });
   }
 
   /**
@@ -37,7 +43,7 @@ export class BookingAgentOrchestratorService {
         enqueueOutbox: [
           this.buildSingleOutboxReply(context, {
             dedupeKey: `handoff-ack:${context.messageId}`,
-            textBody: WHATSAPP_HANDOFF_MESSAGE,
+            textBody: getWhatsAppHandoffMessage(this.supportNumber),
           }),
         ],
         markAsHandoff: { reason: "USER_REQUESTED_AGENT" },

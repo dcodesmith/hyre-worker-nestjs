@@ -1,9 +1,12 @@
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getMissingRequiredFields } from "../booking-agent.helper";
 import { resolveRouteDecision, resolveSelection } from "./booking-agent-router.policy";
 import { getEligibleBookingTypes } from "./booking-rules";
 import {
+  isAgentRequestControl,
+  isBareCancelControl,
+  isCancelIntentControl,
   isLikelyAffirmativeControl,
   isLikelyNegativeControl,
   isNoVehiclePreferenceControl,
@@ -12,14 +15,18 @@ import {
 import {
   BOOKING_AGENT_ACTIONS,
   BOOKING_AGENT_BUTTON_ID,
+  getBookingAgentServiceUnavailableMessage,
+  getWhatsAppHandoffMessage,
+  isBookingAgentServiceUnavailableMessage,
   REQUIRED_SEARCH_FIELDS,
 } from "./conversation.const";
 import { buildState, buildVehicleOption } from "./conversation.factory";
-import type {
-  BookingDraft,
-  BookingStage,
-  InteractiveReply,
-  UserIntent,
+import {
+  type BookingDraft,
+  type BookingStage,
+  convertToExtractedParams,
+  type InteractiveReply,
+  type UserIntent,
 } from "./conversation.interface";
 
 const STAGE_ARB = fc.constantFrom<BookingStage>(
@@ -186,7 +193,7 @@ describe("Booking-agent pure policy property tests", () => {
     );
   });
 
-  it("normalizeControlText is idempotent and long messages never trigger short control matchers", () => {
+  it("normalizeControlText is idempotent, recognizes canonical control phrases across punctuation/casing, and rejects long messages", () => {
     fc.assert(
       fc.property(fc.string({ maxLength: 160 }), (raw) => {
         const normalized = normalizeControlText(raw);
@@ -202,6 +209,27 @@ describe("Booking-agent pure policy property tests", () => {
         }
       }),
       { numRuns: 300 },
+    );
+
+    const punctArb = fc.constantFrom("", "!", "!!!", ".", "  ");
+    fc.assert(
+      fc.property(punctArb, punctArb, fc.boolean(), (prefix, suffix, upper) => {
+        const wrap = (phrase: string) => {
+          const text = `${prefix}${phrase}${suffix}`;
+          return normalizeControlText(upper ? text.toUpperCase() : text);
+        };
+
+        expect(isLikelyAffirmativeControl(wrap("yes"))).toBe(true);
+        expect(isLikelyAffirmativeControl(wrap("okay confirm"))).toBe(true);
+        expect(isLikelyNegativeControl(wrap("no"))).toBe(true);
+        expect(isLikelyNegativeControl(wrap("not this one"))).toBe(true);
+        expect(isBareCancelControl(wrap("cancel"))).toBe(true);
+        expect(isCancelIntentControl(wrap("cancel booking"))).toBe(true);
+        expect(isAgentRequestControl(wrap("talk to agent"))).toBe(true);
+        expect(isNoVehiclePreferenceControl(wrap("I don't have a preference"))).toBe(true);
+        expect(isNoVehiclePreferenceControl(wrap("I want a sedan"))).toBe(false);
+      }),
+      { numRuns: 100 },
     );
   });
 
@@ -430,5 +458,106 @@ describe("Booking-agent pure policy property tests", () => {
       ),
       { numRuns: 300 },
     );
+  });
+
+  it("getWhatsAppHandoffMessage formats a clean wa.me link iff support digits exist and always keeps support email + RESET", () => {
+    fc.assert(
+      fc.property(fc.option(fc.string(), { nil: undefined }), (supportNumber) => {
+        const message = getWhatsAppHandoffMessage(supportNumber);
+        const expectedDigits = supportNumber?.replaceAll(/\D/g, "") ?? "";
+
+        expect(message).toContain("support@tripdly.com");
+        expect(message).toContain("RESET");
+
+        if (expectedDigits.length > 0) {
+          expect(message).toContain(`https://wa.me/${expectedDigits} `);
+          expect(message).not.toContain("will reach out to you shortly");
+        } else {
+          expect(message).toContain("will reach out to you shortly");
+          expect(message).not.toContain("https://wa.me/");
+        }
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it("convertToExtractedParams strips ANY filters and picks exact datetimes iff bookingType is AIRPORT_PICKUP", () => {
+    const anyOrBrandArb = fc.option(
+      fc.constantFrom("ANY", "any", "Toyota", "Mercedes-Benz", "Prado", ""),
+      { nil: undefined },
+    );
+    const vehicleOrAnyArb = fc.option(
+      fc.constantFrom<BookingDraft["vehicleType"]>("ANY", "SUV", "SEDAN", "VAN"),
+      { nil: undefined },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.record(
+          {
+            bookingType: fc.option(
+              fc.constantFrom<BookingDraft["bookingType"]>(
+                "DAY",
+                "NIGHT",
+                "FULL_DAY",
+                "AIRPORT_PICKUP",
+              ),
+              { nil: undefined },
+            ),
+            vehicleType: vehicleOrAnyArb,
+            make: anyOrBrandArb,
+            model: anyOrBrandArb,
+            pickupDate: fc.option(fc.constant("2026-03-01"), { nil: undefined }),
+            dropoffDate: fc.option(fc.constant("2026-03-02"), { nil: undefined }),
+            pickupDateTime: fc.option(fc.constant("2026-03-01T14:40:00.000Z"), { nil: undefined }),
+            dropoffDateTime: fc.option(fc.constant("2026-03-01T15:54:00.000Z"), { nil: undefined }),
+          },
+          { requiredKeys: [] },
+        ),
+        (draft) => {
+          const params = convertToExtractedParams(draft);
+          expect(params.vehicleType).toBe(
+            draft.vehicleType === "ANY" ? undefined : draft.vehicleType,
+          );
+          expect(params.make).toBe(draft.make?.toUpperCase() === "ANY" ? undefined : draft.make);
+          expect(params.model).toBe(draft.model?.toUpperCase() === "ANY" ? undefined : draft.model);
+
+          if (draft.bookingType === "AIRPORT_PICKUP") {
+            expect(params.from).toBe(draft.pickupDateTime ?? draft.pickupDate);
+            expect(params.to).toBe(draft.dropoffDateTime ?? draft.dropoffDate);
+          } else {
+            expect(params.from).toBe(draft.pickupDate);
+            expect(params.to).toBe(draft.dropoffDate);
+          }
+        },
+      ),
+      { numRuns: 250 },
+    );
+  });
+
+  it("getBookingAgentServiceUnavailableMessage always embeds WEBSITE_URL and round-trips through classifier across URL changes", () => {
+    const urlArb = fc.constantFrom(
+      "https://tripdly.com",
+      "https://hyre-web-development.tripdly.workers.dev",
+      "https://staging.tripdly.com",
+    );
+
+    try {
+      fc.assert(
+        fc.property(urlArb, urlArb, (initialUrl, updatedUrl) => {
+          vi.stubEnv("WEBSITE_URL", initialUrl);
+          const first = getBookingAgentServiceUnavailableMessage();
+          expect(first).toContain(initialUrl);
+          expect(isBookingAgentServiceUnavailableMessage(first)).toBe(true);
+
+          vi.stubEnv("WEBSITE_URL", updatedUrl);
+          expect(isBookingAgentServiceUnavailableMessage(first)).toBe(true);
+          expect(getBookingAgentServiceUnavailableMessage()).toContain(updatedUrl);
+        }),
+        { numRuns: 50 },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

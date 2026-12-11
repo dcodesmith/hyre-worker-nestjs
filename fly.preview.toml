@@ -10,6 +10,7 @@ primary_region = "lhr"
   WEBSITE_URL = "https://hyre-web-development.tripdly.workers.dev"
   GRAFANA_TRACES_BASE_URL = "https://gallantcricket1373.grafana.net"
   MONO_BASE_URL = "https://api.withmono.com"
+  WHATSAPP_SUPPORT_NUMBER = "+2349135003350"
 
 [http_service]
   internal_port = 3000

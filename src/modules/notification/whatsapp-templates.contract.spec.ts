@@ -412,5 +412,69 @@ describe("Transactional Meta WhatsApp templates contract", () => {
         expect(param.text).not.toMatch(/ {5,}/);
       }
     }
+
+    // Rejects unknown template keys before issuing any Meta HTTP request.
+    const callsBeforeUnknown = mockHttpClient.post.mock.calls.length;
+    await expect(
+      whatsAppService.sendMessage({
+        to: "+2348012345678",
+        templateKey: "unknownTemplate" as Template,
+        variables: {},
+      }),
+    ).rejects.toThrow("WhatsApp template is not configured");
+    expect(mockHttpClient.post.mock.calls).toHaveLength(callsBeforeUnknown);
+  });
+
+  it("respects custom META_WHATSAPP_TEMPLATE_LANGUAGE when configured", async () => {
+    const mockHttpClient = createMockAxiosInstance();
+    const mockHttpClientService = createMockHttpClientService(mockHttpClient);
+    mockHttpClient.post.mockResolvedValueOnce({
+      status: 200,
+      data: { messages: [{ id: "wamid.lang" }] },
+    });
+
+    const module = await Test.createTestingModule({
+      providers: [
+        WhatsAppService,
+        MetaWhatsAppClient,
+        {
+          provide: ConfigService,
+          useValue: {
+            get: vi.fn(
+              (key: string) =>
+                ({
+                  META_WHATSAPP_ACCESS_TOKEN: "meta-test-token",
+                  META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
+                  META_WHATSAPP_API_VERSION: "v22.0",
+                  META_WHATSAPP_TEMPLATE_LANGUAGE: "en_GB",
+                })[key],
+            ),
+          },
+        },
+        {
+          provide: HttpClientService,
+          useValue: mockHttpClientService,
+        },
+      ],
+    })
+      .useMocker(mockPinoLoggerToken)
+      .compile();
+
+    const whatsAppService = module.get(WhatsAppService);
+    await whatsAppService.sendMessage({
+      to: "+2348012345678",
+      templateKey: Template.RefundSucceeded,
+      variables: { "1": "Ada", "2": "₦50,000", "3": "BK-12345678" },
+    });
+
+    expect(mockHttpClient.post).toHaveBeenCalledWith(
+      "/109876543210/messages",
+      expect.objectContaining({
+        template: expect.objectContaining({
+          name: "refund_succeeded",
+          language: { code: "en_GB" },
+        }),
+      }),
+    );
   });
 });
