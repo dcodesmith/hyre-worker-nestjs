@@ -10,8 +10,17 @@ export const BOOKING_AGENT_RESPONSE_MAX_TOKENS = 600;
 export const BOOKING_AGENT_MODEL_TIMEOUT_MS = 10_000;
 export const BOOKING_AGENT_MODEL_MAX_RETRIES = 1;
 export const BOOKING_AGENT_ANY_VEHICLE_PREFERENCE = "ANY";
-export const WHATSAPP_HANDOFF_MESSAGE =
-  "A Tripdly agent has been notified and will join this chat shortly. Please share your booking reference if available, or email support@tripdly.com for urgent help. Reply RESET anytime to restart the automated assistant.";
+const WHATSAPP_HANDOFF_MESSAGE =
+  "A Tripdly agent has been notified and will reach out to you shortly. Please share your booking reference if available, or email support@tripdly.com for urgent help. Reply RESET anytime to restart the automated assistant.";
+
+export function getWhatsAppHandoffMessage(supportNumber?: string): string {
+  const supportDigits = supportNumber?.replaceAll(/\D/g, "") ?? "";
+  if (!supportDigits) {
+    return WHATSAPP_HANDOFF_MESSAGE;
+  }
+
+  return `A Tripdly agent has been notified. Chat directly with Tripdly Support on WhatsApp here: https://wa.me/${supportDigits} or email support@tripdly.com for urgent help. Reply RESET here anytime to restart the automated assistant.`;
+}
 const BOOKING_AGENT_SERVICE_UNAVAILABLE_PREFIX = "This service is temporarily unavailable.";
 
 /**

@@ -17,6 +17,7 @@ primary_region = "lhr"
   ENABLE_MANUAL_TRIGGERS = "false"
   SENDER_NAME = "Yomide"
   GRAFANA_TRACES_BASE_URL = "https://gallantcricket1373.grafana.net"
+  WHATSAPP_SUPPORT_NUMBER = "+2349135003350"
 
 [deploy]
   release_command = "/bin/sh scripts/run-prisma-migrations.sh"

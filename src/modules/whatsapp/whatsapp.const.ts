@@ -8,6 +8,8 @@ export const META_API_VERSION_REGEX = /^v\d+\.\d+$/;
 export const META_PHONE_NUMBER_ID_REGEX = /^\d{5,32}$/;
 export const META_TEMPLATE_LANGUAGE_REGEX = /^[a-z]{2}(_[A-Z]{2})?$/;
 export const META_MEDIA_ID_REGEX = /^[A-Za-z0-9_-]{4,128}$/;
+export const WHATSAPP_SUPPORT_NUMBER_CHARS_REGEX = /^\+?[\d\s()-]+$/;
+export const WHATSAPP_SUPPORT_NUMBER_DIGITS_REGEX = /^[1-9]\d{6,14}$/;
 export const META_SIGNATURE_PREFIX = "sha256=";
 export const META_SHA256_HEX_REGEX = /^[a-f0-9]{64}$/i;
 export const META_VERIFY_TOKEN_HMAC_KEY = "meta-whatsapp-verify-token";

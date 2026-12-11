@@ -12,6 +12,7 @@ import {
 import {
   BOOKING_AGENT_ACTIONS,
   BOOKING_AGENT_BUTTON_ID,
+  getWhatsAppHandoffMessage,
   REQUIRED_SEARCH_FIELDS,
 } from "./conversation.const";
 import { buildState, buildVehicleOption } from "./conversation.factory";
@@ -428,6 +429,27 @@ describe("Booking-agent pure policy property tests", () => {
           }
         },
       ),
+      { numRuns: 300 },
+    );
+  });
+
+  it("getWhatsAppHandoffMessage formats a clean wa.me link iff support digits exist and always keeps support email + RESET", () => {
+    fc.assert(
+      fc.property(fc.option(fc.string(), { nil: undefined }), (supportNumber) => {
+        const message = getWhatsAppHandoffMessage(supportNumber);
+        const expectedDigits = supportNumber?.replaceAll(/\D/g, "") ?? "";
+
+        expect(message).toContain("support@tripdly.com");
+        expect(message).toContain("RESET");
+
+        if (expectedDigits.length > 0) {
+          expect(message).toContain(`https://wa.me/${expectedDigits} `);
+          expect(message).not.toContain("will reach out to you shortly");
+        } else {
+          expect(message).toContain("will reach out to you shortly");
+          expect(message).not.toContain("https://wa.me/");
+        }
+      }),
       { numRuns: 300 },
     );
   });

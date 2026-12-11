@@ -157,6 +157,7 @@ describe("WhatsApp Handoff Alert (e2e)", () => {
     const outbox = await databaseService.whatsAppOutbox.findFirstOrThrow({
       where: { conversationId: first.conversationId },
     });
+    expect(outbox.textBody).toContain("https://wa.me/2349135003350");
     expect(outbox.textBody).toContain("support@tripdly.com");
     expect(outbox.textBody).toContain("RESET");
 
@@ -250,6 +251,7 @@ describe("WhatsApp Handoff Alert (e2e)", () => {
     const outbox = await databaseService.whatsAppOutbox.findFirstOrThrow({
       where: { conversationId: inbound.conversationId },
     });
+    expect(outbox.textBody).toContain("https://wa.me/2349135003350");
     expect(outbox.textBody).toContain("support@tripdly.com");
     expect(outbox.textBody).toContain("RESET");
 
@@ -295,6 +297,7 @@ describe("WhatsApp Handoff Alert (e2e)", () => {
     const outbox = await databaseService.whatsAppOutbox.findFirstOrThrow({
       where: { conversationId: inbound.conversationId },
     });
+    expect(outbox.textBody).toContain("https://wa.me/2349135003350");
     expect(outbox.textBody).toContain("support@tripdly.com");
     expect(outbox.textBody).toContain("RESET");
   });

@@ -1,3 +1,4 @@
+import { ConfigService } from "@nestjs/config";
 import { Test, TestingModule } from "@nestjs/testing";
 import { WhatsAppDeliveryMode, WhatsAppMessageKind } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,6 +51,10 @@ describe("BookingAgentOrchestratorService", () => {
         {
           provide: BookingAgentStateService,
           useValue: bookingAgentStateService,
+        },
+        {
+          provide: ConfigService,
+          useValue: { get: vi.fn() },
         },
       ],
     })

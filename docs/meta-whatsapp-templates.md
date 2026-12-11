@@ -175,7 +175,8 @@ All variable slots (`{{1}}` .. `{{N}}`) correspond 1-to-1 with `src/modules/noti
   - `META_WHATSAPP_VERIFY_TOKEN` — Arbitrary random string matching the Verify Token in Meta Webhook configuration (`GET /api/webhook/whatsapp`; required when `WHATSAPP_BOOKING_AGENT_ENABLED=true`).
 - **Config (`vars` / env):**
   - `META_WHATSAPP_PHONE_NUMBER_ID` — Digits-only Phone Number ID from Meta WhatsApp Manager (NOT the `+234...` phone number).
-  - `WHATSAPP_BUSINESS_NUMBER` — Display E.164 WhatsApp number (e.g. `+234...`) used for `wa.me/` links.
+  - `WHATSAPP_BUSINESS_NUMBER` — Display E.164 WhatsApp number (e.g. `+234...`) used for post-payment `wa.me/` links back to the booking chat.
+  - `WHATSAPP_SUPPORT_NUMBER` — Human Tripdly Support WhatsApp number (`+2349135003350`) used for tap-to-chat `wa.me/` links during agent handoff.
   - `META_WHATSAPP_TEMPLATE_LANGUAGE` — Optional, defaults to `en`.
   - `WHATSAPP_BOOKING_AGENT_ENABLED` — Optional, defaults to `false`.
 - **Meta Webhook Callback URL:**
