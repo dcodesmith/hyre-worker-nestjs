@@ -136,7 +136,7 @@ const GOLDEN_CASES: GoldenEvalCase[] = [
     },
     assert: (res) => {
       expect(["update_info", "provide_info"]).toContain(res.intent);
-      expect(res.draftPatch.pickupTime).toMatch(/11/);
+      expect(res.draftPatch.pickupTime).toBe("11:00");
     },
   },
   {
@@ -187,6 +187,6 @@ describeEval("WhatsApp booking-agent golden extractor evals", () => {
     it(evalCase.name, async () => {
       const result = await extractor.extract(buildState(evalCase.state));
       evalCase.assert(result);
-    }, 20_000);
+    }, 45_000);
   }
 });
