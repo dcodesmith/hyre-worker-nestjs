@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { maskPhone } from "../../shared/helper";
+import type { MetaWebhookPayload } from "../booking-agent/booking-agent.interface";
 import { buildOutboxItems } from "../booking-agent/conversation/booking-agent-outbox.builder";
 import { buildVehicleOption } from "../booking-agent/conversation/conversation.factory";
 import { extractMetaWebhookEvents } from "../booking-agent/whatsapp/whatsapp-agent.utils";
@@ -188,24 +189,166 @@ describe("Meta WhatsApp property, fuzz, and contract tests", () => {
   });
 
   it("extractMetaWebhookEvents never crashes on arbitrary malformed payloads and filters wrong phone_number_id", () => {
+    const phoneIdArb = fc.stringMatching(/^\d{6,16}$/);
+    const structuredPayloadArb = fc.record({
+      payloadPhoneId: phoneIdArb,
+      expectedId: phoneIdArb,
+      fromPhone: fc.stringMatching(/^234\d{10}$/),
+      msgId: fc.stringMatching(/^wamid\.[A-Za-z0-9]{6,20}$/),
+      statusId: fc.stringMatching(/^wamid\.out\.[A-Za-z0-9]{6,20}$/),
+      textBody: fc.string({ minLength: 1, maxLength: 120 }).filter((s) => s.trim().length > 0),
+    });
+
     fc.assert(
       fc.property(
-        fc.jsonValue(),
-        fc.option(fc.stringMatching(/^\d{6,16}$/)),
-        (rawJson, expectedId) => {
-          const payload = (rawJson && typeof rawJson === "object" ? rawJson : {}) as never;
-          const result = extractMetaWebhookEvents(payload, expectedId ?? undefined);
+        structuredPayloadArb,
+        ({ payloadPhoneId, expectedId, fromPhone, msgId, statusId, textBody }) => {
+          const payload: MetaWebhookPayload = {
+            object: "whatsapp_business_account",
+            entry: [
+              {
+                id: "waba-prop",
+                changes: [
+                  {
+                    field: "messages",
+                    value: {
+                      metadata: { phone_number_id: payloadPhoneId },
+                      messages: [
+                        {
+                          id: msgId,
+                          from: fromPhone,
+                          type: "text",
+                          text: { body: textBody },
+                        },
+                      ],
+                      statuses: [{ id: statusId, status: "delivered", timestamp: "1760000000" }],
+                    },
+                  },
+                ],
+              },
+            ],
+          };
 
-          for (const msg of result.messages) {
-            expect(msg.phoneE164).toMatch(/^\+\d{8,15}$/);
-            expect(msg.dedupeKey.length).toBeGreaterThan(0);
-          }
-          for (const status of result.statuses) {
-            expect(status.id).toBeTruthy();
-            expect(status.status).toBeTruthy();
-          }
+          const mismatched = extractMetaWebhookEvents(
+            payload,
+            payloadPhoneId === expectedId ? `${expectedId}9` : expectedId,
+          );
+          expect(mismatched.messages).toEqual([]);
+          expect(mismatched.statuses).toEqual([]);
+
+          const matched = extractMetaWebhookEvents(payload, payloadPhoneId);
+          expect(matched.messages).toHaveLength(1);
+          expect(matched.messages[0]?.phoneE164).toBe(`+${fromPhone}`);
+          expect(matched.messages[0]?.dedupeKey).toBe(`meta:inbound:id:${msgId}`);
+          expect(matched.statuses).toHaveLength(1);
+          expect(matched.statuses[0]?.id).toBe(statusId);
         },
       ),
+      { numRuns: 200 },
+    );
+
+    const malformedPayloadArb: fc.Arbitrary<MetaWebhookPayload> = fc.record(
+      {
+        object: fc.option(fc.string({ maxLength: 30 }), { nil: undefined }),
+        entry: fc.option(
+          fc.array(
+            fc.record(
+              {
+                id: fc.option(fc.string({ maxLength: 20 }), { nil: undefined }),
+                changes: fc.option(
+                  fc.array(
+                    fc.record(
+                      {
+                        field: fc.option(fc.constantFrom("messages", "account_alerts", ""), {
+                          nil: undefined,
+                        }),
+                        value: fc.option(
+                          fc.record(
+                            {
+                              metadata: fc.option(
+                                fc.record(
+                                  {
+                                    phone_number_id: fc.option(fc.string({ maxLength: 20 }), {
+                                      nil: undefined,
+                                    }),
+                                  },
+                                  { requiredKeys: [] },
+                                ),
+                                { nil: undefined },
+                              ),
+                              messages: fc.option(
+                                fc.array(
+                                  fc.record(
+                                    {
+                                      id: fc.option(fc.string({ maxLength: 30 }), {
+                                        nil: undefined,
+                                      }),
+                                      from: fc.option(fc.string({ maxLength: 25 }), {
+                                        nil: undefined,
+                                      }),
+                                      type: fc.option(fc.string({ maxLength: 20 }), {
+                                        nil: undefined,
+                                      }),
+                                    },
+                                    { requiredKeys: [] },
+                                  ),
+                                  { maxLength: 3 },
+                                ),
+                                { nil: undefined },
+                              ),
+                              statuses: fc.option(
+                                fc.array(
+                                  fc.record(
+                                    {
+                                      id: fc.option(fc.string({ maxLength: 30 }), {
+                                        nil: undefined,
+                                      }),
+                                      status: fc.option(fc.string({ maxLength: 20 }), {
+                                        nil: undefined,
+                                      }),
+                                    },
+                                    { requiredKeys: [] },
+                                  ),
+                                  { maxLength: 3 },
+                                ),
+                                { nil: undefined },
+                              ),
+                            },
+                            { requiredKeys: [] },
+                          ),
+                          { nil: undefined },
+                        ),
+                      },
+                      { requiredKeys: [] },
+                    ),
+                    { maxLength: 2 },
+                  ),
+                  { nil: undefined },
+                ),
+              },
+              { requiredKeys: [] },
+            ),
+            { maxLength: 2 },
+          ),
+          { nil: undefined },
+        ),
+      },
+      { requiredKeys: [] },
+    );
+
+    fc.assert(
+      fc.property(malformedPayloadArb, fc.option(phoneIdArb), (payload, expectedId) => {
+        const result = extractMetaWebhookEvents(payload, expectedId ?? undefined);
+
+        for (const msg of result.messages) {
+          expect(msg.phoneE164).toMatch(/^\+\d{8,15}$/);
+          expect(msg.dedupeKey.length).toBeGreaterThan(0);
+        }
+        for (const status of result.statuses) {
+          expect(status.id).toBeTruthy();
+          expect(status.status).toBeTruthy();
+        }
+      }),
       { numRuns: 200 },
     );
   });

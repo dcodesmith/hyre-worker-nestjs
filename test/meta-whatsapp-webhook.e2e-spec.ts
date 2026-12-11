@@ -500,7 +500,7 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
     await senderService.processOutbox(jobData.outboxIds[0]);
     expect(metaPostSpy).toHaveBeenCalledTimes(4);
 
-    // Permanent Meta 401 -> DEAD_LETTER without rethrowing.
+    // Permanent Meta 401 -> DEAD_LETTER without rethrowing, with failureReason capped at 500 chars.
     const permanentOutbox = await persistenceService.createOutboundOutbox(
       {
         conversationId: conv.id,
@@ -512,7 +512,11 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
     );
     metaPostSpy.mockRejectedValueOnce(
       createAxiosErrorWithResponse(401, {
-        error: { message: "Invalid OAuth token", code: 190, fbtrace_id: "trace-401" },
+        error: {
+          message: `Invalid OAuth token: ${"x".repeat(600)}`,
+          code: 190,
+          fbtrace_id: "trace-401",
+        },
       }),
     );
     await expect(senderService.processOutbox(permanentOutbox.id)).resolves.toBeUndefined();
@@ -520,6 +524,7 @@ describe("Meta WhatsApp Webhook, Outbox & Persistence E2E Tests", () => {
       where: { id: permanentOutbox.id },
     });
     expect(deadRow.status).toBe(WhatsAppOutboxStatus.DEAD_LETTER);
+    expect(deadRow.failureReason).toHaveLength(500);
 
     // Retryable Meta 429 -> FAILED with future nextAttemptAt and rethrows for BullMQ backoff.
     const retryOutbox = await persistenceService.createOutboundOutbox(

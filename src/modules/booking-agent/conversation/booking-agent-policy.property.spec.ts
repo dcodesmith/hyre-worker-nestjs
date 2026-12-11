@@ -122,6 +122,8 @@ describe("Booking-agent pure policy property tests", () => {
           }
 
           if (intent === "new_booking") {
+            expect(decision.stage).toBe("collecting");
+            expect(decision.nextAction).toBe(BOOKING_AGENT_ACTIONS.RESPOND);
             expect(decision.availableOptions).toEqual([]);
             expect(decision.selectedOption).toBeNull();
             expect(decision.paymentLink).toBeNull();
@@ -200,8 +202,11 @@ describe("Booking-agent pure policy property tests", () => {
 
         for (const field of expectedFields) {
           const raw = draft[field];
-          const isPresent = typeof raw === "string" ? raw.trim().length > 0 : Boolean(raw);
-          expect(missing.includes(field)).toBe(!isPresent);
+          if (raw === undefined || raw === "" || raw === "   " || raw === "  ") {
+            expect(missing).toContain(field);
+          } else {
+            expect(missing).not.toContain(field);
+          }
         }
         expect(
           missing.every((field) => (expectedFields as readonly string[]).includes(field)),
