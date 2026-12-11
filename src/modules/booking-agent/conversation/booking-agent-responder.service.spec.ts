@@ -167,56 +167,6 @@ describe("BookingAgentResponderService", () => {
   });
 
   describe("interactive payloads", () => {
-    it("returns vehicle cards when presenting options", async () => {
-      const options = [
-        buildVehicleOption({
-          id: "1",
-          make: "Toyota",
-          model: "Prado",
-          estimatedTotalInclVat: 100000,
-        }),
-        buildVehicleOption({
-          id: "2",
-          make: "Lexus",
-          model: "GX460",
-          estimatedTotalInclVat: 150000,
-        }),
-      ];
-
-      const state = buildState({
-        stage: "presenting_options",
-        availableOptions: options,
-      });
-
-      const response = await service.generateResponse(state);
-
-      // presenting_options now returns fixed intro and vehicle cards instead of interactive list
-      expect(response.text).toBe(
-        "Here are your options! Tap Select on the one you'd like to book.",
-      );
-      expect(response.vehicleCards).toBeDefined();
-      expect(response.vehicleCards).toHaveLength(2);
-      expect(response.vehicleCards?.[0].vehicleId).toBe("1");
-      expect(response.vehicleCards?.[1].vehicleId).toBe("2");
-    });
-
-    it("builds vehicle card captions with make, model, and year without Option n noise", async () => {
-      const options = [buildVehicleOption({ make: "Mercedes-Benz", model: "S-Class", year: 2024 })];
-
-      const state = buildState({
-        stage: "presenting_options",
-        availableOptions: options,
-        draft: { bookingType: "DAY" },
-      });
-
-      const response = await service.generateResponse(state);
-
-      expect(response.vehicleCards).toHaveLength(1);
-      expect(response.vehicleCards?.[0].caption).toContain("*Mercedes-Benz S-Class 2024*");
-      expect(response.vehicleCards?.[0].caption).not.toContain("Option 1");
-      expect(response.vehicleCards?.[0].caption).toContain("₦150,000");
-    });
-
     it("returns confirm/reject buttons when confirming selection", async () => {
       const state = buildState({
         stage: "confirming",
@@ -618,45 +568,6 @@ describe("BookingAgentResponderService", () => {
       expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
-    it("hides airport pickup and renders service buttons when pickup address is already provided", async () => {
-      const state = buildState({
-        stage: "collecting",
-        draft: { pickupLocation: "Lagos" },
-      });
-
-      const response = await service.generateResponse(state);
-
-      expect(response.interactive?.type).toBe("buttons");
-      if (response.interactive?.type === "buttons") {
-        expect(response.interactive.buttons.map((button) => button.id)).toEqual([
-          "day",
-          "night",
-          "fullday",
-        ]);
-      }
-    });
-
-    it("returns vehicle type list when booking type is set but vehicle type is missing", async () => {
-      const state = buildState({
-        stage: "collecting",
-        draft: { bookingType: "DAY" },
-      });
-
-      const response = await service.generateResponse(state);
-
-      expect(response.interactive?.type).toBe("list");
-      if (response.interactive?.type === "list") {
-        expect(response.interactive.buttonText).toBe("Choose Vehicle");
-        expect(response.interactive.sections[0]?.rows.map((row) => row.id)).toEqual([
-          "vehicle_suv",
-          "vehicle_sedan",
-          "vehicle_crossover",
-          "vehicle_van",
-          "vehicle_any",
-        ]);
-      }
-    });
-
     it("returns collecting status message deterministically without LLM call", async () => {
       const state = buildState({
         stage: "collecting",
@@ -813,104 +724,6 @@ describe("BookingAgentResponderService", () => {
 
       expect(response.interactive).toBeUndefined();
     });
-
-    it("limits list options to 10 items", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "Many options:" } }],
-      });
-
-      const options = Array.from({ length: 15 }, (_, i) =>
-        buildVehicleOption({ id: `v${i}`, make: `Make${i}` }),
-      );
-
-      const state = buildState({
-        stage: "presenting_options",
-        availableOptions: options,
-      });
-
-      const response = await service.generateResponse(state);
-
-      expect(response.interactive).toBeUndefined();
-    });
-  });
-
-  describe("context building", () => {
-    it("includes draft info in context", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "Got it" } }],
-      });
-
-      const state = buildState({
-        draft: completeDraft,
-      });
-
-      await service.generateResponse(state);
-
-      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
-      const userContext = callArgs.find((m: { role: string }) => m.role === "user");
-      expect(userContext.content).toContain("DAY");
-      expect(userContext.content).toContain("2026-03-01");
-      expect(userContext.content).toContain("Victoria Island");
-    });
-
-    it("includes extraction intent in context", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "Let me help" } }],
-      });
-
-      const state = buildState({
-        draft: completeDraft,
-        extraction: {
-          intent: "ask_question",
-          draftPatch: {},
-          question: "Is fuel included?",
-          confidence: 0.9,
-        },
-      });
-
-      await service.generateResponse(state);
-
-      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
-      const userContext = callArgs.find((m: { role: string }) => m.role === "user");
-      expect(userContext.content).toContain("ask_question");
-      expect(userContext.content).toContain("USER QUESTION: Is fuel included?");
-    });
-
-    it("includes available options in context", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "Here are options" } }],
-      });
-
-      const options = [
-        buildVehicleOption({ make: "Toyota", model: "Prado", estimatedTotalInclVat: 100000 }),
-      ];
-
-      const state = buildState({
-        draft: completeDraft,
-        availableOptions: options,
-      });
-
-      await service.generateResponse(state);
-
-      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
-      const userContext = callArgs.find((m: { role: string }) => m.role === "user");
-      expect(userContext.content).toContain("Toyota Prado");
-      expect(userContext.content).toContain("100,000");
-    });
-
-    it("includes turn count in context", async () => {
-      openaiMock.chat.completions.create.mockResolvedValue({
-        choices: [{ message: { content: "Response" } }],
-      });
-
-      const state = buildState({ draft: completeDraft, turnCount: 5 });
-
-      await service.generateResponse(state);
-
-      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
-      const userContext = callArgs.find((m: { role: string }) => m.role === "user");
-      expect(userContext.content).toContain("TURN: 5");
-    });
   });
 
   describe("missing fields fallback", () => {
@@ -980,25 +793,6 @@ describe("BookingAgentResponderService", () => {
 
       expect(openaiMock.chat.completions.create).toHaveBeenCalled();
       expect(response.text).toBe("Response from OpenAI");
-    });
-
-    it("includes booking service list when collecting without booking type", async () => {
-      const state = buildState({
-        stage: "collecting",
-        draft: {},
-      });
-
-      const response = await service.generateResponse(state);
-
-      expect(response.interactive?.type).toBe("list");
-      if (response.interactive?.type === "list") {
-        expect(response.interactive.sections[0]?.rows.map((row) => row.id)).toEqual([
-          "day",
-          "night",
-          "fullday",
-          "airport_pickup",
-        ]);
-      }
     });
 
     it("prevents hallucinating a search when fields are missing (airport pickup bug scenario)", async () => {

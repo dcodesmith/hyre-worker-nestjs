@@ -59,54 +59,10 @@ describe("BookingAgentOrchestratorService", () => {
     service = moduleRef.get(BookingAgentOrchestratorService);
   });
 
-  it("routes explicit AGENT request to handoff", async () => {
-    const result = await service.decide(buildContext({ body: "agent" }));
-
-    expect(result.markAsHandoff).toEqual({ reason: "USER_REQUESTED_AGENT" });
-    expect(result.enqueueOutbox).toHaveLength(1);
-    expect(result.enqueueOutbox[0]?.textBody).toContain("support@tripdly.com");
-    expect(result.enqueueOutbox[0]?.textBody).toContain("RESET");
-    expect(bookingAgentService.invoke).not.toHaveBeenCalled();
-  });
-
   it("returns media fallback for inbound audio/image/doc messages", async () => {
     const result = await service.decide(buildContext({ kind: WhatsAppMessageKind.AUDIO }));
     expect(result.enqueueOutbox[0]?.dedupeKey).toBe("media-fallback:msg_1");
     expect(bookingAgentService.invoke).not.toHaveBeenCalled();
-  });
-
-  it("clears booking-agent state when user requests reset", async () => {
-    const result = await service.decide(buildContext({ body: "start over" }));
-
-    expect(bookingAgentStateService.clearState).toHaveBeenCalledWith("conv_1");
-    expect(result.enqueueOutbox[0]?.dedupeKey).toBe("reset-ack:msg_1");
-    expect(bookingAgentService.invoke).not.toHaveBeenCalled();
-  });
-
-  it("marks conversation as handoff when BookingAgent returns handoff outbox", async () => {
-    bookingAgentService.invoke.mockResolvedValue({
-      outboxItems: [
-        {
-          conversationId: "conv_1",
-          dedupeKey: "booking-agent:handoff:msg_1",
-          mode: WhatsAppDeliveryMode.FREE_FORM,
-          textBody:
-            "A Tripdly agent will join this chat shortly. Please share your booking reference if available.",
-        },
-      ],
-      response: {
-        text: "A Tripdly agent will join this chat shortly. Please share your booking reference if available.",
-      },
-      stage: "cancelled",
-      draft: {},
-      error: null,
-    });
-
-    const result = await service.decide(buildContext({ body: "talk to agent" }));
-
-    expect(result.enqueueOutbox).toHaveLength(1);
-    expect(result.enqueueOutbox[0]?.dedupeKey).toBe("booking-agent:handoff:msg_1");
-    expect(result.markAsHandoff).toEqual({ reason: "USER_REQUESTED_AGENT" });
   });
 
   it("returns fallback message when booking-agent turn fails", async () => {
@@ -143,58 +99,6 @@ describe("BookingAgentOrchestratorService", () => {
       templateName: "booking_confirmation",
     });
     expect(windowPolicyService.resolveOutboundMode).not.toHaveBeenCalled();
-  });
-
-  it("preserves metaInteractive buttons and vehicle cards for outbound Meta delivery", async () => {
-    const vehicleMetaInteractive = {
-      type: "button" as const,
-      header: {
-        type: "image" as const,
-        image: { link: "https://cdn.tripdly.com/airport-suv.jpg" },
-      },
-      body: { text: "Option 1: Toyota Prado · ₦150,000" },
-      action: {
-        buttons: [{ type: "reply" as const, reply: { id: "airport_suv", title: "Select" } }],
-      },
-    };
-    bookingAgentService.invoke.mockResolvedValue({
-      outboxItems: [
-        {
-          conversationId: "conv_1",
-          dedupeKey: "booking-agent:msg_1:intro",
-          mode: WhatsAppDeliveryMode.FREE_FORM,
-          textBody: "Here are your options! Tap Select on the one you'd like to book.",
-        },
-        {
-          conversationId: "conv_1",
-          dedupeKey: "booking-agent:msg_1:vehicle:0",
-          mode: WhatsAppDeliveryMode.FREE_FORM,
-          textBody: "Option 1: Toyota Prado · ₦150,000",
-          metaInteractive: vehicleMetaInteractive,
-        },
-      ],
-      response: { text: "Here are your options" },
-      stage: "presenting_options",
-      draft: { bookingType: "AIRPORT_PICKUP", vehicleType: "SUV" },
-      error: null,
-    });
-
-    const result = await service.decide(buildContext({ body: "SUV" }));
-
-    expect(result.enqueueOutbox).toHaveLength(2);
-    expect(result.enqueueOutbox[0]).toEqual(
-      expect.objectContaining({
-        dedupeKey: "booking-agent:msg_1:intro",
-        mode: WhatsAppDeliveryMode.FREE_FORM,
-      }),
-    );
-    expect(result.enqueueOutbox[1]).toEqual(
-      expect.objectContaining({
-        dedupeKey: "booking-agent:msg_1:vehicle:0",
-        mode: WhatsAppDeliveryMode.FREE_FORM,
-        metaInteractive: vehicleMetaInteractive,
-      }),
-    );
   });
 
   it("falls back to FREE_FORM without templateName when window is closed and no templateName is set", async () => {

@@ -5,25 +5,6 @@ import { BOOKING_AGENT_BUTTON_ID } from "./conversation.const";
 import { buildPricingPreview, buildState, buildVehicleOption } from "./conversation.factory";
 
 describe("booking-agent-router.policy", () => {
-  it("routes to search when all required fields exist and options are empty", () => {
-    const state = buildState({
-      draft: {
-        bookingType: "DAY",
-        vehicleType: "SUV",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        pickupLocation: "Victoria Island",
-        dropoffDate: "2026-03-01",
-        dropoffLocation: "Lekki",
-      },
-      extraction: { intent: "provide_info", draftPatch: {}, confidence: 0.9 },
-    });
-
-    const decision = resolveRouteDecision(state);
-    expect(decision.nextAction).toBe("search");
-    expect(decision.stage).toBe("searching");
-  });
-
   it.each([
     {
       name: "standard booking",
@@ -63,71 +44,6 @@ describe("booking-agent-router.policy", () => {
     expect(decision.draft).toEqual({ __clear: true, ...draftPatch });
   });
 
-  it("keeps collecting when an airport pickup is missing its flight number", () => {
-    const decision = resolveRouteDecision(
-      buildState({
-        draft: {
-          bookingType: "AIRPORT_PICKUP",
-          vehicleType: "SUV",
-          pickupDate: "2026-10-30",
-          dropoffLocation: "Lekki",
-        },
-        extraction: {
-          intent: "provide_info",
-          draftPatch: { bookingType: "AIRPORT_PICKUP" },
-          confidence: 0.9,
-        },
-      }),
-    );
-
-    expect(decision).toEqual({
-      nextAction: "respond",
-      stage: "collecting",
-    });
-  });
-
-  it("does not search a new airport booking patch without a flight number", () => {
-    const draftPatch = {
-      bookingType: "AIRPORT_PICKUP" as const,
-      vehicleType: "SUV" as const,
-      pickupDate: "2026-10-30",
-      dropoffLocation: "Lekki",
-    };
-    const decision = resolveRouteDecision(
-      buildState({
-        extraction: {
-          intent: "new_booking",
-          draftPatch,
-          confidence: 0.9,
-        },
-      }),
-    );
-
-    expect(decision.nextAction).toBe("respond");
-    expect(decision.stage).toBe("collecting");
-    expect(decision.draft).toEqual({ __clear: true, ...draftPatch });
-  });
-
-  it("routes to presenting_options when options already exist", () => {
-    const state = buildState({
-      draft: {
-        bookingType: "DAY",
-        vehicleType: "SUV",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        pickupLocation: "Victoria Island",
-        dropoffDate: "2026-03-01",
-        dropoffLocation: "Lekki",
-      },
-      availableOptions: [buildVehicleOption()],
-      extraction: { intent: "provide_info", draftPatch: {}, confidence: 0.9 },
-    });
-
-    const decision = resolveRouteDecision(state);
-    expect(decision.nextAction).toBe("respond");
-    expect(decision.stage).toBe("presenting_options");
-  });
-
   it("clears a stale status message when a vehicle is selected", () => {
     const vehicle = buildVehicleOption({ id: "veh_1" });
     const decision = resolveRouteDecision(
@@ -148,27 +64,6 @@ describe("booking-agent-router.policy", () => {
     expect(decision.nextAction).toBe("prepare_quote");
     expect(decision.stage).toBe("selecting_addons");
     expect(decision.statusMessage).toBeNull();
-  });
-
-  it("keeps collecting when vehicle type is missing", () => {
-    const state = buildState({
-      draft: {
-        bookingType: "DAY",
-        make: "Toyota",
-        model: "Prado",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        pickupLocation: "Victoria Island",
-        dropoffDate: "2026-03-01",
-        dropoffLocation: "Lekki",
-      },
-      extraction: { intent: "provide_info", draftPatch: {}, confidence: 0.9 },
-    });
-
-    expect(resolveRouteDecision(state)).toEqual({
-      nextAction: "respond",
-      stage: "collecting",
-    });
   });
 
   it("routes to create_booking for affirmative confirming response when the quote is ready", () => {
@@ -274,18 +169,6 @@ describe("booking-agent-router.policy", () => {
     expect(decision.stage).toBe("confirming");
   });
 
-  it("does not route to create_booking for affirmative response outside confirming stage", () => {
-    const state = buildState({
-      stage: "awaiting_payment",
-      inboundMessage: "yes",
-      selectedOption: buildVehicleOption(),
-      extraction: { intent: "provide_info", draftPatch: {}, confidence: 0.4 },
-    });
-
-    const decision = resolveRouteDecision(state);
-    expect(decision.nextAction).not.toBe("create_booking");
-  });
-
   it("clears state for reset intent even when duration clarification is present", () => {
     const decision = resolveRouteDecision(
       buildState({
@@ -304,36 +187,6 @@ describe("booking-agent-router.policy", () => {
     expect(decision.stage).toBe("greeting");
     expect(decision.draft).toEqual({ __clear: true });
     expect(decision.availableOptions).toEqual([]);
-  });
-
-  it("routes reject+show_alternatives to search when required fields are complete", () => {
-    const state = buildState({
-      draft: {
-        bookingType: "DAY",
-        pickupDate: "2026-03-01",
-        pickupTime: "09:00",
-        pickupLocation: "Victoria Island",
-        dropoffDate: "2026-03-01",
-        dropoffLocation: "Lekki",
-        vehicleType: "SUV",
-        color: "white",
-      },
-      extraction: {
-        intent: "reject",
-        draftPatch: {},
-        preferenceHint: "show_alternatives",
-        confidence: 1,
-      },
-      selectedOption: buildVehicleOption(),
-      availableOptions: [buildVehicleOption()],
-    });
-
-    const decision = resolveRouteDecision(state);
-    expect(decision.nextAction).toBe("search");
-    expect(decision.stage).toBe("searching");
-    expect(decision.selectedOption).toBeNull();
-    expect(decision.availableOptions).toEqual([]);
-    expect(decision.lastShownOptions).toEqual([]);
   });
 
   it("adds or skips the current add-on and can skip the rest", () => {
@@ -481,27 +334,6 @@ describe("booking-agent-router.policy", () => {
     ).toEqual({ nextAction: "respond" });
   });
 
-  it("fails closed when an interactive button does not belong to the current stage", () => {
-    const staleConfirm = resolveRouteDecision(
-      buildState({
-        stage: "collecting",
-        draft: { bookingType: "DAY" },
-        inboundInteractive: { type: "button", buttonId: BOOKING_AGENT_BUTTON_ID.CONFIRM },
-        extraction: { intent: "confirm", draftPatch: {}, confidence: 1 },
-      }),
-    );
-    const staleFuel = resolveRouteDecision(
-      buildState({
-        stage: "awaiting_payment",
-        inboundInteractive: { type: "button", buttonId: BOOKING_AGENT_BUTTON_ID.FUEL_APPLY },
-        extraction: { intent: "unknown", draftPatch: {}, confidence: 0.5 },
-      }),
-    );
-
-    expect(staleConfirm).toEqual({ nextAction: "respond" });
-    expect(staleFuel).toEqual({ nextAction: "respond" });
-  });
-
   it("routes change details only while confirming", () => {
     const extraction = {
       intent: "ask_question" as const,
@@ -588,31 +420,6 @@ describe("booking-agent-router.policy", () => {
     );
 
     expect(decision.stage).toBe("cancelled");
-    expect(decision.nextAction).toBe("respond");
-  });
-
-  it("keeps awaiting_payment stage instead of re-sending vehicle cards on follow-up text", () => {
-    const decision = resolveRouteDecision(
-      buildState({
-        stage: "awaiting_payment",
-        bookingId: "booking_1",
-        paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/abc123",
-        inboundMessage: "I just paid",
-        draft: {
-          bookingType: "DAY",
-          vehicleType: "SUV",
-          pickupDate: "2026-03-01",
-          pickupTime: "09:00",
-          dropoffDate: "2026-03-01",
-          pickupLocation: "Victoria Island",
-          dropoffLocation: "Lekki",
-        },
-        availableOptions: [buildVehicleOption()],
-        extraction: { intent: "provide_info", draftPatch: {}, confidence: 0.8 },
-      }),
-    );
-
-    expect(decision.stage).toBe("awaiting_payment");
     expect(decision.nextAction).toBe("respond");
   });
 

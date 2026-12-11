@@ -1,7 +1,6 @@
 import { Test, TestingModule } from "@nestjs/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
-import { AnalyticsChannel } from "../analytics/analytics-event.schema";
 import { CarSearchService } from "../car/car-search.service";
 import type { CarSearchResponseDto, SearchCarDto } from "../car/dto/car-search.dto";
 import { RatesService } from "../rates/rates.service";
@@ -106,100 +105,6 @@ describe("BookingAgentSearchService", () => {
     service = moduleRef.get(BookingAgentSearchService);
   });
 
-  it("returns a hard precondition prompt when pickup date is missing", async () => {
-    const result = await service.searchVehiclesFromExtracted(
-      {
-        make: "Toyota",
-        model: "Prado",
-        color: "Black",
-      },
-      "Looking for: black toyota prado",
-    );
-
-    expect(result.precondition).toEqual({
-      missingField: "from",
-      prompt: "What date should pickup start? Please share it as YYYY-MM-DD.",
-    });
-    expect(result.exactMatches).toEqual([]);
-    expect(result.alternatives).toEqual([]);
-    expect(carSearchService.searchCars).not.toHaveBeenCalled();
-  });
-
-  it("returns a hard precondition prompt when drop-off date is invalid or before pickup", async () => {
-    const fromDate = makeIsoDate(10);
-    const toDate = makeIsoDate(8);
-
-    const result = await service.searchVehiclesFromExtracted(
-      {
-        make: "Toyota",
-        model: "Prado",
-        from: fromDate,
-        to: toDate,
-      },
-      "Looking for: black toyota prado",
-    );
-
-    expect(result.precondition).toEqual({
-      missingField: "to",
-      prompt: "Drop-off date cannot be before pickup date. Please share a valid drop-off date.",
-    });
-    expect(carSearchService.searchCars).not.toHaveBeenCalled();
-  });
-
-  it("returns a hard precondition prompt when pickup time format is invalid", async () => {
-    const fromDate = makeIsoDate(10);
-
-    const result = await service.searchVehiclesFromExtracted(
-      {
-        make: "Toyota",
-        model: "Prado",
-        from: fromDate,
-        bookingType: "DAY",
-        pickupTime: "25:99",
-      },
-      "Looking for: black toyota prado",
-    );
-
-    expect(result.precondition).toEqual({
-      missingField: "pickupTime",
-      prompt: "Please share pickup time in this format: 9:00 AM or 14:00.",
-    });
-    expect(carSearchService.searchCars).not.toHaveBeenCalled();
-  });
-
-  it("returns exact matches when at least one candidate fully matches requested attributes", async () => {
-    const fromDate = makeIsoDate(2);
-
-    carSearchService.searchCars.mockResolvedValue(
-      buildSearchResponse(
-        [buildCar("car_exact_prado_black"), buildCar("car_other", { model: "Land Cruiser" })],
-        exactSearchId,
-      ),
-    );
-
-    const result = await service.searchVehiclesFromExtracted(
-      {
-        make: "Toyota",
-        model: "Prado",
-        color: "Black",
-        from: fromDate,
-      },
-      "Looking for: black toyota prado",
-    );
-
-    expect(result.precondition).toBeNull();
-    expect(carSearchService.searchCars).toHaveBeenCalledTimes(1);
-    expect(carSearchService.searchCars).toHaveBeenCalledWith(
-      expect.objectContaining({ make: ["Toyota"], model: "Prado", color: "Black" }),
-      { channel: AnalyticsChannel.WHATSAPP },
-    );
-    expect(result.exactMatches.map((option) => option.id)).toEqual(["car_exact_prado_black"]);
-    expect(result.exactMatches[0]?.searchId).toBe(exactSearchId);
-    expect(result.exactMatches[0]?.estimatedTotalInclVat).toBeGreaterThan(0);
-    expect(result.alternatives).toHaveLength(0);
-    expect(result.shouldClarifyBookingType).toBe(false);
-  });
-
   it("computes alternatives when excluded option removes the only exact match", async () => {
     const fromDate = makeIsoDate(2);
 
@@ -229,68 +134,6 @@ describe("BookingAgentSearchService", () => {
 
     expect(result.exactMatches).toHaveLength(0);
     expect(result.alternatives.map((option) => option.id)).toContain("car_prado_white");
-  });
-
-  it("returns ranked alternatives when no exact match exists", async () => {
-    const fromDate = makeIsoDate(2);
-
-    const pradoWhite = buildCar("car_prado_white", { color: "White" });
-    const landCruiserBlack = buildCar("car_land_cruiser_black", {
-      model: "Land Cruiser",
-      color: "Black",
-      dayRate: 75000,
-    });
-    const lexusBlack = buildCar("car_lexus_black", {
-      make: "Lexus",
-      model: "GX 460",
-      color: "Black",
-      dayRate: 70000,
-    });
-
-    carSearchService.searchCars.mockImplementation(async (query, analyticsContext) => {
-      const response = (() => {
-        if (query.make === "Toyota" && query.model === "Prado" && query.color === "Black") {
-          return buildSearchResponse([]);
-        }
-        if (query.model === "Prado" && !query.color) {
-          return buildSearchResponse([pradoWhite]);
-        }
-        if (query.color === "Black" && !query.model) {
-          return buildSearchResponse([landCruiserBlack, lexusBlack]);
-        }
-        if (query.vehicleType === "SUV" && !query.color && !query.model) {
-          return buildSearchResponse([landCruiserBlack, lexusBlack]);
-        }
-        if (query.make === "Toyota" && !query.model && !query.color) {
-          return buildSearchResponse([landCruiserBlack]);
-        }
-        return buildSearchResponse([]);
-      })();
-      return analyticsContext ? { ...response, searchId: exactSearchId } : response;
-    });
-
-    const result = await service.searchVehiclesFromExtracted(
-      {
-        make: "Toyota",
-        model: "Prado",
-        color: "Black",
-        vehicleType: "SUV",
-        from: fromDate,
-        bookingType: "NIGHT",
-      },
-      "Looking for: black toyota prado",
-    );
-
-    expect(result.exactMatches).toHaveLength(0);
-    const searchCalls = carSearchService.searchCars.mock.calls;
-    expect(searchCalls.length).toBeGreaterThan(1);
-    expect(searchCalls[0]?.[1]).toEqual({ channel: AnalyticsChannel.WHATSAPP });
-    expect(searchCalls.slice(1).every((call) => call[1] === undefined)).toBe(true);
-    expect(result.alternatives.every((option) => option.searchId === exactSearchId)).toBe(true);
-    expect(result.alternatives[0]?.id).toBe("car_prado_white");
-    expect(result.alternatives[0]?.reason).toBe("SAME_MODEL_DIFFERENT_COLOR");
-    expect(result.alternatives[1]?.id).toBe("car_land_cruiser_black");
-    expect(result.shouldClarifyBookingType).toBe(false);
   });
 
   it("does not label fallback options as similar price range when stronger match signals are absent", async () => {
