@@ -1,4 +1,3 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
 import { BullBoardModule } from "@bull-board/nestjs";
 import { BullModule } from "@nestjs/bullmq";
@@ -15,11 +14,11 @@ import { DatabaseModule } from "../database/database.module";
 import { EmailModule } from "../email/email.module";
 import { FlightAwareModule } from "../flightaware/flightaware.module";
 import { MapsModule } from "../maps/maps.module";
-import { TwilioWebhookGuard } from "../messaging/guards/twilio-webhook.guard";
 import { OpenAiSdkModule } from "../openai-sdk/openai-sdk.module";
 import { PaymentModule } from "../payment/payment.module";
 import { RatesModule } from "../rates/rates.module";
 import { StorageModule } from "../storage/storage.module";
+import { WhatsAppCloudModule } from "../whatsapp/whatsapp-cloud.module";
 import { WHATSAPP_QUEUE_DEFAULT_JOB_OPTIONS } from "./booking-agent.const";
 import { BookingAgentOrchestratorService } from "./booking-agent-orchestrator.service";
 import { BookingAgentSearchService } from "./booking-agent-search.service";
@@ -28,10 +27,7 @@ import { BookingAgentExtractorService } from "./conversation/booking-agent-extra
 import { BookingAgentResponderService } from "./conversation/booking-agent-responder.service";
 import { BookingAgentStateService } from "./conversation/booking-agent-state.service";
 import { BookingAgentTurnService } from "./conversation/booking-agent-turn.service";
-import {
-  BOOKING_AGENT_ANTHROPIC_CLIENT,
-  BOOKING_AGENT_REDIS_CLIENT,
-} from "./conversation/conversation.tokens";
+import { BOOKING_AGENT_REDIS_CLIENT } from "./conversation/conversation.tokens";
 import { CreateBookingAction } from "./conversation/create-booking.action";
 import { ExtractAction } from "./conversation/extract.action";
 import { HandoffAction } from "./conversation/handoff.action";
@@ -44,6 +40,7 @@ import { WhatsAppProcessor } from "./whatsapp/whatsapp.processor";
 import { WhatsAppAudioTranscriptionService } from "./whatsapp/whatsapp-audio-transcription.service";
 import { WhatsAppInboundController } from "./whatsapp/whatsapp-inbound.controller";
 import { WhatsAppIngressService } from "./whatsapp/whatsapp-ingress.service";
+import { WhatsAppOutboxScheduler } from "./whatsapp/whatsapp-outbox.scheduler";
 import { WhatsAppPersistenceService } from "./whatsapp/whatsapp-persistence.service";
 import { WhatsAppSenderService } from "./whatsapp/whatsapp-sender.service";
 
@@ -60,6 +57,7 @@ import { WhatsAppSenderService } from "./whatsapp/whatsapp-sender.service";
     StorageModule,
     OpenAiSdkModule,
     PaymentModule,
+    WhatsAppCloudModule,
     BullModule.registerQueue({
       name: WHATSAPP_AGENT_QUEUE,
       defaultJobOptions: WHATSAPP_QUEUE_DEFAULT_JOB_OPTIONS,
@@ -71,14 +69,6 @@ import { WhatsAppSenderService } from "./whatsapp/whatsapp-sender.service";
   ],
   controllers: [WhatsAppInboundController],
   providers: [
-    {
-      provide: BOOKING_AGENT_ANTHROPIC_CLIENT,
-      inject: [ConfigService],
-      useFactory: (configService: ConfigService<EnvConfig>) => {
-        const apiKey = configService.get("ANTHROPIC_API_KEY", { infer: true });
-        return new Anthropic({ apiKey });
-      },
-    },
     {
       provide: BOOKING_AGENT_REDIS_CLIENT,
       inject: [ConfigService, PinoLogger],
@@ -120,8 +110,8 @@ import { WhatsAppSenderService } from "./whatsapp/whatsapp-sender.service";
     BookingAgentOrchestratorService,
     BookingAgentSearchService,
     WhatsAppSenderService,
+    WhatsAppOutboxScheduler,
     WhatsAppProcessor,
-    TwilioWebhookGuard,
   ],
   exports: [
     WhatsAppIngressService,

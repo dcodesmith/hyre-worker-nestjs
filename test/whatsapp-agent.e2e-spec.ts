@@ -9,9 +9,9 @@ import { BookingAgentExtractorService } from "../src/modules/booking-agent/conve
 import { BookingAgentStateService } from "../src/modules/booking-agent/conversation/booking-agent-state.service";
 import { isBookingAgentServiceUnavailableMessage } from "../src/modules/booking-agent/conversation/conversation.const";
 import type { BookingAgentState } from "../src/modules/booking-agent/conversation/conversation.interface";
-import { BOOKING_AGENT_ANTHROPIC_CLIENT } from "../src/modules/booking-agent/conversation/conversation.tokens";
 import { DatabaseService } from "../src/modules/database/database.service";
 import { GooglePlacesService } from "../src/modules/maps/google-places.service";
+import { OPENAI_SDK_CLIENT } from "../src/modules/openai-sdk/openai-sdk.tokens";
 import { TestDataFactory, uniqueEmail } from "./helpers";
 
 describe("Booking Agent", () => {
@@ -19,7 +19,10 @@ describe("Booking Agent", () => {
   let databaseService: DatabaseService;
   let orchestratorService: BookingAgentOrchestratorService;
   let extractorService: { extract: ReturnType<typeof vi.fn> };
-  let claudeService: { messages: { create: ReturnType<typeof vi.fn> } };
+  let openaiService: {
+    chat: { completions: { create: ReturnType<typeof vi.fn> } };
+    withOptions: ReturnType<typeof vi.fn>;
+  };
   let googlePlacesService: { validateAddress: ReturnType<typeof vi.fn> };
   let factory: TestDataFactory;
   let ownerId: string;
@@ -71,12 +74,15 @@ describe("Booking Agent", () => {
       extract: vi.fn(),
     };
 
-    claudeService = {
-      messages: {
-        create: vi.fn().mockResolvedValue({
-          content: [{ type: "text", text: "Please share the missing booking details." }],
-        }),
+    openaiService = {
+      chat: {
+        completions: {
+          create: vi.fn().mockResolvedValue({
+            choices: [{ message: { content: "Please share the missing booking details." } }],
+          }),
+        },
       },
+      withOptions: vi.fn().mockReturnThis(),
     };
 
     googlePlacesService = {
@@ -91,8 +97,8 @@ describe("Booking Agent", () => {
       .useValue({ sendOTPEmail: vi.fn().mockResolvedValue(undefined) })
       .overrideProvider(BookingAgentExtractorService)
       .useValue(extractorService)
-      .overrideProvider(BOOKING_AGENT_ANTHROPIC_CLIENT)
-      .useValue(claudeService)
+      .overrideProvider(OPENAI_SDK_CLIENT)
+      .useValue(openaiService)
       .overrideProvider(GooglePlacesService)
       .useValue(googlePlacesService)
       .compile();
@@ -124,9 +130,9 @@ describe("Booking Agent", () => {
   beforeEach(async () => {
     await databaseService.car.deleteMany({ where: { ownerId } });
     extractorService.extract.mockReset();
-    claudeService.messages.create.mockReset();
-    claudeService.messages.create.mockResolvedValue({
-      content: [{ type: "text", text: "Please share the missing booking details." }],
+    openaiService.chat.completions.create.mockReset();
+    openaiService.chat.completions.create.mockResolvedValue({
+      choices: [{ message: { content: "Please share the missing booking details." } }],
     });
     googlePlacesService.validateAddress.mockReset();
     setDefaultValidateAddressMock();
@@ -210,7 +216,7 @@ describe("Booking Agent", () => {
     expect(isBookingAgentServiceUnavailableMessage(text)).toBe(true);
     expect(text).not.toContain("Here are your options");
     expect(extractorService.extract).toHaveBeenCalled();
-    expect(claudeService.messages.create).not.toHaveBeenCalled();
+    expect(openaiService.chat.completions.create).not.toHaveBeenCalled();
     expect(googlePlacesService.validateAddress).not.toHaveBeenCalled();
   });
 
@@ -660,7 +666,7 @@ describe("Booking Agent", () => {
       windowExpiresAt: FUTURE_LATER_WINDOW_EXPIRES_AT,
     });
     expect(firstTurn.enqueueOutbox[0]?.textBody ?? "").toContain("Here are your options");
-    const claudeCallsBeforeOutage = claudeService.messages.create.mock.calls.length;
+    const llmCallsBeforeOutage = openaiService.chat.completions.create.mock.calls.length;
 
     const outageTurn = await orchestratorService.decide({
       messageId: "msg_outage_preserve_2",
@@ -673,7 +679,7 @@ describe("Booking Agent", () => {
     const outageText = outageTurn.enqueueOutbox.map((item) => item.textBody ?? "").join("\n");
     expect(isBookingAgentServiceUnavailableMessage(outageText)).toBe(true);
     expect(outageText).not.toContain("Here are your options");
-    expect(claudeService.messages.create).toHaveBeenCalledTimes(claudeCallsBeforeOutage);
+    expect(openaiService.chat.completions.create).toHaveBeenCalledTimes(llmCallsBeforeOutage);
 
     const persisted = await app.get(BookingAgentStateService).loadState("conv_outage_preserve");
     expect(persisted?.draft.pickupLocation).toBe("Wheatbaker hotel, Ikoyi");

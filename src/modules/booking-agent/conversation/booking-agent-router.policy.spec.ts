@@ -567,4 +567,178 @@ describe("booking-agent-router.policy", () => {
       ),
     ).toEqual({ nextAction: "respond" });
   });
+
+  it("cancels instead of creating a booking when user replies 'yes' to the cancel clarification", () => {
+    const decision = resolveRouteDecision(
+      buildState({
+        stage: "confirming",
+        inboundMessage: "yes",
+        selectedOption: buildVehicleOption(),
+        pricingPreview: buildPricingPreview(),
+        messages: [
+          {
+            role: "assistant",
+            content:
+              "Do you want to cancel this booking request entirely, or see other car options?",
+            timestamp: "2026-03-01T10:00:00Z",
+          },
+        ],
+        extraction: { intent: "confirm", draftPatch: {}, confidence: 1 },
+      }),
+    );
+
+    expect(decision.stage).toBe("cancelled");
+    expect(decision.nextAction).toBe("respond");
+  });
+
+  it("keeps awaiting_payment stage instead of re-sending vehicle cards on follow-up text", () => {
+    const decision = resolveRouteDecision(
+      buildState({
+        stage: "awaiting_payment",
+        bookingId: "booking_1",
+        paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/abc123",
+        inboundMessage: "I just paid",
+        draft: {
+          bookingType: "DAY",
+          vehicleType: "SUV",
+          pickupDate: "2026-03-01",
+          pickupTime: "09:00",
+          dropoffDate: "2026-03-01",
+          pickupLocation: "Victoria Island",
+          dropoffLocation: "Lekki",
+        },
+        availableOptions: [buildVehicleOption()],
+        extraction: { intent: "provide_info", draftPatch: {}, confidence: 0.8 },
+      }),
+    );
+
+    expect(decision.stage).toBe("awaiting_payment");
+    expect(decision.nextAction).toBe("respond");
+  });
+
+  it("supports typing 'skip all' or 'none' during add-on selection", () => {
+    const addon: PublicAddon = {
+      id: "addon-wifi",
+      code: "WIFI",
+      name: "Wi-Fi",
+      description: null,
+      pricingUnit: "PER_BOOKING",
+      unitPrice: 5000,
+      currency: "NGN",
+    };
+
+    const decision = resolveRouteDecision(
+      buildState({
+        stage: "selecting_addons",
+        availableAddons: [addon, { ...addon, id: "addon-2", code: "SEAT", name: "Seat" }],
+        addonSelectionIndex: 0,
+        inboundMessage: "none",
+        extraction: { intent: "reject", draftPatch: {}, confidence: 0.9 },
+      }),
+    );
+
+    expect(decision).toEqual({ addonSelectionIndex: 2, nextAction: "prepare_quote" });
+  });
+
+  it("records rejectedVehicleIds and clears make/model/color when showing other cars", () => {
+    const selected = buildVehicleOption({ id: "veh_rejected", make: "Toyota", model: "Prado" });
+    const decision = resolveRouteDecision(
+      buildState({
+        stage: "confirming",
+        selectedOption: selected,
+        availableOptions: [selected],
+        draft: {
+          bookingType: "DAY",
+          vehicleType: "SUV",
+          make: "Toyota",
+          model: "Prado",
+          color: "Black",
+          pickupDate: "2026-03-01",
+          pickupTime: "09:00",
+          dropoffDate: "2026-03-01",
+          pickupLocation: "Victoria Island",
+          dropoffLocation: "Lekki",
+        },
+        extraction: {
+          intent: "reject",
+          draftPatch: {},
+          preferenceHint: "show_alternatives",
+          confidence: 1,
+        },
+      }),
+    );
+
+    expect(decision.nextAction).toBe("search");
+    expect(decision.preferences?.rejectedVehicleIds).toContain("veh_rejected");
+    expect(decision.draft?.make).toBeUndefined();
+    expect(decision.draft?.model).toBeUndefined();
+    expect(decision.draft?.color).toBeUndefined();
+  });
+
+  it("resolves natural-language selection hints like 'the 2nd one' and 'Option 1'", () => {
+    const car1 = buildVehicleOption({ id: "veh_1", make: "Toyota", model: "Prado" });
+    const car2 = buildVehicleOption({ id: "veh_2", make: "Lexus", model: "LX 570" });
+
+    const second = resolveRouteDecision(
+      buildState({
+        stage: "presenting_options",
+        availableOptions: [car1, car2],
+        extraction: {
+          intent: "select_option",
+          draftPatch: {},
+          selectionHint: "the 2nd one",
+          confidence: 0.95,
+        },
+      }),
+    );
+    expect(second.selectedOption?.id).toBe("veh_2");
+
+    const first = resolveRouteDecision(
+      buildState({
+        stage: "presenting_options",
+        availableOptions: [car1, car2],
+        extraction: {
+          intent: "select_option",
+          draftPatch: {},
+          selectionHint: "Option 1",
+          confidence: 0.95,
+        },
+      }),
+    );
+    expect(first.selectedOption?.id).toBe("veh_1");
+  });
+
+  it("allows tapping Show Other Cars on a single-vehicle card in presenting_options", () => {
+    const onlyCar = buildVehicleOption({ id: "veh_only", make: "Toyota", model: "Prado" });
+    const decision = resolveRouteDecision(
+      buildState({
+        stage: "presenting_options",
+        availableOptions: [onlyCar],
+        draft: {
+          bookingType: "DAY",
+          vehicleType: "SUV",
+          make: "Toyota",
+          pickupDate: "2026-03-01",
+          pickupTime: "09:00",
+          dropoffDate: "2026-03-01",
+          pickupLocation: "Victoria Island",
+          dropoffLocation: "Lekki",
+        },
+        inboundInteractive: {
+          type: "button",
+          buttonId: BOOKING_AGENT_BUTTON_ID.SHOW_OTHERS,
+        },
+        extraction: {
+          intent: "reject",
+          draftPatch: {},
+          preferenceHint: "show_alternatives",
+          confidence: 1,
+        },
+      }),
+    );
+
+    expect(decision.nextAction).toBe("search");
+    expect(decision.preferences?.rejectedVehicleIds).toContain("veh_only");
+    expect(decision.draft?.make).toBeUndefined();
+  });
 });

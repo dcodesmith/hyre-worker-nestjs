@@ -5,9 +5,8 @@ export const BOOKING_AGENT_DEFAULT_HISTORY_LIMIT = 10;
 export const BOOKING_AGENT_STATE_TTL_SECONDS = 24 * 60 * 60;
 
 export const BOOKING_AGENT_EXTRACTION_MODEL = "gpt-4o-mini";
-
-export const BOOKING_AGENT_RESPONSE_MODEL = "claude-sonnet-5-5";
-export const BOOKING_AGENT_RESPONSE_MAX_TOKENS = 4096;
+export const BOOKING_AGENT_RESPONSE_MODEL = "gpt-4o-mini";
+export const BOOKING_AGENT_RESPONSE_MAX_TOKENS = 600;
 export const BOOKING_AGENT_MODEL_TIMEOUT_MS = 10_000;
 export const BOOKING_AGENT_MODEL_MAX_RETRIES = 1;
 export const BOOKING_AGENT_ANY_VEHICLE_PREFERENCE = "ANY";
@@ -16,24 +15,16 @@ export const WHATSAPP_HANDOFF_MESSAGE =
 const BOOKING_AGENT_SERVICE_UNAVAILABLE_PREFIX = "This service is temporarily unavailable.";
 
 /**
- * User-friendly message shown when an external service (OpenAI, Anthropic, etc.) is unavailable.
- * This replaces raw technical errors like "429 quota exceeded" or "500 internal server error".
+ * User-friendly message shown when an external service (OpenAI, Flutterwave, etc.) is unavailable.
+ * Replaces raw technical errors like "429 quota exceeded" or "500 internal server error".
  */
 export function getBookingAgentServiceUnavailableMessage(): string {
-  return `${BOOKING_AGENT_SERVICE_UNAVAILABLE_PREFIX} Please try again in a moment or type booking online at ${getEmailPublicEnv().websiteUrl}.`;
+  return `${BOOKING_AGENT_SERVICE_UNAVAILABLE_PREFIX} Please try again in a moment or try booking online at ${getEmailPublicEnv().websiteUrl}.`;
 }
 
 export function isBookingAgentServiceUnavailableMessage(value: string | null): boolean {
   return value?.startsWith(BOOKING_AGENT_SERVICE_UNAVAILABLE_PREFIX) ?? false;
 }
-
-// Twilio Content Template for vehicle selection cards
-// Template variables: {{1}}=WhatsApp-visible title with price, {{2}}=RCS-only body,
-// {{3}}=mediaUrl, {{4}}=buttonText, {{5}}=vehicleId
-export const VEHICLE_CARD_CONTENT_SID = "HX43448303892f9f4026057adb597e0c22";
-
-// Twilio Content Template for confirmation quick replies (no variables)
-export const BOOKING_CONFIRMATION_CONTENT_SID = "HX49f0f60de446a9b6bd2425dffab6303c";
 
 const PAY_NOW_CHECKOUT_HOST = {
   production: "checkout.flutterwave.com",
@@ -94,6 +85,11 @@ export const BOOKING_AGENT_BUTTON_ID = {
 } as const;
 
 export const BOOKING_AGENT_REDIS_KEY_PREFIX = "booking-agent";
+
+export const META_BUTTON_TITLE_MAX_CHARS = 20;
+export const META_BODY_TEXT_MAX_CHARS = 1024;
+export const META_FOOTER_TEXT_MAX_CHARS = 60;
+export const MAX_VEHICLE_CARDS = 5;
 
 export function buildBookingAgentStateKey(conversationId: string): string {
   return `${BOOKING_AGENT_REDIS_KEY_PREFIX}:state:${conversationId}`;

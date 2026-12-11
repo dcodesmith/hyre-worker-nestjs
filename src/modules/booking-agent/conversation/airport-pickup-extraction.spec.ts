@@ -1,10 +1,11 @@
-import { addDays, format } from "date-fns";
+import { addDays } from "date-fns";
+import { formatInTimeZone } from "date-fns-tz";
 import { describe, expect, it } from "vitest";
 import { buildExtractorSystemPrompt } from "./prompts/extractor.prompt";
 
 describe("Airport Pickup Extraction Prompt", () => {
   const now = new Date();
-  const tomorrowFormatted = format(addDays(now, 1), "yyyy-MM-dd");
+  const tomorrowFormatted = formatInTimeZone(addDays(now, 1), "Africa/Lagos", "yyyy-MM-dd");
 
   it("includes explicit airport pickup extraction rules", () => {
     const prompt = buildExtractorSystemPrompt({
@@ -33,7 +34,7 @@ describe("Airport Pickup Extraction Prompt", () => {
     expect(prompt).toContain('dropoffLocation: "Mason Apartments, Ikoyi"');
   });
 
-  it("includes tomorrow's date in airport pickup examples", () => {
+  it("includes Africa/Lagos tomorrow date in runtime context", () => {
     const prompt = buildExtractorSystemPrompt({
       currentDraft: {},
       lastShownOptions: [],
@@ -41,6 +42,6 @@ describe("Airport Pickup Extraction Prompt", () => {
       messages: [],
     });
 
-    expect(prompt).toContain(`pickupDate: "${tomorrowFormatted}"`);
+    expect(prompt).toContain(`TOMORROW: ${tomorrowFormatted}`);
   });
 });

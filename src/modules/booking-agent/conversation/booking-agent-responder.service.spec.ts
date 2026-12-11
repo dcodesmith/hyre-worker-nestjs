@@ -1,33 +1,35 @@
 import { Test, TestingModule } from "@nestjs/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
+import { OPENAI_SDK_CLIENT } from "../../openai-sdk/openai-sdk.tokens";
 import { BookingAgentResponderService } from "./booking-agent-responder.service";
 import {
   BOOKING_AGENT_BUTTON_ID,
+  BOOKING_AGENT_RESPONSE_MAX_TOKENS,
+  BOOKING_AGENT_RESPONSE_MODEL,
   getBookingAgentServiceUnavailableMessage,
 } from "./conversation.const";
 import { buildPricingPreview, buildState, buildVehicleOption } from "./conversation.factory";
-import { BOOKING_AGENT_ANTHROPIC_CLIENT } from "./conversation.tokens";
 
 describe("BookingAgentResponderService", () => {
   let moduleRef: TestingModule;
   let service: BookingAgentResponderService;
-  let claudeMock: {
-    messages: { create: ReturnType<typeof vi.fn> };
+  let openaiMock: {
+    chat: { completions: { create: ReturnType<typeof vi.fn> } };
   };
 
   beforeEach(async () => {
     vi.stubEnv("WEBSITE_URL", "https://tripdly.com");
-    claudeMock = {
-      messages: { create: vi.fn() },
+    openaiMock = {
+      chat: { completions: { create: vi.fn() } },
     };
 
     moduleRef = await Test.createTestingModule({
       providers: [
         BookingAgentResponderService,
         {
-          provide: BOOKING_AGENT_ANTHROPIC_CLIENT,
-          useValue: claudeMock,
+          provide: OPENAI_SDK_CLIENT,
+          useValue: openaiMock,
         },
       ],
     })
@@ -55,7 +57,7 @@ describe("BookingAgentResponderService", () => {
 
   describe("generateResponse", () => {
     it("throws on API error", async () => {
-      claudeMock.messages.create.mockRejectedValue(new Error("API timeout"));
+      openaiMock.chat.completions.create.mockRejectedValue(new Error("API timeout"));
 
       const state = buildState({ draft: completeDraft });
 
@@ -63,8 +65,8 @@ describe("BookingAgentResponderService", () => {
     });
 
     it("throws when the API response contains no text", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "thinking", thinking: "Internal reasoning", signature: "signature" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "   " } }],
       });
 
       const state = buildState({ draft: completeDraft });
@@ -87,7 +89,7 @@ describe("BookingAgentResponderService", () => {
       );
 
       expect(response.text).toBe(clarificationPrompt);
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("acknowledges reset before a duration clarification", async () => {
@@ -104,12 +106,12 @@ describe("BookingAgentResponderService", () => {
       );
 
       expect(response.text).toContain("cleared your booking details");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("includes conversation history in context", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "Response" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "Response" } }],
       });
 
       const state = buildState({
@@ -123,12 +125,12 @@ describe("BookingAgentResponderService", () => {
 
       await service.generateResponse(state);
 
-      expect(claudeMock.messages.create).toHaveBeenCalledWith(
+      expect(openaiMock.chat.completions.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          model: "claude-sonnet-5-5",
-          max_tokens: 4096,
-          thinking: { type: "between_tools" },
+          model: BOOKING_AGENT_RESPONSE_MODEL,
+          max_tokens: BOOKING_AGENT_RESPONSE_MAX_TOKENS,
           messages: expect.arrayContaining([
+            expect.objectContaining({ role: "system" }),
             expect.objectContaining({ role: "user", content: "Hi" }),
             expect.objectContaining({ role: "assistant", content: "Hello!" }),
             expect.objectContaining({
@@ -142,8 +144,8 @@ describe("BookingAgentResponderService", () => {
     });
 
     it("limits conversation history to last 6 messages", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "Response" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "Response" } }],
       });
 
       const messages = Array.from({ length: 10 }, (_, i) => ({
@@ -156,7 +158,7 @@ describe("BookingAgentResponderService", () => {
 
       await service.generateResponse(state);
 
-      const callArgs = claudeMock.messages.create.mock.calls[0][0].messages;
+      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
       const messageRoles = callArgs.filter(
         (m: { role: string }) => m.role === "user" || m.role === "assistant",
       );
@@ -521,7 +523,7 @@ describe("BookingAgentResponderService", () => {
       expect(response.interactive?.buttons).toHaveLength(2);
       expect(response.interactive?.buttons?.[0].id).toBe("cancel");
       expect(response.interactive?.buttons?.[1].id).toBe("show_others");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("prepends availability fallback message when presenting refreshed options", async () => {
@@ -542,8 +544,8 @@ describe("BookingAgentResponderService", () => {
     });
 
     it("returns payment stage buttons", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "Payment pending" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "Payment pending" } }],
       });
 
       const state = buildState({
@@ -574,7 +576,7 @@ describe("BookingAgentResponderService", () => {
       expect(response.interactive?.buttons).toHaveLength(2);
       expect(response.interactive?.buttons?.[0].id).toBe("cancel");
       expect(response.interactive?.buttons?.[1].id).toBe("agent");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("includes a reserved-until line when the payment hold has an expiry", async () => {
@@ -591,12 +593,12 @@ describe("BookingAgentResponderService", () => {
       );
       expect(response.text).toContain("Please pay before then.");
       expect(response.text).not.toMatch(/HOLD ACTIVE/i);
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("returns booking type buttons when collecting without booking type", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "What type of booking?" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "What type of booking?" } }],
       });
 
       const state = buildState({
@@ -624,7 +626,7 @@ describe("BookingAgentResponderService", () => {
       const response = await service.generateResponse(state);
 
       expect(response.text).toContain("no longer available");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("returns collecting location guidance from statusMessage without LLM call", async () => {
@@ -639,7 +641,7 @@ describe("BookingAgentResponderService", () => {
 
       expect(response.text).toContain("Xyzzyville");
       expect(response.text).toContain("more specific pickup location");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("returns greeting error deterministically without LLM call", async () => {
@@ -652,7 +654,7 @@ describe("BookingAgentResponderService", () => {
       const response = await service.generateResponse(state);
 
       expect(response.text).toBe(getBookingAgentServiceUnavailableMessage());
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("returns greeting outage text even when options are still present", async () => {
@@ -666,7 +668,7 @@ describe("BookingAgentResponderService", () => {
 
       expect(response.text).toBe(getBookingAgentServiceUnavailableMessage());
       expect(response.text).not.toContain("Here are your options");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("service-unavailable override: prefers system error over statusMessage", async () => {
@@ -682,7 +684,7 @@ describe("BookingAgentResponderService", () => {
 
       expect(response.text).toBe(getBookingAgentServiceUnavailableMessage());
       expect(response.text).not.toBe("What type of vehicle would you prefer?");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("keeps confirming retry/agent actions for service-unavailable booking error", async () => {
@@ -708,12 +710,12 @@ describe("BookingAgentResponderService", () => {
       expect(response.interactive?.buttons?.[0].id).toBe("retry_booking");
       expect(response.interactive?.buttons?.[1].id).toBe("show_others");
       expect(response.interactive?.buttons?.[2].id).toBe("agent");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("returns no interactive when booking type is set", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "When do you need pickup?" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "When do you need pickup?" } }],
       });
 
       const state = buildState({
@@ -727,7 +729,9 @@ describe("BookingAgentResponderService", () => {
     });
 
     it("uses the model welcome response for greeting stage", async () => {
-      claudeMock.messages.create.mockResolvedValue({ content: [{ type: "text", text: "Hello!" }] });
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "Hello!" } }],
+      });
 
       const state = buildState({
         stage: "greeting",
@@ -737,12 +741,12 @@ describe("BookingAgentResponderService", () => {
 
       expect(response.text).toBe("Hello!");
       expect(response.interactive).toBeUndefined();
-      expect(claudeMock.messages.create).toHaveBeenCalledOnce();
+      expect(openaiMock.chat.completions.create).toHaveBeenCalledOnce();
     });
 
     it("returns no interactive for empty options in presenting_options", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "No vehicles found" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "No vehicles found" } }],
       });
 
       const state = buildState({
@@ -756,8 +760,8 @@ describe("BookingAgentResponderService", () => {
     });
 
     it("returns no interactive for confirming without selection", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "Please select an option first" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "Please select an option first" } }],
       });
 
       const state = buildState({
@@ -771,8 +775,8 @@ describe("BookingAgentResponderService", () => {
     });
 
     it("limits list options to 10 items", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "Many options:" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "Many options:" } }],
       });
 
       const options = Array.from({ length: 15 }, (_, i) =>
@@ -792,7 +796,9 @@ describe("BookingAgentResponderService", () => {
 
   describe("context building", () => {
     it("includes draft info in context", async () => {
-      claudeMock.messages.create.mockResolvedValue({ content: [{ type: "text", text: "Got it" }] });
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "Got it" } }],
+      });
 
       const state = buildState({
         draft: completeDraft,
@@ -800,7 +806,7 @@ describe("BookingAgentResponderService", () => {
 
       await service.generateResponse(state);
 
-      const callArgs = claudeMock.messages.create.mock.calls[0][0].messages;
+      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
       const userContext = callArgs.find((m: { role: string }) => m.role === "user");
       expect(userContext.content).toContain("DAY");
       expect(userContext.content).toContain("2026-03-01");
@@ -808,8 +814,8 @@ describe("BookingAgentResponderService", () => {
     });
 
     it("includes extraction intent in context", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "Let me help" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "Let me help" } }],
       });
 
       const state = buildState({
@@ -824,15 +830,15 @@ describe("BookingAgentResponderService", () => {
 
       await service.generateResponse(state);
 
-      const callArgs = claudeMock.messages.create.mock.calls[0][0].messages;
+      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
       const userContext = callArgs.find((m: { role: string }) => m.role === "user");
       expect(userContext.content).toContain("ask_question");
       expect(userContext.content).toContain("USER QUESTION: Is fuel included?");
     });
 
     it("includes available options in context", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "Here are options" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "Here are options" } }],
       });
 
       const options = [
@@ -846,22 +852,22 @@ describe("BookingAgentResponderService", () => {
 
       await service.generateResponse(state);
 
-      const callArgs = claudeMock.messages.create.mock.calls[0][0].messages;
+      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
       const userContext = callArgs.find((m: { role: string }) => m.role === "user");
       expect(userContext.content).toContain("Toyota Prado");
       expect(userContext.content).toContain("100,000");
     });
 
     it("includes turn count in context", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "Response" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "Response" } }],
       });
 
       const state = buildState({ draft: completeDraft, turnCount: 5 });
 
       await service.generateResponse(state);
 
-      const callArgs = claudeMock.messages.create.mock.calls[0][0].messages;
+      const callArgs = openaiMock.chat.completions.create.mock.calls[0][0].messages;
       const userContext = callArgs.find((m: { role: string }) => m.role === "user");
       expect(userContext.content).toContain("TURN: 5");
     });
@@ -882,7 +888,7 @@ describe("BookingAgentResponderService", () => {
       expect(response.text).toContain("To search for available vehicles");
       expect(response.text).toContain("pickup date");
       expect(response.text).toContain("pickup location");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("returns deterministic response for airport pickup with missing fields", async () => {
@@ -900,7 +906,7 @@ describe("BookingAgentResponderService", () => {
       expect(response.text).toContain("flight date");
       expect(response.text).toContain("flight number");
       expect(response.text).toContain("destination address");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("asks for the flight number when it is the only missing airport field", async () => {
@@ -917,12 +923,12 @@ describe("BookingAgentResponderService", () => {
       );
 
       expect(response.text).toContain("flight number");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
 
     it("does not trigger fallback when all required fields are present", async () => {
-      claudeMock.messages.create.mockResolvedValue({
-        content: [{ type: "text", text: "Response from Claude" }],
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [{ message: { content: "Response from OpenAI" } }],
       });
 
       const state = buildState({
@@ -932,8 +938,8 @@ describe("BookingAgentResponderService", () => {
 
       const response = await service.generateResponse(state);
 
-      expect(claudeMock.messages.create).toHaveBeenCalled();
-      expect(response.text).toBe("Response from Claude");
+      expect(openaiMock.chat.completions.create).toHaveBeenCalled();
+      expect(response.text).toBe("Response from OpenAI");
     });
 
     it("includes booking type buttons when collecting without booking type", async () => {
@@ -971,7 +977,7 @@ describe("BookingAgentResponderService", () => {
       expect(response.text).not.toContain("checking flight");
       expect(response.text).not.toContain("searching");
       expect(response.text).toContain("To search for available vehicles");
-      expect(claudeMock.messages.create).not.toHaveBeenCalled();
+      expect(openaiMock.chat.completions.create).not.toHaveBeenCalled();
     });
   });
 });

@@ -19,10 +19,7 @@ import { BookingAgentExtractorService } from "./booking-agent-extractor.service"
 import { BookingAgentResponderService } from "./booking-agent-responder.service";
 import { BookingAgentStateService } from "./booking-agent-state.service";
 import { BookingAgentTurnService } from "./booking-agent-turn.service";
-import {
-  getBookingAgentServiceUnavailableMessage,
-  VEHICLE_CARD_CONTENT_SID,
-} from "./conversation.const";
+import { getBookingAgentServiceUnavailableMessage } from "./conversation.const";
 import { buildPricingPreview, buildVehicleOption } from "./conversation.factory";
 import type { BookingAgentState } from "./conversation.interface";
 import { createDefaultLocationValidationState } from "./conversation.interface";
@@ -233,8 +230,7 @@ describe("BookingAgentTurnService", () => {
         {
           provide: ConfigService,
           useValue: {
-            get: (key: string) =>
-              key === "APP_ENV" ? "development" : "HX1234567890abcdef1234567890abcdef",
+            get: (key: string) => (key === "APP_ENV" ? "development" : undefined),
           },
         },
         HandoffAction,
@@ -883,12 +879,22 @@ describe("BookingAgentTurnService", () => {
         }),
         expect.objectContaining({
           dedupeKey: "booking-agent:msg_vehicle_type:vehicle:0",
-          mode: "TEMPLATE",
-          templateName: VEHICLE_CARD_CONTENT_SID,
-          templateVariables: expect.objectContaining({
-            "1": expect.stringContaining("Toyota Prado"),
-            "3": "https://cdn.tripdly.com/airport-suv.jpg",
-            "5": "airport_suv",
+          mode: "FREE_FORM",
+          textBody: expect.stringContaining("Toyota Prado"),
+          metaInteractive: expect.objectContaining({
+            type: "button",
+            header: {
+              type: "image",
+              image: { link: "https://cdn.tripdly.com/airport-suv.jpg" },
+            },
+            action: {
+              buttons: expect.arrayContaining([
+                expect.objectContaining({
+                  type: "reply",
+                  reply: expect.objectContaining({ id: "airport_suv" }),
+                }),
+              ]),
+            },
           }),
         }),
       ]);
@@ -1917,20 +1923,27 @@ describe("BookingAgentTurnService", () => {
       expect(introMessage.mode).toBe("FREE_FORM");
       expect(introMessage.textBody).toBe("Here are your options!");
 
-      // Second item: vehicle card as template
+      // Second item: vehicle card as native Meta interactive image-header reply button
       const vehicleCard = result.outboxItems[1];
-      expect(vehicleCard.mode).toBe("TEMPLATE");
-      expect(vehicleCard.templateName).toBe("HX43448303892f9f4026057adb597e0c22");
-      expect(vehicleCard.templateVariables).toEqual({
-        "1": "BMW X5 · ₦120,000",
-        "2": "₦120,000",
-        "3": "https://example.com/bmw.jpg",
-        "4": "Select",
-        "5": "veh_template_test",
+      expect(vehicleCard.mode).toBe("FREE_FORM");
+      expect(vehicleCard.templateName).toBeUndefined();
+      expect(vehicleCard.metaInteractive).toEqual({
+        type: "button",
+        header: {
+          type: "image",
+          image: { link: "https://example.com/bmw.jpg" },
+        },
+        body: { text: "🚗 SUV • ⭐ EXECUTIVE\n💰 ₦150,000" },
+        action: {
+          buttons: [
+            { type: "reply", reply: { id: "veh_template_test", title: "✓ Select" } },
+            { type: "reply", reply: { id: "show_others", title: "Show Other Cars" } },
+          ],
+        },
       });
     });
 
-    it("sends multiple vehicle cards as separate template messages", async () => {
+    it("sends multiple vehicle cards as sequential Meta interactive image button messages", async () => {
       const vehicle1 = buildVehicleOption({
         id: "veh_1",
         make: "Toyota",
@@ -1974,14 +1987,14 @@ describe("BookingAgentTurnService", () => {
           {
             vehicleId: vehicle1.id,
             imageUrl: vehicle1.imageUrl,
-            caption: "🚗 SUV • ⭐ EXECUTIVE",
+            caption: "Option 1: Toyota Prado\n💰 ₦150,000",
             buttonId: `select_vehicle:${vehicle1.id}`,
             buttonTitle: "✓ Select",
           },
           {
             vehicleId: vehicle2.id,
             imageUrl: vehicle2.imageUrl,
-            caption: "🚗 SUV • ⭐ EXECUTIVE",
+            caption: "Option 2: Lexus GX\n💰 ₦180,000",
             buttonId: `select_vehicle:${vehicle2.id}`,
             buttonTitle: "✓ Select",
           },
@@ -1997,16 +2010,21 @@ describe("BookingAgentTurnService", () => {
       // 1 intro + 2 vehicle cards = 3 outbox items
       expect(result.outboxItems).toHaveLength(3);
       expect(result.outboxItems[0].mode).toBe("FREE_FORM");
-      expect(result.outboxItems[1].mode).toBe("TEMPLATE");
-      expect(result.outboxItems[2].mode).toBe("TEMPLATE");
+      expect(result.outboxItems[1].mode).toBe("FREE_FORM");
+      expect(result.outboxItems[2].mode).toBe("FREE_FORM");
 
-      // WhatsApp displays twilio/card title but not body, so price must be in the title.
-      expect(result.outboxItems[1].templateVariables?.["1"]).toContain("Toyota Prado");
-      expect(result.outboxItems[1].templateVariables?.["1"]).toContain("₦");
-      expect(result.outboxItems[1].templateVariables?.["1"]).not.toContain("incl. VAT");
-      expect(result.outboxItems[2].templateVariables?.["1"]).toContain("Lexus GX");
-      expect(result.outboxItems[2].templateVariables?.["1"]).toContain("₦");
-      expect(result.outboxItems[2].templateVariables?.["1"]).not.toContain("incl. VAT");
+      expect(result.outboxItems[1].metaInteractive).toMatchObject({
+        type: "button",
+        header: { type: "image", image: { link: "https://example.com/prado.jpg" } },
+        body: { text: expect.stringContaining("Toyota Prado") },
+        action: { buttons: [{ type: "reply", reply: { id: "veh_1", title: "✓ Select" } }] },
+      });
+      expect(result.outboxItems[2].metaInteractive).toMatchObject({
+        type: "button",
+        header: { type: "image", image: { link: "https://example.com/gx.jpg" } },
+        body: { text: expect.stringContaining("Lexus GX") },
+        action: { buttons: [{ type: "reply", reply: { id: "veh_2", title: "✓ Select" } }] },
+      });
     });
 
     it("sends standard text message when no vehicle cards present", async () => {

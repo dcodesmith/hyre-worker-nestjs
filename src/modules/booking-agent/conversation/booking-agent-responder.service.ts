@@ -1,14 +1,15 @@
-import type { Message, MessageCreateParams } from "@anthropic-ai/sdk/resources/messages/messages";
 import { Inject, Injectable } from "@nestjs/common";
 import { BookingType } from "@prisma/client";
 import { addHours, format } from "date-fns";
 import { formatInTimeZone } from "date-fns-tz";
 import { PinoLogger } from "nestjs-pino";
+import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import {
   getDefaultPickupTime,
   normalizeBookingTimeWindow,
 } from "../../../shared/booking-time-window.helper";
 import { calculateLegCount } from "../../booking/booking.helper";
+import { OPENAI_SDK_CLIENT, type OpenAiSdkClient } from "../../openai-sdk/openai-sdk.tokens";
 import { getMissingRequiredFields } from "../booking-agent.helper";
 import { parseSearchDate } from "../vehicle-search-precondition.policy";
 import { buildAirportTripDetailLines } from "./airport-trip-details";
@@ -31,8 +32,6 @@ import type {
   VehicleCard,
   VehicleSearchOption,
 } from "./conversation.interface";
-import type { BookingAgentAnthropicClient } from "./conversation.tokens";
-import { BOOKING_AGENT_ANTHROPIC_CLIENT } from "./conversation.tokens";
 import { buildResponderSystemPrompt, buildResponderUserContext } from "./prompts/responder.prompt";
 
 @Injectable()
@@ -43,7 +42,7 @@ export class BookingAgentResponderService {
   private static readonly MAX_OPTION_CONTEXT_ITEMS = 5;
 
   constructor(
-    @Inject(BOOKING_AGENT_ANTHROPIC_CLIENT) private readonly claude: BookingAgentAnthropicClient,
+    @Inject(OPENAI_SDK_CLIENT) private readonly openai: OpenAiSdkClient,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(BookingAgentResponderService.name);
@@ -81,13 +80,15 @@ export class BookingAgentResponderService {
 
       this.logger.debug({ conversationId, userContext }, "Responder user context diagnostics");
 
-      const response = await this.claude.messages.create(
+      const response = await this.openai.chat.completions.create(
         {
           model: BOOKING_AGENT_RESPONSE_MODEL,
           max_tokens: BOOKING_AGENT_RESPONSE_MAX_TOKENS,
-          system: systemPrompt,
-          thinking: { type: "between_tools" },
-          messages: this.buildModelMessages(messages, userContext),
+          temperature: 0.4,
+          messages: [
+            { role: "system", content: systemPrompt },
+            ...this.buildModelMessages(messages, userContext),
+          ],
         },
         {
           timeout: BOOKING_AGENT_MODEL_TIMEOUT_MS,
@@ -95,9 +96,9 @@ export class BookingAgentResponderService {
         },
       );
 
-      const text = this.getTextFromClaudeResponse(response.content).trim();
+      const text = response.choices[0]?.message?.content?.trim() ?? "";
       if (!text) {
-        throw new Error("Anthropic response contained no text");
+        throw new Error("OpenAI response contained no text");
       }
 
       const interactive = this.determineInteractive(stage, draft, selectedOption, state.error);
@@ -411,18 +412,18 @@ export class BookingAgentResponderService {
   private buildModelMessages(
     messages: BookingAgentState["messages"],
     userContext: string,
-  ): MessageCreateParams["messages"] {
-    const pending = [
+  ): ChatCompletionMessageParam[] {
+    const pending: Array<{ role: "user" | "assistant"; content: string }> = [
       ...messages
         .slice(-BookingAgentResponderService.MAX_MESSAGE_HISTORY)
         .map((message) => ({ role: message.role, content: message.content })),
-      { role: "user" as const, content: userContext },
+      { role: "user", content: userContext },
     ];
-    const merged: MessageCreateParams["messages"] = [];
+    const merged: Array<{ role: "user" | "assistant"; content: string }> = [];
 
     for (const message of pending) {
       const previous = merged.at(-1);
-      if (previous && previous.role === message.role && typeof previous.content === "string") {
+      if (previous && previous.role === message.role) {
         previous.content = `${previous.content}\n${message.content}`;
         continue;
       }
@@ -430,11 +431,6 @@ export class BookingAgentResponderService {
     }
 
     return merged;
-  }
-
-  private getTextFromClaudeResponse(content: Message["content"]): string {
-    const textBlock = content.find((block) => block.type === "text");
-    return textBlock?.type === "text" ? textBlock.text : "";
   }
 
   private buildVehicleCards(

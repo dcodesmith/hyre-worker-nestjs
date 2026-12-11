@@ -57,7 +57,7 @@ export class WhatsAppOutboundTemplateInvalidException extends BookingAgentExcept
   constructor() {
     super(
       BookingAgentErrorCode.WHATSAPP_OUTBOUND_TEMPLATE_INVALID,
-      "Invalid TEMPLATE: templateName must be a Twilio Content SID starting with 'HX'",
+      "Invalid TEMPLATE: templateName must be a valid Meta WhatsApp template name",
       HttpStatus.BAD_REQUEST,
       {
         title: "WhatsApp Outbound Template Invalid",
@@ -70,7 +70,7 @@ export class WhatsAppOutboundMessageEmptyException extends BookingAgentException
   constructor(outboxId: string) {
     super(
       BookingAgentErrorCode.WHATSAPP_OUTBOUND_MESSAGE_EMPTY,
-      `Outbox ${outboxId} has neither textBody nor mediaUrl`,
+      `Outbox ${outboxId} has neither textBody nor interactive payload`,
       HttpStatus.BAD_REQUEST,
       {
         title: "WhatsApp Outbound Message Empty",

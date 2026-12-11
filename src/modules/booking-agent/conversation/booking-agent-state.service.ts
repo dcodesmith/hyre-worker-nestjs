@@ -4,9 +4,15 @@ import { PinoLogger } from "nestjs-pino";
 import type { EnvConfig } from "../../../config/env.config";
 import {
   BOOKING_AGENT_DEFAULT_HISTORY_LIMIT,
+  BOOKING_AGENT_REDIS_KEY_PREFIX,
   BOOKING_AGENT_STATE_TTL_SECONDS,
   buildBookingAgentStateKey,
 } from "./conversation.const";
+
+function buildBookingConversationKey(bookingId: string): string {
+  return `${BOOKING_AGENT_REDIS_KEY_PREFIX}:booking-conversation:${bookingId}`;
+}
+
 import {
   BookingAgentStateClearFailedException,
   BookingAgentStateLoadFailedException,
@@ -109,6 +115,13 @@ export class BookingAgentStateService {
     for (let attempt = 1; attempt <= this.maxPersistAttempts; attempt += 1) {
       try {
         await this.redis.setex(key, BOOKING_AGENT_STATE_TTL_SECONDS, JSON.stringify(persisted));
+        if (state.bookingId) {
+          await this.redis.setex(
+            buildBookingConversationKey(state.bookingId),
+            BOOKING_AGENT_STATE_TTL_SECONDS,
+            conversationId,
+          );
+        }
         return;
       } catch (error) {
         this.logger.warn(
@@ -126,6 +139,44 @@ export class BookingAgentStateService {
 
         await this.sleep(this.persistRetryBaseDelayMs * 2 ** (attempt - 1));
       }
+    }
+  }
+
+  async findConversationIdByBookingId(bookingId: string): Promise<string | null> {
+    try {
+      return await this.redis.get(buildBookingConversationKey(bookingId));
+    } catch (error) {
+      this.logger.warn(
+        { bookingId, error: error instanceof Error ? error.message : String(error) },
+        "Failed to resolve WhatsApp conversation ID by booking ID",
+      );
+      return null;
+    }
+  }
+
+  async clearStateForBooking(conversationId: string, bookingId: string): Promise<boolean> {
+    try {
+      const current = await this.loadState(conversationId);
+      if (!current || current.bookingId !== bookingId) {
+        // User already reset or moved on to a different booking — only drop the reverse index.
+        await this.redis.del(buildBookingConversationKey(bookingId));
+        return false;
+      }
+      await this.redis.del(
+        buildBookingAgentStateKey(conversationId),
+        buildBookingConversationKey(bookingId),
+      );
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        {
+          conversationId,
+          bookingId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        "Failed to clear booking-agent state for confirmed booking",
+      );
+      return false;
     }
   }
 

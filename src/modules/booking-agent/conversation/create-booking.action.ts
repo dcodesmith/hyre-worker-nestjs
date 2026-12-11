@@ -187,6 +187,8 @@ export class CreateBookingAction {
         holdId: result.bookingId,
         holdExpiresAt: result.reservationExpiresAt,
         paymentLink: result.checkoutUrl,
+        availableOptions: [],
+        lastShownOptions: [],
         stage: "awaiting_payment",
       };
     } catch (error) {
@@ -220,8 +222,8 @@ export class CreateBookingAction {
         };
       }
 
-      const flightCollectionResult = this.mapFlightCollectionError(state.draft, error);
-      if (flightCollectionResult) return flightCollectionResult;
+      const validationResult = this.mapValidationError(state.draft, error);
+      if (validationResult) return validationResult;
 
       if (error instanceof CarNotAvailableException || error instanceof CarNotFoundException) {
         const fallbackOptions = await this.fetchFreshOptionsForDraft(
@@ -373,20 +375,36 @@ export class CreateBookingAction {
     };
   }
 
-  private mapFlightCollectionError(
+  private mapValidationError(
     draft: BookingDraft,
     error: unknown,
   ): Partial<BookingAgentState> | null {
     if (error instanceof FlightAwareException) {
       return this.returnToFlightCollection(draft, error.message);
     }
-    if (error instanceof BookingValidationException && draft.bookingType === "AIRPORT_PICKUP") {
+    if (error instanceof BookingValidationException) {
       const message =
         error
           .getProblemDetails()
           .errors?.map((fieldError) => fieldError.message)
           .join(" ") || error.message;
-      return this.returnToFlightCollection(draft, message);
+      if (draft.bookingType === "AIRPORT_PICKUP") {
+        return this.returnToFlightCollection(draft, message);
+      }
+      return {
+        selectedOption: null,
+        availableOptions: [],
+        lastShownOptions: [],
+        availableAddons: [],
+        selectedAddonIds: [],
+        addonSelectionIndex: 0,
+        requiresFullTank: false,
+        useCredits: 0,
+        pricingPreview: null,
+        error: null,
+        statusMessage: message,
+        stage: "collecting",
+      };
     }
     return null;
   }

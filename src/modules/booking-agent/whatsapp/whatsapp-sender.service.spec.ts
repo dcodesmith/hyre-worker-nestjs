@@ -1,330 +1,172 @@
 import { getQueueToken } from "@nestjs/bullmq";
 import { ConfigService } from "@nestjs/config";
-import { Test, type TestingModule } from "@nestjs/testing";
-import { WhatsAppMessageKind, WhatsAppOutboxStatus } from "@prisma/client";
+import { Test } from "@nestjs/testing";
+import { WhatsAppDeliveryMode, WhatsAppOutboxStatus } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import { PROCESS_WHATSAPP_OUTBOX_JOB, WHATSAPP_AGENT_QUEUE } from "../../../config/constants";
-import {
-  WHATSAPP_OUTBOX_MAX_ATTEMPTS,
-  WHATSAPP_OUTBOX_QUEUE_JOB_OPTIONS,
-} from "../booking-agent.const";
+import { MetaWhatsAppClient } from "../../whatsapp/meta-whatsapp.client";
+import { MetaWhatsAppApiError } from "../../whatsapp/whatsapp.error";
+import type { MetaInteractiveMessagePayload } from "../../whatsapp/whatsapp.interface";
 import { WhatsAppPersistenceService } from "./whatsapp-persistence.service";
 import { WhatsAppSenderService } from "./whatsapp-sender.service";
 
-const twilioMocks = vi.hoisted(() => ({
-  createMessage: vi.fn(),
-}));
-
-vi.mock("twilio", () => ({
-  default: vi.fn(() => ({
-    messages: {
-      create: twilioMocks.createMessage,
-    },
-  })),
-}));
-
 describe("WhatsAppSenderService", () => {
-  let moduleRef: TestingModule;
   let service: WhatsAppSenderService;
-  let persistenceService: {
-    createOutboundOutbox: ReturnType<typeof vi.fn>;
-    claimOutboxForProcessing: ReturnType<typeof vi.fn>;
-    getOutboxForDispatch: ReturnType<typeof vi.fn>;
-    markOutboxFailed: ReturnType<typeof vi.fn>;
-    markOutboxSent: ReturnType<typeof vi.fn>;
-    markOutboxPrecedingMessageSent: ReturnType<typeof vi.fn>;
-  };
-  let whatsappAgentQueue: { add: ReturnType<typeof vi.fn> };
+  let persistence: Record<string, ReturnType<typeof vi.fn>>;
+  let metaClient: Record<string, ReturnType<typeof vi.fn>>;
+  let queueAdd: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
-    twilioMocks.createMessage.mockReset();
-    persistenceService = {
-      createOutboundOutbox: vi.fn(),
-      claimOutboxForProcessing: vi.fn(),
+    persistence = {
+      createOutboundOutbox: vi
+        .fn()
+        .mockResolvedValueOnce({ id: "outbox-1" })
+        .mockResolvedValueOnce({ id: "outbox-2" }),
+      claimOutboxForProcessing: vi.fn().mockResolvedValue(true),
       getOutboxForDispatch: vi.fn(),
-      markOutboxFailed: vi.fn(),
-      markOutboxSent: vi.fn(),
-      markOutboxPrecedingMessageSent: vi.fn(),
+      markOutboxSent: vi.fn().mockResolvedValue(undefined),
+      markOutboxFailed: vi.fn().mockResolvedValue(undefined),
     };
-    const configService = {
-      get: vi.fn((key: string) => {
-        if (key === "TWILIO_ACCOUNT_SID") return "AC123";
-        if (key === "TWILIO_AUTH_TOKEN") return "token";
-        if (key === "TWILIO_WHATSAPP_NUMBER") return "+14155238886";
-        return "";
-      }),
+    metaClient = {
+      sendText: vi.fn().mockResolvedValue({ messageId: "wamid.text.1" }),
+      sendInteractive: vi.fn().mockResolvedValue({ messageId: "wamid.int.1" }),
+      sendTemplate: vi.fn().mockResolvedValue({ messageId: "wamid.tpl.1" }),
     };
-    whatsappAgentQueue = {
-      add: vi.fn(),
-    };
+    queueAdd = vi.fn().mockResolvedValue({ id: "job-1" });
 
-    moduleRef = await Test.createTestingModule({
+    const module = await Test.createTestingModule({
       providers: [
         WhatsAppSenderService,
-        {
-          provide: WhatsAppPersistenceService,
-          useValue: persistenceService,
-        },
+        { provide: WhatsAppPersistenceService, useValue: persistence },
+        { provide: MetaWhatsAppClient, useValue: metaClient },
         {
           provide: ConfigService,
-          useValue: configService,
+          useValue: {
+            get: vi.fn((key: string) =>
+              key === "META_WHATSAPP_TEMPLATE_LANGUAGE" ? "en" : undefined,
+            ),
+          },
         },
-        {
-          provide: getQueueToken(WHATSAPP_AGENT_QUEUE),
-          useValue: whatsappAgentQueue,
-        },
+        { provide: getQueueToken(WHATSAPP_AGENT_QUEUE), useValue: { add: queueAdd } },
       ],
     })
       .useMocker(mockPinoLoggerToken)
       .compile();
 
-    service = moduleRef.get(WhatsAppSenderService);
+    service = module.get(WhatsAppSenderService);
   });
 
-  it("enqueues outbox processing after upserting the durable row", async () => {
-    persistenceService.createOutboundOutbox.mockResolvedValue({ id: "outbox-1" });
-    whatsappAgentQueue.add.mockResolvedValue(undefined);
-
-    await service.enqueueOutbound({
-      conversationId: "conv-1",
-      dedupeKey: "dedupe-1",
-      mode: "FREE_FORM",
-      textBody: "hello",
-    });
-
-    expect(persistenceService.createOutboundOutbox).toHaveBeenCalledWith(
+  it("enqueues multi-message turns as a single ordered batch job", async () => {
+    await service.enqueueOutboundBatch([
       {
         conversationId: "conv-1",
-        dedupeKey: "dedupe-1",
-        mode: "FREE_FORM",
-        textBody: "hello",
+        dedupeKey: "k1",
+        mode: WhatsAppDeliveryMode.FREE_FORM,
+        textBody: "First",
       },
-      WHATSAPP_OUTBOX_MAX_ATTEMPTS,
-    );
-    expect(whatsappAgentQueue.add).toHaveBeenCalledWith(
-      PROCESS_WHATSAPP_OUTBOX_JOB,
-      { outboxId: "outbox-1" },
       {
-        ...WHATSAPP_OUTBOX_QUEUE_JOB_OPTIONS,
-        jobId: "whatsapp-outbox_outbox-1",
-      },
-    );
-  });
-
-  it("re-enqueues processing when upsert returns an existing outbox row", async () => {
-    persistenceService.createOutboundOutbox.mockResolvedValue({ id: "outbox-existing" });
-
-    await service.enqueueOutbound({
-      conversationId: "conv-1",
-      dedupeKey: "account-linked:conv-1_user_123",
-      mode: "FREE_FORM",
-      textBody: "Welcome back!",
-    });
-
-    expect(whatsappAgentQueue.add).toHaveBeenCalledWith(
-      PROCESS_WHATSAPP_OUTBOX_JOB,
-      { outboxId: "outbox-existing" },
-      expect.objectContaining({ jobId: "whatsapp-outbox_outbox-existing" }),
-    );
-  });
-
-  it("propagates queue failures without deleting the outbox row", async () => {
-    persistenceService.createOutboundOutbox.mockResolvedValue({ id: "outbox-1" });
-    whatsappAgentQueue.add.mockRejectedValue(new Error("redis unavailable"));
-
-    await expect(
-      service.enqueueOutbound({
         conversationId: "conv-1",
-        dedupeKey: "dedupe-1",
-        mode: "FREE_FORM",
-        textBody: "hello",
-      }),
-    ).rejects.toThrow("redis unavailable");
+        dedupeKey: "k2",
+        mode: WhatsAppDeliveryMode.FREE_FORM,
+        textBody: "Second",
+      },
+    ]);
 
-    expect(persistenceService.createOutboundOutbox).toHaveBeenCalledTimes(1);
+    expect(queueAdd).toHaveBeenCalledExactlyOnceWith(
+      PROCESS_WHATSAPP_OUTBOX_JOB,
+      { outboxIds: ["outbox-1", "outbox-2"] },
+      expect.objectContaining({ jobId: "whatsapp-outbox-batch_outbox-1" }),
+    );
   });
 
-  it("returns early when outbox claim fails for an already-sent row", async () => {
-    persistenceService.claimOutboxForProcessing.mockResolvedValue(false);
-    persistenceService.getOutboxForDispatch.mockResolvedValue({
+  it("dispatches native Meta interactive payloads without stripping buttons", async () => {
+    const interactive: MetaInteractiveMessagePayload = {
+      type: "button",
+      body: { text: "Confirm booking?" },
+      action: {
+        buttons: [{ type: "reply", reply: { id: "confirm", title: "Confirm Booking" } }],
+      },
+    };
+    persistence.getOutboxForDispatch.mockResolvedValueOnce({
       id: "outbox-1",
-      status: WhatsAppOutboxStatus.PROCESSING,
-      providerMessageSid: "SM123",
+      conversationId: "conv-1",
+      mode: "FREE_FORM",
+      textBody: "Confirm booking?",
+      templateName: null,
+      templateVariables: null,
+      payload: { interactive },
+      attempts: 1,
+      maxAttempts: 5,
+      nextAttemptAt: new Date(),
+      conversation: { phoneE164: "+2348012345678" },
     });
 
     await service.processOutbox("outbox-1");
 
-    expect(persistenceService.getOutboxForDispatch).toHaveBeenCalledWith("outbox-1");
-  });
-
-  it("throws when outbox claim fails while the row is still claimable", async () => {
-    persistenceService.claimOutboxForProcessing.mockResolvedValue(false);
-    persistenceService.getOutboxForDispatch.mockResolvedValue({
-      id: "outbox-1",
-      status: WhatsAppOutboxStatus.PROCESSING,
-      providerMessageSid: null,
+    expect(metaClient.sendInteractive).toHaveBeenCalledExactlyOnceWith({
+      to: "+2348012345678",
+      interactive,
     });
-
-    await expect(service.processOutbox("outbox-1")).rejects.toThrow(
-      "WhatsApp outbox outbox-1 could not be claimed (status=PROCESSING); retrying",
+    expect(persistence.markOutboxSent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outboxId: "outbox-1",
+        providerMessageId: "wamid.int.1",
+      }),
     );
   });
 
-  it("marks dead letter on final attempt failure", async () => {
-    persistenceService.claimOutboxForProcessing.mockResolvedValue(true);
-    persistenceService.getOutboxForDispatch.mockResolvedValue({
+  it("moves non-retryable Meta errors straight to DEAD_LETTER without rethrowing", async () => {
+    persistence.getOutboxForDispatch.mockResolvedValueOnce({
       id: "outbox-1",
       conversationId: "conv-1",
       mode: "FREE_FORM",
-      textBody: "hello",
-      mediaUrl: null,
+      textBody: "Hello",
       templateName: null,
-      templateVariables: null,
-      conversation: { phoneE164: "+2348012345678" },
-      attempts: 3,
-      maxAttempts: 3,
-      nextAttemptAt: null,
-    });
-
-    twilioMocks.createMessage.mockRejectedValueOnce(new Error("twilio down"));
-
-    await service.processOutbox("outbox-1");
-
-    expect(twilioMocks.createMessage).toHaveBeenCalledTimes(1);
-    expect(persistenceService.markOutboxFailed).toHaveBeenCalledWith(
-      "outbox-1",
-      WhatsAppOutboxStatus.DEAD_LETTER,
-      "twilio down",
-      null,
-    );
-  });
-
-  it("marks outbox sent when provider send succeeds", async () => {
-    persistenceService.claimOutboxForProcessing.mockResolvedValue(true);
-    persistenceService.getOutboxForDispatch.mockResolvedValue({
-      id: "outbox-2",
-      conversationId: "conv-2",
-      mode: "FREE_FORM",
-      textBody: "hello",
-      mediaUrl: null,
-      templateName: null,
-      templateVariables: null,
-      conversation: { phoneE164: "+2348012345678" },
-      attempts: 1,
-      maxAttempts: 3,
-      nextAttemptAt: null,
-    });
-    twilioMocks.createMessage.mockResolvedValueOnce({
-      sid: "SM123",
-      status: "queued",
-      errorCode: null,
-      errorMessage: null,
-      dateCreated: new Date("2026-03-01T00:00:00.000Z"),
-      dateUpdated: new Date("2026-03-01T00:00:00.000Z"),
-    });
-
-    await service.processOutbox("outbox-2");
-
-    expect(persistenceService.markOutboxSent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        outboxId: "outbox-2",
-        conversationId: "conv-2",
-        kind: WhatsAppMessageKind.TEXT,
-      }),
-    );
-  });
-
-  it("sends template messages with expected payload", async () => {
-    twilioMocks.createMessage.mockResolvedValue({
-      sid: "SM_TEMPLATE_1",
-      status: "queued",
-      errorCode: null,
-      errorMessage: null,
-      dateCreated: new Date("2026-03-01T00:00:00.000Z"),
-      dateUpdated: new Date("2026-03-01T00:00:00.000Z"),
-    });
-    persistenceService.claimOutboxForProcessing.mockResolvedValue(true);
-    persistenceService.getOutboxForDispatch.mockResolvedValue({
-      id: "outbox-template-1",
-      conversationId: "conv-template-1",
-      mode: "TEMPLATE",
-      textBody: null,
-      mediaUrl: null,
-      templateName: "HX123456",
-      templateVariables: {
-        "1": "John Doe",
-        "2": "Ikeja",
-      },
-      conversation: { phoneE164: "+2348012345678" },
-      attempts: 1,
-      maxAttempts: 3,
-      nextAttemptAt: null,
-    });
-
-    await service.processOutbox("outbox-template-1");
-
-    expect(twilioMocks.createMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: "whatsapp:+2348012345678",
-        contentSid: "HX123456",
-        contentVariables: JSON.stringify({ "1": "John Doe", "2": "Ikeja" }),
-      }),
-    );
-  });
-
-  it("sends the preceding quote once and skips it when the sid is already stored", async () => {
-    const preceding = { sid: "SM_PRECEDING", status: "queued" };
-    const template = { sid: "SM_TEMPLATE", status: "queued" };
-    const outbox = {
-      id: "outbox-confirm",
-      conversationId: "conv-confirm",
-      mode: "TEMPLATE",
-      textBody: "Quote body",
-      mediaUrl: null,
-      templateName: "HX49f0f60de446a9b6bd2425dffab6303c",
       templateVariables: null,
       payload: null,
-      conversation: { phoneE164: "+2348012345678" },
       attempts: 1,
-      maxAttempts: 3,
-      nextAttemptAt: null,
-    };
-    twilioMocks.createMessage.mockResolvedValueOnce(preceding).mockResolvedValueOnce(template);
-    persistenceService.claimOutboxForProcessing.mockResolvedValue(true);
-    persistenceService.getOutboxForDispatch.mockResolvedValue(outbox);
-
-    await service.processOutbox("outbox-confirm");
-
-    expect(twilioMocks.createMessage).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ body: "Quote body" }),
-    );
-    expect(persistenceService.markOutboxPrecedingMessageSent).toHaveBeenCalledWith(
-      expect.objectContaining({ textBody: "Quote body", providerMessage: preceding }),
-    );
-    expect(twilioMocks.createMessage).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ contentSid: outbox.templateName }),
-    );
-    expect(persistenceService.markOutboxSent).toHaveBeenCalledWith(
-      expect.objectContaining({ textBody: null, providerMessage: template }),
-    );
-
-    twilioMocks.createMessage.mockClear();
-    persistenceService.markOutboxPrecedingMessageSent.mockClear();
-    persistenceService.getOutboxForDispatch.mockResolvedValue({
-      ...outbox,
-      payload: { precedingMessageSid: "SM_PRECEDING" },
+      maxAttempts: 5,
+      nextAttemptAt: new Date(),
+      conversation: { phoneE164: "+2348012345678" },
     });
-    twilioMocks.createMessage.mockResolvedValue(template);
-
-    await service.processOutbox("outbox-confirm");
-
-    expect(twilioMocks.createMessage).toHaveBeenCalledTimes(1);
-    expect(twilioMocks.createMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ contentSid: outbox.templateName }),
+    metaClient.sendText.mockRejectedValueOnce(
+      new MetaWhatsAppApiError("Invalid token", { status: 401, code: 190, retryable: false }),
     );
-    expect(persistenceService.markOutboxPrecedingMessageSent).not.toHaveBeenCalled();
+
+    await expect(service.processOutbox("outbox-1")).resolves.toBeUndefined();
+    expect(persistence.markOutboxFailed).toHaveBeenCalledWith(
+      "outbox-1",
+      WhatsAppOutboxStatus.DEAD_LETTER,
+      "Invalid token",
+      expect.any(Date),
+    );
+  });
+
+  it("rethrows retryable Meta errors so BullMQ backs off and retries", async () => {
+    persistence.getOutboxForDispatch.mockResolvedValueOnce({
+      id: "outbox-1",
+      conversationId: "conv-1",
+      mode: "FREE_FORM",
+      textBody: "Hello",
+      templateName: null,
+      templateVariables: null,
+      payload: null,
+      attempts: 1,
+      maxAttempts: 5,
+      nextAttemptAt: new Date(),
+      conversation: { phoneE164: "+2348012345678" },
+    });
+    metaClient.sendText.mockRejectedValueOnce(
+      new MetaWhatsAppApiError("Rate limit", { status: 429, code: 130429, retryable: true }),
+    );
+
+    await expect(service.processOutbox("outbox-1")).rejects.toThrow("Rate limit");
+    expect(persistence.markOutboxFailed).toHaveBeenCalledWith(
+      "outbox-1",
+      WhatsAppOutboxStatus.FAILED,
+      "Rate limit",
+      expect.any(Date),
+    );
   });
 });

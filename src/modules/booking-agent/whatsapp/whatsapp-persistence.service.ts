@@ -3,10 +3,10 @@ import {
   Prisma,
   WhatsAppLinkStatus,
   WhatsAppMessageKind,
+  WhatsAppMessageStatus,
   WhatsAppOutboxStatus,
 } from "@prisma/client";
 import { PinoLogger } from "nestjs-pino";
-import type { MessageInstance } from "twilio/lib/rest/api/v2010/account/message";
 import { DatabaseService } from "../../database/database.service";
 import {
   WHATSAPP_OUTBOX_PROCESSING_TTL_MS,
@@ -14,8 +14,10 @@ import {
 } from "../booking-agent.const";
 import type {
   CreateOutboxInput,
+  MarkOutboxSentInput,
+  MetaWebhookInboundMessage,
+  MetaWebhookStatus,
   ProcessWhatsAppAccountLinkNotificationJobData,
-  TwilioInboundWebhookPayload,
 } from "../booking-agent.interface";
 
 export const INBOUND_MESSAGE_CONTEXT_SELECT = Prisma.validator<Prisma.WhatsAppMessageSelect>()({
@@ -44,6 +46,32 @@ export type InboundMessageContextRecord = Prisma.WhatsAppMessageGetPayload<{
   select: typeof INBOUND_MESSAGE_CONTEXT_SELECT;
 }>;
 
+function mapMetaDeliveryStatus(status: string): WhatsAppMessageStatus | null {
+  switch (status.toLowerCase()) {
+    case "sent":
+      return WhatsAppMessageStatus.SENT;
+    case "delivered":
+      return WhatsAppMessageStatus.DELIVERED;
+    case "read":
+      return WhatsAppMessageStatus.READ;
+    case "failed":
+      return WhatsAppMessageStatus.FAILED;
+    default:
+      return null;
+  }
+}
+
+function parseMetaTimestamp(timestamp?: string): Date {
+  if (!timestamp) {
+    return new Date();
+  }
+  const seconds = Number(timestamp);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return new Date(seconds * 1000);
+  }
+  return new Date();
+}
+
 @Injectable()
 export class WhatsAppPersistenceService {
   constructor(
@@ -53,26 +81,35 @@ export class WhatsAppPersistenceService {
     this.logger.setContext(WhatsAppPersistenceService.name);
   }
 
+  async hasInboundDedupeKey(dedupeKey: string): Promise<boolean> {
+    const existing = await this.databaseService.whatsAppMessage.findUnique({
+      where: { dedupeKey },
+      select: { id: true },
+    });
+    return Boolean(existing);
+  }
+
   async upsertConversationForInbound(input: {
     phoneE164: string;
-    payload: TwilioInboundWebhookPayload;
+    waId?: string | null;
+    profileName?: string | null;
     now: Date;
     windowExpiresAt: Date;
   }): Promise<{ id: string }> {
-    const { phoneE164, payload, now, windowExpiresAt } = input;
+    const { phoneE164, waId, profileName, now, windowExpiresAt } = input;
     return this.databaseService.$transaction(async (tx) => {
       const conversation = await tx.whatsAppConversation.upsert({
         where: { phoneE164 },
         create: {
           phoneE164,
-          waId: payload.WaId ?? null,
-          profileName: payload.ProfileName ?? null,
+          waId: waId ?? null,
+          profileName: profileName ?? null,
           lastInboundAt: now,
           windowExpiresAt,
         },
         update: {
-          waId: payload.WaId ?? undefined,
-          profileName: payload.ProfileName ?? undefined,
+          waId: waId ?? undefined,
+          profileName: profileName ?? undefined,
           lastInboundAt: now,
           windowExpiresAt,
         },
@@ -236,7 +273,8 @@ export class WhatsAppPersistenceService {
 
   async createInboundMessage(input: {
     conversationId: string;
-    payload: TwilioInboundWebhookPayload;
+    providerMessageSid?: string | null;
+    rawPayload: MetaWebhookInboundMessage;
     dedupeKey: string;
     kind: WhatsAppMessageKind;
     body?: string | null;
@@ -244,11 +282,20 @@ export class WhatsAppPersistenceService {
     mediaContentType?: string | null;
     now: Date;
   }): Promise<{ id: string }> {
-    const { conversationId, payload, dedupeKey, kind, body, mediaUrl, mediaContentType, now } =
-      input;
+    const {
+      conversationId,
+      providerMessageSid,
+      rawPayload,
+      dedupeKey,
+      kind,
+      body,
+      mediaUrl,
+      mediaContentType,
+      now,
+    } = input;
     return this.databaseService.whatsAppMessage.create({
       data: {
-        providerMessageSid: payload.MessageSid ?? null,
+        providerMessageSid: providerMessageSid ?? null,
         dedupeKey,
         direction: "INBOUND",
         kind,
@@ -256,7 +303,7 @@ export class WhatsAppPersistenceService {
         body: body ?? null,
         mediaUrl: mediaUrl ?? null,
         mediaContentType: mediaContentType ?? null,
-        rawPayload: payload as unknown as Prisma.InputJsonValue,
+        rawPayload: rawPayload as unknown as Prisma.InputJsonValue,
         receivedAt: now,
         updatedAt: now,
         conversation: {
@@ -265,6 +312,55 @@ export class WhatsAppPersistenceService {
       },
       select: { id: true },
     });
+  }
+
+  async applyOutboundDeliveryStatus(statusUpdate: MetaWebhookStatus): Promise<boolean> {
+    if (!statusUpdate.id || !statusUpdate.status) {
+      return false;
+    }
+
+    const mappedStatus = mapMetaDeliveryStatus(statusUpdate.status);
+    if (!mappedStatus) {
+      return false;
+    }
+
+    const eventAt = parseMetaTimestamp(statusUpdate.timestamp);
+    const firstError = statusUpdate.errors?.[0];
+    const errorMessage = firstError
+      ? [firstError.title, firstError.message, firstError.error_data?.details]
+          .filter(Boolean)
+          .join(": ")
+          .slice(0, 500)
+      : undefined;
+
+    const data: Prisma.WhatsAppMessageUpdateManyMutationInput = {
+      status: mappedStatus,
+      providerStatus: statusUpdate.status,
+      updatedAt: eventAt,
+    };
+    if (firstError?.code !== undefined) {
+      data.errorCode = String(firstError.code);
+    }
+    if (errorMessage) {
+      data.errorMessage = errorMessage;
+    }
+
+    const where: Prisma.WhatsAppMessageWhereInput = {
+      providerMessageSid: statusUpdate.id,
+      ...(mappedStatus === WhatsAppMessageStatus.SENT
+        ? { status: { notIn: [WhatsAppMessageStatus.DELIVERED, WhatsAppMessageStatus.READ] } }
+        : {}),
+      ...(mappedStatus === WhatsAppMessageStatus.DELIVERED
+        ? { status: { notIn: [WhatsAppMessageStatus.READ] } }
+        : {}),
+    };
+
+    const result = await this.databaseService.whatsAppMessage.updateMany({
+      where,
+      data,
+    });
+
+    return result.count > 0;
   }
 
   async deleteInboundMessage(messageId: string): Promise<void> {
@@ -284,11 +380,14 @@ export class WhatsAppPersistenceService {
         dedupeKey: input.dedupeKey,
         mode: input.mode,
         textBody: input.textBody ?? null,
-        mediaUrl: input.mediaUrl ?? null,
+        mediaUrl: null,
         templateName: input.templateName ?? null,
         maxAttempts,
         templateVariables: input.templateVariables
           ? (input.templateVariables as unknown as Prisma.InputJsonValue)
+          : undefined,
+        payload: input.metaInteractive
+          ? ({ interactive: input.metaInteractive } as unknown as Prisma.InputJsonValue)
           : undefined,
         updatedAt: now,
       },
@@ -321,6 +420,28 @@ export class WhatsAppPersistenceService {
     return claimResult.count === 1;
   }
 
+  async findRetryableOutboxIds(now: Date, limit = 50): Promise<string[]> {
+    const staleProcessingBefore = new Date(now.getTime() - WHATSAPP_OUTBOX_PROCESSING_TTL_MS);
+    const rows = await this.databaseService.whatsAppOutbox.findMany({
+      where: {
+        providerMessageSid: null,
+        OR: [
+          { status: WhatsAppOutboxStatus.PENDING, createdAt: { lte: staleProcessingBefore } },
+          { status: WhatsAppOutboxStatus.FAILED, nextAttemptAt: { lte: now } },
+          {
+            status: WhatsAppOutboxStatus.PROCESSING,
+            lastAttemptAt: { lte: staleProcessingBefore },
+          },
+        ],
+      },
+      orderBy: { createdAt: "asc" },
+      take: limit,
+      select: { id: true },
+    });
+
+    return rows.map((row) => row.id);
+  }
+
   async getOutboxForDispatch(outboxId: string) {
     return this.databaseService.whatsAppOutbox.findUnique({
       where: { id: outboxId },
@@ -334,66 +455,12 @@ export class WhatsAppPersistenceService {
         attempts: true,
         maxAttempts: true,
         textBody: true,
-        mediaUrl: true,
         templateName: true,
         templateVariables: true,
         payload: true,
         nextAttemptAt: true,
         conversation: { select: { phoneE164: true } },
       },
-    });
-  }
-
-  async markOutboxPrecedingMessageSent(input: {
-    outboxId: string;
-    conversationId: string;
-    textBody: string;
-    providerMessage: MessageInstance;
-    sentAt: Date;
-  }): Promise<void> {
-    const { outboxId, conversationId, textBody, providerMessage, sentAt } = input;
-    const providerPayload = {
-      sid: providerMessage.sid,
-      status: providerMessage.status,
-      errorCode: providerMessage.errorCode ?? null,
-      errorMessage: providerMessage.errorMessage ?? null,
-      dateCreated: providerMessage.dateCreated?.toISOString() ?? null,
-      dateUpdated: providerMessage.dateUpdated?.toISOString() ?? null,
-    };
-
-    await this.databaseService.$transaction(async (tx) => {
-      await tx.whatsAppOutbox.update({
-        where: { id: outboxId },
-        data: {
-          payload: { precedingMessageSid: providerMessage.sid },
-        },
-      });
-      await tx.whatsAppConversation.update({
-        where: { id: conversationId },
-        data: { lastOutboundAt: sentAt },
-      });
-      await tx.whatsAppMessage.create({
-        data: {
-          providerMessageSid: providerMessage.sid,
-          dedupeKey: `outbox:${outboxId}:preceding`,
-          direction: "OUTBOUND",
-          kind: WhatsAppMessageKind.TEXT,
-          status: "SENT",
-          body: textBody,
-          mediaUrl: null,
-          mediaContentType: null,
-          providerStatus: providerMessage.status ?? null,
-          errorCode: providerMessage.errorCode ? String(providerMessage.errorCode) : null,
-          errorMessage: providerMessage.errorMessage ?? null,
-          rawPayload: providerPayload as unknown as Prisma.InputJsonValue,
-          receivedAt: sentAt,
-          processedAt: sentAt,
-          sentAt,
-          conversation: {
-            connect: { id: conversationId },
-          },
-        },
-      });
     });
   }
 
@@ -413,23 +480,12 @@ export class WhatsAppPersistenceService {
     });
   }
 
-  async markOutboxSent(input: {
-    outboxId: string;
-    conversationId: string;
-    textBody: string | null;
-    mediaUrl: string | null;
-    kind: WhatsAppMessageKind;
-    providerMessage: MessageInstance;
-    sentAt: Date;
-  }): Promise<void> {
-    const { outboxId, conversationId, textBody, mediaUrl, kind, providerMessage, sentAt } = input;
+  async markOutboxSent(input: MarkOutboxSentInput): Promise<void> {
+    const { outboxId, conversationId, textBody, kind, providerMessageId, sentAt } = input;
     const providerPayload = {
-      sid: providerMessage.sid,
-      status: providerMessage.status,
-      errorCode: providerMessage.errorCode ?? null,
-      errorMessage: providerMessage.errorMessage ?? null,
-      dateCreated: providerMessage.dateCreated?.toISOString() ?? null,
-      dateUpdated: providerMessage.dateUpdated?.toISOString() ?? null,
+      id: providerMessageId,
+      status: "accepted",
+      sentAt: sentAt.toISOString(),
     };
 
     await this.databaseService.$transaction(async (tx) => {
@@ -437,7 +493,7 @@ export class WhatsAppPersistenceService {
         where: { id: outboxId },
         data: {
           status: WhatsAppOutboxStatus.SENT,
-          providerMessageSid: providerMessage.sid,
+          providerMessageSid: providerMessageId,
           sentAt,
           failureReason: null,
           nextAttemptAt: sentAt,
@@ -451,17 +507,17 @@ export class WhatsAppPersistenceService {
 
       await tx.whatsAppMessage.create({
         data: {
-          providerMessageSid: providerMessage.sid,
+          providerMessageSid: providerMessageId,
           dedupeKey: `outbox:${outboxId}`,
           direction: "OUTBOUND",
           kind,
           status: "SENT",
           body: textBody,
-          mediaUrl,
+          mediaUrl: null,
           mediaContentType: null,
-          providerStatus: providerMessage.status ?? null,
-          errorCode: providerMessage.errorCode ? String(providerMessage.errorCode) : null,
-          errorMessage: providerMessage.errorMessage ?? null,
+          providerStatus: "accepted",
+          errorCode: null,
+          errorMessage: null,
           rawPayload: providerPayload as unknown as Prisma.InputJsonValue,
           receivedAt: sentAt,
           sentAt,

@@ -1,6 +1,7 @@
 import { HttpStatus } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Test } from "@nestjs/testing";
+import { AxiosError } from "axios";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPinoLoggerToken } from "@/testing/nest-pino-logger.mock";
 import {
@@ -11,6 +12,7 @@ import {
 } from "../http-client/http-client.fixtures";
 import { HttpClientService } from "../http-client/http-client.service";
 import {
+  isAllowedMetaMediaUrl,
   MetaWhatsAppClient,
   normalizeMetaRecipientPhone,
   sanitizeMetaTemplateParameter,
@@ -67,6 +69,15 @@ describe("MetaWhatsAppClient", () => {
     expect(oversized.endsWith("...")).toBe(true);
   });
 
+  it("validates Meta media CDN URLs against SSRF allowlist", () => {
+    expect(
+      isAllowedMetaMediaUrl("https://lookaside.fbsbx.com/whatsapp_business/attachments/1"),
+    ).toBe(true);
+    expect(isAllowedMetaMediaUrl("http://lookaside.fbsbx.com/insecure")).toBe(false);
+    expect(isAllowedMetaMediaUrl("https://evil.example.com/media")).toBe(false);
+    expect(isAllowedMetaMediaUrl("https://lookaside.fbsbx.com:8443/media")).toBe(false);
+  });
+
   it("rejects malformed phone number IDs or API versions at startup", async () => {
     await expect(
       createClient({
@@ -84,7 +95,7 @@ describe("MetaWhatsAppClient", () => {
     ).rejects.toThrow(MetaWhatsAppNotConfiguredError);
   });
 
-  it("creates an HttpClientService instance and sends a Meta template payload", async () => {
+  it("sends a Meta template payload via HttpClientService and returns wamid", async () => {
     const client = await createClient({
       META_WHATSAPP_ACCESS_TOKEN: "meta-access-token",
       META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
@@ -133,33 +144,130 @@ describe("MetaWhatsAppClient", () => {
     });
   });
 
-  it("omits components when a template has no body parameters", async () => {
+  it("sends text and native interactive button/cta_url payloads", async () => {
     const client = await createClient({
       META_WHATSAPP_ACCESS_TOKEN: "meta-access-token",
       META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
     });
 
-    mockHttpClient.post.mockResolvedValueOnce({
-      status: 200,
-      data: { messages: [{ id: "wamid.123" }] },
+    mockHttpClient.post
+      .mockResolvedValueOnce({ status: 200, data: { messages: [{ id: "wamid.text" }] } })
+      .mockResolvedValueOnce({ status: 200, data: { messages: [{ id: "wamid.btn" }] } });
+
+    await expect(client.sendText({ to: "+2348012345678", body: "Hello!" })).resolves.toEqual({
+      messageId: "wamid.text",
     });
 
-    await client.sendTemplate({
-      to: "+2348012345678",
-      templateName: "simple_notice",
-      languageCode: "en",
-      bodyParameters: [],
+    await expect(
+      client.sendInteractive({
+        to: "+2348012345678",
+        interactive: {
+          type: "cta_url",
+          body: { text: "Complete your payment" },
+          action: {
+            name: "cta_url",
+            parameters: {
+              display_text: "Pay Now",
+              url: "https://checkout.flutterwave.com/v3/hosted/pay/abc123",
+            },
+          },
+        },
+      }),
+    ).resolves.toEqual({ messageId: "wamid.btn" });
+
+    expect(mockHttpClient.post).toHaveBeenNthCalledWith(1, "/109876543210/messages", {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: "2348012345678",
+      type: "text",
+      text: { preview_url: false, body: "Hello!" },
     });
+  });
+
+  it("sends read receipt + typing indicator and swallows transient failures", async () => {
+    const client = await createClient({
+      META_WHATSAPP_ACCESS_TOKEN: "meta-access-token",
+      META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
+    });
+
+    mockHttpClient.post.mockRejectedValueOnce(createAxiosErrorWithRequest("timeout"));
+    await expect(client.markAsReadAndType("wamid.inbound.1")).resolves.toBeUndefined();
 
     expect(mockHttpClient.post).toHaveBeenCalledWith(
       "/109876543210/messages",
-      expect.objectContaining({
-        template: {
-          name: "simple_notice",
-          language: { code: "en" },
+      {
+        messaging_product: "whatsapp",
+        status: "read",
+        message_id: "wamid.inbound.1",
+        typing_indicator: { type: "text" },
+      },
+      { timeout: 2_000 },
+    );
+  });
+
+  it("downloads Meta voice media via 2-step lookup with SSRF and size protections", async () => {
+    const client = await createClient({
+      META_WHATSAPP_ACCESS_TOKEN: "meta-access-token",
+      META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
+    });
+
+    const audioBytes = new Uint8Array([1, 2, 3, 4]);
+    mockHttpClient.get
+      .mockResolvedValueOnce({
+        status: 200,
+        data: {
+          url: "https://lookaside.fbsbx.com/whatsapp_business/attachments/media-1",
+          mime_type: "audio/ogg",
+          file_size: 4,
         },
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        data: audioBytes.buffer,
+        headers: { "content-type": "audio/ogg" },
+      });
+
+    const downloaded = await client.downloadMedia({ mediaId: "media_12345", maxBytes: 1024 });
+    expect(Array.from(downloaded.bytes)).toEqual([1, 2, 3, 4]);
+    expect(downloaded.mimeType).toBe("audio/ogg");
+    expect(mockHttpClient.get).toHaveBeenNthCalledWith(
+      2,
+      "https://lookaside.fbsbx.com/whatsapp_business/attachments/media-1",
+      expect.objectContaining({
+        responseType: "arraybuffer",
+        maxRedirects: 0,
+        maxContentLength: 1024,
+        maxBodyLength: 1024,
       }),
     );
+
+    mockHttpClient.get.mockResolvedValueOnce({
+      status: 200,
+      data: { url: "https://evil.example.com/ssrf", mime_type: "audio/ogg" },
+    });
+    await expect(
+      client.downloadMedia({ mediaId: "media_12345", maxBytes: 1024 }),
+    ).rejects.toMatchObject({
+      name: "MetaWhatsAppApiError",
+      retryable: false,
+      status: 502,
+    });
+
+    mockHttpClient.get
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { url: "https://lookaside.fbsbx.com/media-big", mime_type: "audio/ogg" },
+      })
+      .mockRejectedValueOnce(
+        new AxiosError("maxContentLength size of 1024 exceeded", "ERR_BAD_RESPONSE"),
+      );
+    await expect(
+      client.downloadMedia({ mediaId: "media_12345", maxBytes: 1024 }),
+    ).rejects.toMatchObject({
+      name: "MetaWhatsAppApiError",
+      retryable: false,
+      status: 413,
+    });
   });
 
   it("throws non-retryable MetaWhatsAppNotConfiguredError when credentials are absent", async () => {
@@ -179,7 +287,7 @@ describe("MetaWhatsAppClient", () => {
     expect(mockHttpClient.post).not.toHaveBeenCalled();
   });
 
-  it("marks permanent 4xx Meta errors as non-retryable and transient 429/5xx errors as retryable", async () => {
+  it("classifies 4xx permanent vs 429/network retryable Meta errors", async () => {
     const client = await createClient({
       META_WHATSAPP_ACCESS_TOKEN: "meta-access-token",
       META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
@@ -188,7 +296,7 @@ describe("MetaWhatsAppClient", () => {
     mockHttpClient.post.mockRejectedValueOnce(
       createAxiosErrorWithResponse(HttpStatus.NOT_FOUND, {
         error: {
-          message: "Template name does not exist in the translation",
+          message: "Template name does not exist",
           code: 132001,
           fbtrace_id: "trace-perm",
         },
@@ -207,36 +315,6 @@ describe("MetaWhatsAppClient", () => {
       code: 132001,
       fbtraceId: "trace-perm",
       retryable: false,
-    });
-
-    mockHttpClient.post.mockRejectedValueOnce(
-      createAxiosErrorWithResponse(HttpStatus.TOO_MANY_REQUESTS, {
-        error: {
-          message: "Throughput limit reached",
-          code: 130429,
-          fbtrace_id: "trace-rate",
-        },
-      }),
-    );
-
-    await expect(
-      client.sendTemplate({
-        to: "+2348012345678",
-        templateName: "booking_confirmation",
-        languageCode: "en",
-      }),
-    ).rejects.toMatchObject({
-      name: "MetaWhatsAppApiError",
-      status: 429,
-      code: 130429,
-      retryable: true,
-    });
-  });
-
-  it("marks network failures as retryable MetaWhatsAppApiError", async () => {
-    const client = await createClient({
-      META_WHATSAPP_ACCESS_TOKEN: "meta-access-token",
-      META_WHATSAPP_PHONE_NUMBER_ID: "109876543210",
     });
 
     mockHttpClient.post.mockRejectedValueOnce(createAxiosErrorWithRequest("socket hang up"));

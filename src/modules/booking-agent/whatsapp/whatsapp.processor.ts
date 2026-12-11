@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { OnEvent } from "@nestjs/event-emitter";
 import { WhatsAppDeliveryMode, WhatsAppMessageKind } from "@prisma/client";
 import { Job, type Queue } from "bullmq";
 import { PinoLogger } from "nestjs-pino";
@@ -15,6 +16,10 @@ import {
   WHATSAPP_AGENT_QUEUE,
 } from "../../../config/constants";
 import type { EnvConfig } from "../../../config/env.config";
+import {
+  BOOKING_PAYMENT_CONFIRMED_EVENT,
+  type BookingPaymentConfirmedEventPayload,
+} from "../../../shared/events/airport-activation.events";
 import { EmailService } from "../../email/email.service";
 import { captureTerminalJobFailure } from "../../infra/queue-infra/bullmq-telemetry";
 import {
@@ -37,6 +42,7 @@ import type {
   ProcessWhatsAppInactivityNudgeJobData,
   ProcessWhatsAppInboundJobData,
   ProcessWhatsAppOutboxJobData,
+  WhatsAppAgentJobData,
 } from "../booking-agent.interface";
 import { BookingAgentOrchestratorService } from "../booking-agent-orchestrator.service";
 import { BookingAgentStateService } from "../conversation/booking-agent-state.service";
@@ -45,13 +51,6 @@ import { WhatsAppAudioTranscriptionService } from "./whatsapp-audio-transcriptio
 import type { InboundMessageContextRecord } from "./whatsapp-persistence.service";
 import { WhatsAppPersistenceService } from "./whatsapp-persistence.service";
 import { WhatsAppSenderService } from "./whatsapp-sender.service";
-
-type WhatsAppAgentJobData =
-  | ProcessWhatsAppInboundJobData
-  | ProcessWhatsAppOutboxJobData
-  | ProcessWhatsAppAccountLinkNotificationJobData
-  | ProcessWhatsAppInactivityNudgeJobData
-  | ProcessWhatsAppInactivityClearJobData;
 
 function escapeHtml(value: string): string {
   return value
@@ -82,6 +81,55 @@ export class WhatsAppProcessor extends WorkerHost {
     super();
     this.operationsEmail = configService.get("OPERATIONS_EMAIL", { infer: true }) ?? "";
     this.logger.setContext(WhatsAppProcessor.name);
+  }
+
+  /**
+   * When payment settles asynchronously (e.g. Flutterwave webhook), clear active
+   * Redis chat state and cancel pending inactivity expiry jobs so paid customers
+   * never receive "session expiring / booking details cleared" messages.
+   */
+  @OnEvent(BOOKING_PAYMENT_CONFIRMED_EVENT, { async: true })
+  async handleBookingPaymentConfirmed(payload: BookingPaymentConfirmedEventPayload): Promise<void> {
+    try {
+      const conversationId = await this.bookingAgentStateService.findConversationIdByBookingId(
+        payload.bookingId,
+      );
+      if (!conversationId) {
+        return;
+      }
+
+      const lockToken = randomUUID();
+      const lockAcquired = await this.acquireProcessingLockWithBackoff(conversationId, lockToken);
+      if (!lockAcquired) {
+        this.logger.warn(
+          { conversationId, bookingId: payload.bookingId },
+          "Skipped WhatsApp booking-agent cleanup after payment confirmation; conversation lock busy",
+        );
+        return;
+      }
+
+      try {
+        const cleared = await this.bookingAgentStateService.clearStateForBooking(
+          conversationId,
+          payload.bookingId,
+        );
+        if (!cleared) {
+          return;
+        }
+        await this.cancelPendingInactivityJobs(conversationId);
+        this.logger.info(
+          { conversationId, bookingId: payload.bookingId },
+          "Cleared WhatsApp booking-agent state and inactivity timers after payment confirmation",
+        );
+      } finally {
+        await this.persistenceService.releaseProcessingLock(conversationId, lockToken);
+      }
+    } catch (error) {
+      this.logger.warn(
+        { bookingId: payload.bookingId, err: toLogError(error) },
+        "Failed to clear WhatsApp booking-agent state after payment confirmation",
+      );
+    }
   }
 
   async process(job: Job<WhatsAppAgentJobData, unknown, string>): Promise<{ success: boolean }> {
@@ -227,7 +275,7 @@ export class WhatsAppProcessor extends WorkerHost {
 
     try {
       const transcript = await this.audioTranscriptionService.transcribeInboundAudio({
-        mediaUrl: context.mediaUrl,
+        mediaId: context.mediaUrl,
         mediaContentType: context.mediaContentType,
         traceId,
       });
@@ -252,8 +300,8 @@ export class WhatsAppProcessor extends WorkerHost {
     result: OrchestratorResult,
     context: InboundMessageContextRecord,
   ): Promise<void> {
-    for (const outbound of result.enqueueOutbox) {
-      await this.senderService.enqueueOutbound(outbound);
+    if (result.enqueueOutbox.length > 0) {
+      await this.senderService.enqueueOutboundBatch(result.enqueueOutbox);
     }
 
     if (result.markAsHandoff) {
@@ -349,7 +397,13 @@ export class WhatsAppProcessor extends WorkerHost {
   private async processOutbox(
     job: Job<ProcessWhatsAppOutboxJobData, unknown, string>,
   ): Promise<void> {
-    await this.senderService.processOutbox(job.data.outboxId);
+    if (job.data.outboxIds && job.data.outboxIds.length > 0) {
+      await this.senderService.processOutboxBatch(job.data.outboxIds);
+      return;
+    }
+    if (job.data.outboxId) {
+      await this.senderService.processOutbox(job.data.outboxId);
+    }
   }
 
   private async processAccountLinkNotification(
@@ -405,8 +459,6 @@ export class WhatsAppProcessor extends WorkerHost {
       mode: WhatsAppDeliveryMode.FREE_FORM,
       textBody:
         "Still there? Your session will expire in 5 minutes. Reply to continue or your booking details will be cleared.",
-      templateName: undefined,
-      templateVariables: undefined,
     });
 
     await this.whatsappAgentQueue.add(
@@ -415,6 +467,7 @@ export class WhatsAppProcessor extends WorkerHost {
       {
         jobId: this.getInactivityClearJobId(conversationId),
         delay: WHATSAPP_INACTIVITY_CLEAR_DELAY_MS,
+        removeOnComplete: true,
       },
     );
 
@@ -432,38 +485,51 @@ export class WhatsAppProcessor extends WorkerHost {
     job: Job<ProcessWhatsAppInactivityClearJobData, unknown, string>,
   ): Promise<void> {
     const { conversationId, nudgeScheduledAtMs } = job.data;
-    const activity = await this.persistenceService.getConversationActivity(conversationId);
-    const lastInboundMs = activity?.lastInboundAt
-      ? new Date(activity.lastInboundAt).getTime()
-      : null;
-
-    if (lastInboundMs && lastInboundMs > nudgeScheduledAtMs) {
-      this.logger.debug("Skipping inactivity clear because user responded during grace period", {
-        conversationId,
-        lastInboundMs,
-        nudgeScheduledAtMs,
-      });
-      return;
+    const lockToken = randomUUID();
+    const lockAcquired = await this.acquireProcessingLockWithBackoff(conversationId, lockToken);
+    if (!lockAcquired) {
+      throw new WhatsAppProcessingLockAcquireFailedException(conversationId);
     }
 
-    await this.bookingAgentStateService.clearState(conversationId);
-    await this.senderService.enqueueOutbound({
-      conversationId,
-      dedupeKey: `inactivity-clear:${conversationId}:${nudgeScheduledAtMs}`,
-      mode: WhatsAppDeliveryMode.FREE_FORM,
-      textBody:
-        "Your previous booking details have been cleared due to inactivity. Send a message when you're ready to start again.",
-      templateName: undefined,
-      templateVariables: undefined,
-    });
+    try {
+      const state = await this.bookingAgentStateService.loadState(conversationId);
+      if (!this.isNudgeableStage(state?.stage)) {
+        return;
+      }
 
-    this.logger.info(
-      {
+      const activity = await this.persistenceService.getConversationActivity(conversationId);
+      const lastInboundMs = activity?.lastInboundAt
+        ? new Date(activity.lastInboundAt).getTime()
+        : null;
+
+      if (lastInboundMs && lastInboundMs > nudgeScheduledAtMs) {
+        this.logger.debug("Skipping inactivity clear because user responded during grace period", {
+          conversationId,
+          lastInboundMs,
+          nudgeScheduledAtMs,
+        });
+        return;
+      }
+
+      await this.bookingAgentStateService.clearState(conversationId);
+      await this.senderService.enqueueOutbound({
         conversationId,
-        nudgeScheduledAtMs,
-      },
-      "Cleared booking-agent state after inactivity grace period elapsed",
-    );
+        dedupeKey: `inactivity-clear:${conversationId}:${nudgeScheduledAtMs}`,
+        mode: WhatsAppDeliveryMode.FREE_FORM,
+        textBody:
+          "Your previous booking details have been cleared due to inactivity. Send a message when you're ready to start again.",
+      });
+
+      this.logger.info(
+        {
+          conversationId,
+          nudgeScheduledAtMs,
+        },
+        "Cleared booking-agent state after inactivity grace period elapsed",
+      );
+    } finally {
+      await this.persistenceService.releaseProcessingLock(conversationId, lockToken);
+    }
   }
 
   private async scheduleInactivityNudge(conversationId: string, messageId: string): Promise<void> {
@@ -478,6 +544,7 @@ export class WhatsAppProcessor extends WorkerHost {
       {
         jobId: this.getInactivityNudgeJobId(conversationId),
         delay: WHATSAPP_INACTIVITY_NUDGE_DELAY_MS,
+        removeOnComplete: true,
       },
     );
   }

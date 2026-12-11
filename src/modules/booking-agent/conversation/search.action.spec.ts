@@ -438,4 +438,39 @@ describe("SearchAction", () => {
     expect(result.draft?.dropoffDate).toBeUndefined();
     expect(result.draft?.dropoffDateTime).toBeUndefined();
   });
+
+  it("filters out previously rejectedVehicleIds when presenting alternatives", async () => {
+    googlePlacesServiceMock.validateAddress.mockResolvedValue({
+      isValid: true,
+      normalizedAddress: "Victoria Island, Lagos, Nigeria",
+    });
+    bookingAgentSearchServiceMock.searchVehiclesFromExtracted.mockResolvedValue({
+      exactMatches: [
+        buildVehicleOption({ id: "veh_rejected", make: "Toyota", model: "Prado" }),
+        buildVehicleOption({ id: "veh_fresh", make: "Lexus", model: "GX 460" }),
+      ],
+      alternatives: [],
+    });
+
+    const result = await searchAction.run(
+      buildState({
+        stage: "searching",
+        draft: {
+          bookingType: "DAY",
+          vehicleType: "SUV",
+          pickupDate: "2026-03-01",
+          pickupTime: "09:00",
+          dropoffDate: "2026-03-01",
+          pickupLocation: "Victoria Island",
+          dropoffLocation: "Lekki",
+        },
+        preferences: {
+          rejectedVehicleIds: ["veh_rejected"],
+        },
+      }),
+    );
+
+    expect(result.stage).toBe("presenting_options");
+    expect(result.availableOptions?.map((v) => v.id)).toEqual(["veh_fresh"]);
+  });
 });

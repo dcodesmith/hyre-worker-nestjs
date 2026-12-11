@@ -668,4 +668,34 @@ describe("CreateBookingAction", () => {
     expect(result.draft?.pickupLocation).toBeUndefined();
     expect(result.draft?.pickupDateTime).toBeUndefined();
   });
+
+  it("surfaces non-airport BookingValidationException messages cleanly instead of fake outage text", async () => {
+    bookingCreationServiceMock.createBooking.mockRejectedValueOnce(
+      new BookingValidationException([
+        {
+          field: "startDate",
+          message: "Pickup must be at least 2 hours from now.",
+        },
+      ]),
+    );
+
+    const result = await createBookingAction.run(
+      buildTestState({
+        selectedOption: buildVehicleOption(),
+        draft: {
+          bookingType: "DAY",
+          pickupDate: "2026-03-01",
+          pickupTime: "09:00",
+          dropoffDate: "2026-03-01",
+          pickupLocation: "Victoria Island",
+          dropoffLocation: "Lekki",
+        },
+      }),
+    );
+
+    expect(result.stage).toBe("collecting");
+    expect(result.error).toBeNull();
+    expect(result.statusMessage).toBe("Pickup must be at least 2 hours from now.");
+    expect(isBookingAgentServiceUnavailableMessage(result.error)).toBe(false);
+  });
 });

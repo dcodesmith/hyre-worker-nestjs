@@ -11,13 +11,6 @@ import {
 const logger = new Logger("EnvConfig");
 const trimToUndefined = (value: unknown) =>
   typeof value === "string" ? value.trim() || undefined : value;
-const twilioContentSidSchema = z
-  .string()
-  .regex(/^HX[a-fA-F0-9]{32}$/, "Invalid Twilio Content SID");
-const optionalTwilioContentSidSchema = z.preprocess(
-  (value) => (value === "" ? undefined : value),
-  twilioContentSidSchema.optional(),
-);
 const optionalNonEmptyString = z.preprocess(trimToUndefined, z.string().min(1).optional());
 const optionalBooleanFlag = (errorMessage: string) =>
   z.preprocess((val) => {
@@ -243,19 +236,16 @@ export const envSchema = z
       ),
     BOOKING_MODIFICATION_CUTOFF_HOURS: z.coerce.number().int().positive().default(12),
 
-    // Twilio Verify (SMS OTP) + temporary booking-agent settings until PR 2 removes them
+    // Twilio Verify (SMS OTP only)
     TWILIO_ACCOUNT_SID: z.string().min(1, "TWILIO_ACCOUNT_SID is required"),
     TWILIO_AUTH_TOKEN: z.string().min(1, "TWILIO_AUTH_TOKEN is required"),
     TWILIO_VERIFY_SERVICE_SID: z.string().min(1, "TWILIO_VERIFY_SERVICE_SID is required"),
-    TWILIO_WHATSAPP_NUMBER: optionalNonEmptyString,
-    TWILIO_WEBHOOK_URL: z.url("TWILIO_WEBHOOK_URL must be a valid URL").optional(),
-    TWILIO_API_KEY_SID: optionalNonEmptyString,
-    TWILIO_API_KEY_SECRET: optionalNonEmptyString,
-    TWILIO_AGENT_PAY_NOW_CONTENT_SID: optionalTwilioContentSidSchema,
 
     // Meta WhatsApp Cloud API
     META_WHATSAPP_ACCESS_TOKEN: optionalNonEmptyString,
     META_WHATSAPP_PHONE_NUMBER_ID: optionalMetaPhoneNumberId,
+    META_WHATSAPP_APP_SECRET: optionalNonEmptyString,
+    META_WHATSAPP_VERIFY_TOKEN: optionalNonEmptyString,
     META_WHATSAPP_API_VERSION: metaApiVersionSchema,
     META_WHATSAPP_TEMPLATE_LANGUAGE: metaTemplateLanguageSchema,
     WHATSAPP_BUSINESS_NUMBER: optionalNonEmptyString,
@@ -376,7 +366,6 @@ export const envSchema = z
       ),
 
     // Booking agent configuration
-    ANTHROPIC_API_KEY: z.string().min(1, "ANTHROPIC_API_KEY is required for booking agent"),
     BOOKING_AGENT_HISTORY_LIMIT: z.coerce.number().int().min(1).max(50).default(10),
   })
   .superRefine((env, ctx) => {
@@ -414,6 +403,31 @@ export const envSchema = z
         message:
           "META_WHATSAPP_ACCESS_TOKEN and META_WHATSAPP_PHONE_NUMBER_ID must be provided together or both omitted",
       });
+    }
+
+    const hasMetaAppSecret = typeof env.META_WHATSAPP_APP_SECRET === "string";
+    const hasMetaVerifyToken = typeof env.META_WHATSAPP_VERIFY_TOKEN === "string";
+    if (hasMetaAppSecret !== hasMetaVerifyToken) {
+      ctx.addIssue({
+        code: "custom",
+        path: hasMetaAppSecret ? ["META_WHATSAPP_VERIFY_TOKEN"] : ["META_WHATSAPP_APP_SECRET"],
+        message:
+          "META_WHATSAPP_APP_SECRET and META_WHATSAPP_VERIFY_TOKEN must be provided together or both omitted",
+      });
+    }
+
+    if (env.WHATSAPP_BOOKING_AGENT_ENABLED) {
+      requireEnvKeys(
+        env,
+        ctx,
+        [
+          "META_WHATSAPP_ACCESS_TOKEN",
+          "META_WHATSAPP_PHONE_NUMBER_ID",
+          "META_WHATSAPP_APP_SECRET",
+          "META_WHATSAPP_VERIFY_TOKEN",
+        ],
+        "when WHATSAPP_BOOKING_AGENT_ENABLED=true",
+      );
     }
 
     if (hasAppReviewEmail !== hasAppReviewOtp) {

@@ -11,7 +11,10 @@ import {
 import type { Queue } from "bullmq";
 import { PinoLogger } from "nestjs-pino";
 import { CREATE_FLIGHT_ALERT_JOB, FLIGHT_ALERTS_QUEUE } from "../../config/constants";
-import { BOOKING_CONFIRMED_EVENT } from "../../shared/events/airport-activation.events";
+import {
+  BOOKING_CONFIRMED_EVENT,
+  BOOKING_PAYMENT_CONFIRMED_EVENT,
+} from "../../shared/events/airport-activation.events";
 import type { BookingWithRelations } from "../../types";
 import { DatabaseService, lockCarRow } from "../database/database.service";
 import { FLIGHT_ALERT_LEAD_WINDOW_MS } from "../flightaware/flightaware.const";
@@ -206,9 +209,42 @@ export class BookingConfirmationService {
     );
 
     void this.queuePaidBookingFlightAlert(updatedBooking);
-    await this.emitBookingConfirmedEvent(updatedBooking);
+    await this.emitPostConfirmationEvents(updatedBooking);
 
     return true;
+  }
+
+  private async emitPostConfirmationEvents(booking: BookingWithRelations): Promise<void> {
+    let ready = false;
+    try {
+      await this.eventEmitterReadinessWatcher.waitUntilReady();
+      ready = true;
+    } catch (error) {
+      this.logger.error(
+        {
+          bookingId: booking.id,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        "Event emitter not ready for post-confirmation events",
+      );
+    }
+    if (!ready) {
+      return;
+    }
+
+    try {
+      this.eventEmitter.emit(BOOKING_PAYMENT_CONFIRMED_EVENT, { bookingId: booking.id });
+    } catch (error) {
+      this.logger.error(
+        {
+          bookingId: booking.id,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        "Failed to emit booking payment confirmed event",
+      );
+    }
+
+    this.emitBookingConfirmedEvent(booking);
   }
 
   private async queuePaidBookingFlightAlert(booking: BookingWithRelations): Promise<void> {
@@ -274,7 +310,7 @@ export class BookingConfirmationService {
     }
   }
 
-  private async emitBookingConfirmedEvent(booking: BookingWithRelations): Promise<void> {
+  private emitBookingConfirmedEvent(booking: BookingWithRelations): void {
     if (booking.type !== "AIRPORT_PICKUP") {
       return;
     }
@@ -301,7 +337,6 @@ export class BookingConfirmationService {
     }
 
     try {
-      await this.eventEmitterReadinessWatcher.waitUntilReady();
       // Intentionally fire-and-forget: confirmation flow should not wait for listener processing.
       this.eventEmitter.emit(BOOKING_CONFIRMED_EVENT, {
         bookingId: booking.id,

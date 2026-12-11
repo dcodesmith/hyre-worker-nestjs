@@ -22,8 +22,7 @@ describe("RespondAction", () => {
         {
           provide: ConfigService,
           useValue: {
-            get: (key: string) =>
-              key === "APP_ENV" ? "development" : "HX1234567890abcdef1234567890abcdef",
+            get: (key: string) => (key === "APP_ENV" ? "development" : undefined),
           },
         },
       ],

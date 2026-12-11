@@ -1261,7 +1261,7 @@ describe("BookingAgentExtractorService", () => {
           messages: expect.arrayContaining([
             expect.objectContaining({
               role: "system",
-              content: expect.stringContaining("RECENT CONVERSATION HISTORY"),
+              content: expect.stringContaining("PRIOR CONVERSATION HISTORY"),
             }),
           ]),
         }),
@@ -1272,6 +1272,44 @@ describe("BookingAgentExtractorService", () => {
       const systemCall = openaiMock.chat.completions.create.mock.calls[0][0].messages;
       const systemPrompt = systemCall.find((m: { role: string }) => m.role === "system")?.content;
       expect(systemPrompt).toContain("Ready to confirm this booking?");
+    });
+
+    it("tolerates null JSON fields from the LLM and preserves serviceTier", async () => {
+      openaiMock.chat.completions.create.mockResolvedValue({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                intent: "provide_info",
+                draftPatch: {
+                  vehicleType: "SUV",
+                  serviceTier: "LUXURY",
+                  make: null,
+                  model: null,
+                  pickupDate: null,
+                },
+                selectionHint: null,
+                preferenceHint: null,
+                question: null,
+                confidence: 0.9,
+              }),
+            },
+          },
+        ],
+      });
+
+      const result = await service.extract(
+        buildState({
+          inboundMessage: "I want a luxury SUV",
+          stage: "collecting",
+        }),
+      );
+
+      expect(result.intent).toBe("provide_info");
+      expect(result.draftPatch).toEqual({
+        vehicleType: "SUV",
+        serviceTier: "LUXURY",
+      });
     });
 
     it("extracts confirm intent when user says yes to confirmation question", async () => {
